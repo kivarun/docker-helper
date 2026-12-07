@@ -165,8 +165,10 @@ avc_transition_denial() {
 
 module_loaded() { semodule -l 2>/dev/null | grep -q "^$1" || return 1; }
 write_cil_module() {
+  # $1 = module name, $2 = the CIL text (never consumed from stdin: the
+  # diagnostic module load must not race the caller's stdin)
   local f="/tmp/$1.cil"
-  cat > "$f"
+  printf '%s\n' "$2" > "$f"
   cp "$f" "$EVIDENCE_DIR/$(basename "$f")"
   local loadrc=0
   semodule -X 400 -i "$f" > "$EVIDENCE_DIR/$(basename "$f")-load.log" 2>&1 || loadrc=$?
