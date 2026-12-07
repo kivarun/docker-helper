@@ -614,7 +614,7 @@ phase_s3() {
   # ---------------------------------------------------------------
   say 'S3: single-cause diagnostic validation (A: grant -> record; B: remove -> refusal back)'
   ensure_session
-  local STYPE TCLASS DERIVED=direct
+  local STYPE TCLASS= DERIVED=direct
   STYPE="$(cat "$EVIDENCE_DIR/s2-avc-subject-type")"
   if [ -f "$EVIDENCE_DIR/s2-avc-parsed.txt" ]; then
     TCLASS="$(sed -n 's/^tclass=//p' "$EVIDENCE_DIR/s2-avc-parsed.txt")"
