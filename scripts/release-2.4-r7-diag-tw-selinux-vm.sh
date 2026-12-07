@@ -205,7 +205,18 @@ case "$R7_MODE" in
   # the two product modules); the closure identity (the .pp digest,
   # constraint digest and loaded-policy sha unchanged at closure).
   mnb41) GUEST_SCRIPT='release-2.4-mnb41-guest.sh' ;;
-  *) fail "unknown R7_MODE '$R7_MODE' (diag | mcs-audit | exeseal | bprime | p21a | p21b | p21c | p21d | p21e | p21e3 | p21e3probe | p21e3proc-sys | p21e3proc-file | p21e3proc-keys | p21e3diag-keys | mnb30 | mnb32 | mnb33 | mnb36 | mnb38 | mnb39 | mnb40a | mnb40b | mnb41)" ;;
+  # f12p1 = the R7-F12-P1 workload transition and minimal-authority
+  # proof on the enforcing guest: the accepted MNB41 record correction
+  # comes from the measured policy timelines; the diagnostic ladder runs
+  # through the real production wrapper (pure-permanent refusals, the
+  # accepted scaffold positives, the one-dimension transition
+  # decomposition with the carrier-plus-variant modules, the inherited
+  # authority inventory, and the USER-first non-root execution arm);
+  # every module load is separately removable with a byte-exact sha
+  # restoration check; NO permanent policy integration, NO production
+  # wrapper change, NO Release-GO UAT.
+  f12p1) GUEST_SCRIPT='release-2.4-f12p1-guest.sh' ;;
+  *) fail "unknown R7_MODE '$R7_MODE' (diag | mcs-audit | exeseal | bprime | p21a | p21b | p21c | p21d | p21e | p21e3 | p21e3probe | p21e3proc-sys | p21e3proc-file | p21e3proc-keys | p21e3diag-keys | mnb30 | mnb32 | mnb33 | mnb36 | mnb38 | mnb39 | mnb40a | mnb40b | mnb41 | f12p1)" ;;
 esac
 
 log()  { printf '%s %s\n' "$PREFIX" "$*"; }
@@ -311,6 +322,13 @@ if [ "$R7_MODE" = "mnb41" ]; then
   # re-entry treatment as the lifecycle matrix.
   ATTEMPTS=8
 fi
+if [ "$R7_MODE" = "f12p1" ]; then
+  # The decomposition ladder is five phases with roughly fifteen builds
+  # behind per-attempt sessions and one module splice per arm; the
+  # observed boot-length interruption gets the same re-entry budget as
+  # the acceptance ladder.
+  ATTEMPTS=8
+fi
 VERDICT=""
 for attempt in $(seq 1 "$ATTEMPTS"); do
   if [ "$attempt" -gt 1 ]; then
@@ -344,6 +362,8 @@ export MNB39_PROBE_SRC='/tmp/r7-diag/mnb39-probe.c'
 export MNB41_BASELINE_RPM='/opt/uat-import/docker-helper-baseline.rpm'
 export MNB41_BASELINE_RPM_SHA256="${MNB41_BASELINE_RPM_SHA256:-}"
 export MNB41_EXPECTED_PP_SHA256="${MNB41_EXPECTED_PP_SHA256:-}"
+# the F12P1 ladder anchors the same accepted promoted .pp digest
+export F12P1_EXPECTED_PP_SHA256="${MNB41_EXPECTED_PP_SHA256:-}"
 bash /tmp/r7-diag/release-2.4-r7-diag-guest.sh
 RMT
   GUEST_RC=$?
@@ -555,6 +575,28 @@ RMT
       *)
         if [ "$attempt" -eq "$ATTEMPTS" ]; then
           fail "the MNB41 acceptance ladder produced no verdict (guest exit $GUEST_RC)"
+        fi
+        log "attempt $attempt produced no verdict (guest exit $GUEST_RC); retrying"
+        ;;
+    esac
+  elif [ "$R7_MODE" = "f12p1" ]; then
+    # The F12P1 verdict on the composed expectation ledger (the ladder
+    # measures refusals as legitimate outcomes; the verdict reads PASS
+    # only when every measured arm matched its source-derived
+    # expectation and every restoration/closure gate held).
+    VERDICT="$(grep -aoE 'R7-F12P1-VERDICT=(PASS|FAILED.*)' "$RUNNER_TEMP/r7-diag-guest.log" | tail -1 || true)"
+    case "$VERDICT" in
+      R7-F12P1-VERDICT=PASS)
+        log "F12P1 measurement verdict: $VERDICT"
+        break
+        ;;
+      R7-F12P1-VERDICT=FAILED*)
+        log "F12P1 measurement verdict: $VERDICT"
+        break
+        ;;
+      *)
+        if [ "$attempt" -eq "$ATTEMPTS" ]; then
+          fail "the F12P1 decomposition ladder produced no verdict (guest exit $GUEST_RC)"
         fi
         log "attempt $attempt produced no verdict (guest exit $GUEST_RC); retrying"
         ;;

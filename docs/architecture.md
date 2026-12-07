@@ -2855,6 +2855,23 @@ Ownership and lifecycle:
     policy reload or distro policy update removing the constraint
     re-arms the gate on the first subsequent run: both checks run per
     managed run, never per builder lifetime.
+  - scope correction of the MNB41 acceptance record (established by
+    the recovered loaded-policy identities, run 45984236576): every
+    positive BUILD admission measured in that acceptance ran while the
+    three MNB41 diagnostic scaffold modules
+    (`docker_helper_diag_mnb41_{cap,wl,w7}`) were loaded — the scaffold
+    is the sole supplier of the workload type declaration, its
+    `system_r` role association and its MCS attribute membership, so
+    the accepted evidence demonstrates the two integrated gates and
+    their security_t authority, but no positive admission has ever been
+    measured under the permanent policy alone (the loaded-policy sha
+    `42eca7f2…` refused every composed workload context with the typed
+    `invalid` pre-commit refusal). The S3 missing-FIFO-constraint
+    negative arm also ran with the scaffold still loaded (gate 1
+    passed; gate 2 refused); only the S4 boundary audit ran against
+    the two-product-module store. The composed workload domain
+    therefore stays diagnostic until the transition review decides its
+    admission.
 - the kernel-level cross-descriptor behavior behind the constraint is
   measured, not assumed: the shipped constraint statement is the
   enforced boundary for FIFO fd acquisition and use across operation
