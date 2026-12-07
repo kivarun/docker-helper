@@ -414,8 +414,8 @@ phase_p0() {
   for b in "$PINNED_RUNTIME" "$WRAP"; do
     {
       echo "== $b =="
-      strings -a "$b" 2>/dev/null | grep -aE $'^(go|path|mod|dep|build)\t' | head -60
-      strings -a "$b" 2>/dev/null | grep -am2 -E '^runc version [0-9]' || true
+      { strings -a "$b" 2>/dev/null | { grep -aE $'^(go|path|mod|dep|build)\t' || true; } | head -60; } || true
+      { strings -a "$b" 2>/dev/null | { grep -am2 -E '^runc version [0-9]' || true; }; } || true
     } > "$EVIDENCE_DIR/p0-buildinfo-$(basename "$b").txt"
   done
   cat "$EVIDENCE_DIR/p0-kernel-identity.txt"
