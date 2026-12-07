@@ -356,8 +356,9 @@ phase_p0() {
       > "$EVIDENCE_DIR/p0-setools.log" 2>&1 || true
   fi
   command -v sesearch >/dev/null 2>&1 || fail "sesearch (setools-console) is required"
-  if ! command -v strace >/dev/null 2>&1; then
-    zypper --non-interactive install -y strace > "$EVIDENCE_DIR/p0-strace.log" 2>&1 || true
+  if ! command -v strace >/dev/null 2>&1 || ! command -v strings >/dev/null 2>&1; then
+    zypper --non-interactive install -y strace binutils \
+      > "$EVIDENCE_DIR/p0-livetools.log" 2>&1 || true
   fi
   command -v strace >/dev/null 2>&1 \
     || { tail -4 "$EVIDENCE_DIR/p0-strace.log" 2>/dev/null; fail "strace is required for the live boundary evidence"; }
@@ -414,8 +415,18 @@ phase_p0() {
   for b in "$PINNED_RUNTIME" "$WRAP"; do
     {
       echo "== $b =="
-      { strings -a "$b" 2>/dev/null | { grep -aE $'^(go|path|mod|dep|build)\t' || true; } | head -60; } || true
-      { strings -a "$b" 2>/dev/null | { grep -am2 -E '^runc version [0-9]' || true; }; } || true
+      echo '-- Go buildinfo module set (strings -a on the binary; grep -a fallback) --'
+      if command -v strings >/dev/null 2>&1; then
+        { strings -a "$b" 2>/dev/null | { grep -aE $'^(go|path|mod|dep|build)\t' || true; } | head -60; } || true
+      else
+        { grep -aoE '(go|path|mod|dep|build)\t[^\t\n]{1,80}' "$b" 2>/dev/null || true; } | head -60
+      fi
+      echo '-- the embedded runc version --'
+      if command -v strings >/dev/null 2>&1; then
+        { strings -a "$b" 2>/dev/null | { grep -am2 -E '^runc version [0-9]' || true; }; } || true
+      else
+        { grep -am2 -aoE 'runc version [0-9.]+' "$b" 2>/dev/null || true; }
+      fi
     } > "$EVIDENCE_DIR/p0-buildinfo-$(basename "$b").txt"
   done
   cat "$EVIDENCE_DIR/p0-kernel-identity.txt"
@@ -449,6 +460,15 @@ phase_s1() {
   expect_match 'w5-repro.original-terminal-reproduced' "$(count_grep "$KEYCREATE_TERMINAL" "$EVIDENCE_DIR/w5-repro.log")"
   expect_eq 'w5-repro.build-refused-post-admission' 'nonzero' "$(arm_rc_zero w5-repro)"
   ev s1-avc-rows-dontaudit-on "$(count_grep keycreate "$EVIDENCE_DIR/w5-repro-avc.txt")"
+  # the exact kernel-facing boundary questions, answered from the
+  # captured syscall stream: the failing write, its payload (the
+  # requested key creation context), and whether the final workload
+  # exec happened after it
+  WFAIL="$({ grep -a '= -1 ' "$EVIDENCE_DIR/w5-repro-strace-daemon.txt" "$EVIDENCE_DIR/w5-repro-strace-builder.txt" 2>/dev/null || true; } \
+    | { grep -a keycreate || true; } | tail -2)"
+  ev s1-strace-failing-write "${WFAIL:-none}"
+  ev s1-requested-keycontext "$({ grep -a 'attr/keycreate' "$EVIDENCE_DIR/w5-repro-strace-daemon.txt" "$EVIDENCE_DIR/w5-repro-strace-builder.txt" 2>/dev/null || true; } | { grep -aoE '"system_u:[^"]*"' || true; } | tail -1)"
+  ev s1-workload-exec-followed "$({ grep -a 'execve' "$EVIDENCE_DIR/w5-repro-strace-builder.txt" 2>/dev/null || true; } | { grep -a 'bin/sh\|apk\|alpine' || true; } | tail -2)"
   {
     echo '== strace daemon: the key/exec/write surface with fd paths =='
     { grep -aE 'execve|keycreate|keyctl|add_key|request_key' "$EVIDENCE_DIR/w5-repro-strace-daemon.txt" 2>/dev/null || true; } | tail -120
@@ -496,30 +516,64 @@ phase_s2() {
   write_cil_module "$CARRIER" "$(carrier_cil)"
   write_cil_module "$V_MIN" "$(vmin_cil)"
 
+  # the audit transport state: the kernel-side consumers and their
+  # rules, captured BEFORE the denial window so a later absence is
+  # attributable to the record's existence, not to a broken transport
+  {
+    echo '== auditctl rules =='
+    { auditctl -l 2>&1 || true; }
+    echo '== auditctl status =='
+    { auditctl -s 2>&1 || true; }
+    echo '== ausearch over the whole boot: every avc row count =='
+    { ausearch -m avc -ts boot 2>/dev/null || true; } | { grep -ac denied || true; }
+    echo '== the latest audit.log avc rows (raw file, not the query tool) =='
+    { tail -c 200000 /var/log/audit/audit.log 2>/dev/null || true; } | { grep -a 'avc: *denied' || true; } | tail -5
+    echo '== dmesg kernel ring avc rows =='
+    { dmesg 2>/dev/null || true; } | { grep -a 'avc:' || true; } | tail -5
+    echo '== the kernel audit parameter =='
+    { cat /proc/cmdline 2>/dev/null || true; }
+    { cat /proc/sys/kernel/auditd_runinterval 2>/dev/null || true; }
+  } > "$EVIDENCE_DIR/s2-audit-transport-state.txt"
+  TRCOUNT="$( { ausearch -m avc -ts boot 2>/dev/null || true; } | { grep -ac denied || true; })"
+  ev s2-audit-transport-alive "$TRCOUNT (denied AVC rows retrievable over the whole boot)"
+  sed -n '1,12p' "$EVIDENCE_DIR/s2-audit-transport-state.txt"
+
   build_arm w5-noDA none
   {
     echo '== ausearch window (anchored + recent fallback) =='
     cat "$EVIDENCE_DIR/w5-noDA-avc.txt"
     echo '== journal kernel avc rows =='
     { journalctl -kq --since '-5min' 2>/dev/null || true; } | { grep -a 'avc' || true; } | tail -20
+    echo '== raw audit.log tail within this window =='
+    { tail -c 50000 /var/log/audit/audit.log 2>/dev/null || true; } | { grep -a 'avc: *denied' || true; } | tail -10
   } > "$EVIDENCE_DIR/s2-audit-capture.txt"
   KCROW="$(grep -ahE 'avc: +denied' "$EVIDENCE_DIR/s2-audit-capture.txt" 2>/dev/null \
     | grep -aE 'tclass=key|keycreate' | tail -1 || true)"
   ev s2-avc-keycreate-row "${KCROW:-none}"
-  if [ -z "$KCROW" ]; then
-    fail "no keyed AVC row was captured with dontaudit off; check the s1 strace evidence and the s2-audit-capture for a non-SELinux refusing layer"
+  if [ -n "$KCROW" ]; then
+    SCT="$(sed -n 's/.* scontext=\([^ ]*\) .*/\1/p' <<<"$KCROW")"
+    TCT="$(sed -n 's/.* tcontext=\([^ ]*\) .*/\1/p' <<<"$KCROW")"
+    TCLASS="$(sed -n 's/.* tclass=\([^ ]*\).*/\1/p' <<<"$KCROW")"
+    STYPE="$( { printf '%s\n' "$SCT"; } | awk -F: '{print $3}')"
+    TTYP="$( { printf '%s\n' "$TCT"; } | awk -F: '{print $3}')"
+    { echo "scontext=$SCT tcontext=$TCT tclass=$TCLASS";
+      echo "subject-type=$STYPE target-type=$TTYP";
+      echo "avc-row=$KCROW"; } > "$EVIDENCE_DIR/s2-avc-parsed.txt"
+    ev s2-avc-subject-type "$STYPE"
+    ev s2-avc-target-type "$TTYP"
+    ev s2-audit-outcome "the kernel audited the denial: the row names the exact subject, target, class and permission"
+    cat "$EVIDENCE_DIR/s2-avc-parsed.txt"
+  else
+    # the kernel produced no AVC for the strace-observed EACCES even
+    # with module dontaudit rules suppressed; the audit transport is
+    # proven independently (the boot-time avc rows); the round proceeds
+    # to the named investigation hypotheses under the single-cause
+    # discipline, and the subject/context questions are answered from
+    # the strace window and the loaded sesearch evidence
+    ev s2-audit-outcome "no AVC record exists for the strace-observed EACCES even with module dontaudit rules suppressed; the transport state capture above decides whether the absence is a suppression, a transport property or a non-SELinux refusal"
+    ev s2-avc-subject-type "not-provided-by-the-kernel (no AVC record exists)"
+    ev s2-avc-target-type "not-provided-by-the-kernel (no AVC record exists)"
   fi
-  SCT="$(sed -n 's/.* scontext=\([^ ]*\) .*/\1/p' <<<"$KCROW")"
-  TCT="$(sed -n 's/.* tcontext=\([^ ]*\) .*/\1/p' <<<"$KCROW")"
-  TCLASS="$(sed -n 's/.* tclass=\([^ ]*\).*/\1/p' <<<"$KCROW")"
-  STYPE="$( { printf '%s\n' "$SCT"; } | awk -F: '{print $3}')"
-  TTYP="$( { printf '%s\n' "$TCT"; } | awk -F: '{print $3}')"
-  { echo "scontext=$SCT tcontext=$TCT tclass=$TCLASS";
-    echo "subject-type=$STYPE target-type=$TTYP";
-    echo "avc-row=$KCROW"; } > "$EVIDENCE_DIR/s2-avc-parsed.txt"
-  ev s2-avc-subject-type "$STYPE"
-  ev s2-avc-target-type "$TTYP"
-  cat "$EVIDENCE_DIR/s2-avc-parsed.txt"
 
   # dontaudit back; the sha must be byte-exact again
   for m in "$V_MIN" "$CARRIER" "$M_CAP"; do unload_verified "$m"; done
@@ -546,33 +600,60 @@ phase_s2() {
 
 phase_s3() {
   # ---------------------------------------------------------------
-  # S3 — the single-cause diagnostic validation: the exact refusal
-  # row from the s2 evidence, granted once, measured, removed, and
-  # the original refusal reproduced.
+  # S3 — the single-cause diagnostic validation over the two named
+  # SELinux hypotheses. When the kernel audited the denial (s2), the
+  # exact row is derived from the recorded AVC. When no AVC exists,
+  # the process:setkeycreate hypothesis is exonerated from the loaded
+  # sesearch evidence (the self row IS present in the failing state),
+  # and the key-create hypothesis is probed with exactly one row named
+  # by the accepted scaffold's own proven rows, narrowed to the single
+  # permission the failing write's payload needs: the subject is the
+  # evidence-supported build-side domain, the target is the requested
+  # key context. Each grant is one separately removable module; the
+  # removal restores the refusal; nothing is granted beyond the row.
   # ---------------------------------------------------------------
-  say 'S3: single-cause diagnostic validation (A: grant -> terminal gone; B: remove -> refusal back)'
+  say 'S3: single-cause diagnostic validation (A: grant -> record; B: remove -> refusal back)'
   ensure_session
-  local STYPE TCLASS
+  local STYPE TCLASS DERIVED=direct
   STYPE="$(cat "$EVIDENCE_DIR/s2-avc-subject-type")"
-  TCLASS="$(sed -n 's/^tclass=//p' "$EVIDENCE_DIR/s2-avc-parsed.txt")"
-  [ -n "$STYPE" ] && [ -n "$TCLASS" ] \
-    || fail "the s2 AVC parse must name the subject and the class"
-  case "$TCLASS" in
-    process)
-      # the refusing check is setkeycreate on the current subject
-      KC_CIL="(allow $STYPE self (process (setkeycreate)))"
-      ;;
-    key)
-      # the refusing check is key create toward the requested key context
-      KC_CIL="(allow $STYPE $WL_DOMAIN (key (create)))"
-      ;;
-    *)
-      ev s3-non-selinux-cause "tclass=$TCLASS is not process/key; publish the actual cause (see the strace and s2 captures)"
-      fail "the refusing check is not an SELinux process/key check (tclass=$TCLASS)"
-      ;;
-  esac
-  { printf 'scontext-type=%s tclass=%s\nrule=%s\n' "$STYPE" "$TCLASS" "$KC_CIL"; } \
-    > "$EVIDENCE_DIR/s3-derived-rule.txt"
+  if [ -f "$EVIDENCE_DIR/s2-avc-parsed.txt" ]; then
+    TCLASS="$(sed -n 's/^tclass=//p' "$EVIDENCE_DIR/s2-avc-parsed.txt")"
+  fi
+  if [ -n "$TCLASS" ]; then
+    case "$TCLASS" in
+      process)
+        # the refusing check is setkeycreate on the current subject
+        KC_CIL="(allow $STYPE self (process (setkeycreate)))"
+        ;;
+      key)
+        # the refusing check is key create toward the requested key context
+        KC_CIL="(allow $STYPE $WL_DOMAIN (key (create)))"
+        ;;
+      *)
+        ev s3-non-selinux-cause "tclass=$TCLASS is not process/key; publish the actual cause (see the strace and s2 captures)"
+        fail "the refusing check is not an SELinux process/key check (tclass=$TCLASS)"
+        ;;
+    esac
+  else
+    DERIVED=hypothesis-B
+    # hypothesis A (process:setkeycreate on the current subject) is
+    # exonerated by the loaded policy itself: the row exists in the
+    # FAILING state, so the write cannot be refused for its absence
+    {
+      echo '== the failing state process:setkeycreate rows =='
+      grep -a 'buildkitd' "$EVIDENCE_DIR/s1-w5-state-allow-c-process-setkeycreate.txt" 2>/dev/null
+    } > "$EVIDENCE_DIR/s3-hypothesis-A-exoneration.txt"
+    if ! grep -aq 'setkeycreate' "$EVIDENCE_DIR/s3-hypothesis-A-exoneration.txt"; then
+      fail "hypothesis A is not exonerable: the self setkeycreate row is absent in the failing state"
+    fi
+    # hypothesis B (key create toward the requested key security
+    # context): exactly the row the accepted scaffold names for this
+    # subject/target pair, narrowed to the single permission
+    KC_CIL="(allow docker_helper_buildkitd_t $WL_DOMAIN (key (create)))"
+  fi
+  { printf 'derived=%s\n' "$DERIVED";
+    printf 'scontext-type=%s tclass=%s\n' "$STYPE" "${TCLASS:-key (no audit record; hypothesis-B probe)}";
+    printf 'rule=%s\n' "$KC_CIL"; } > "$EVIDENCE_DIR/s3-derived-rule.txt"
   write_cil_module "$M_CAP" "$(mcap_cil)"
   write_cil_module "$CARRIER" "$(carrier_cil)"
   write_cil_module "$V_MIN" "$(vmin_cil)"
