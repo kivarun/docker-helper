@@ -216,7 +216,22 @@ case "$R7_MODE" in
   # restoration check; NO permanent policy integration, NO production
   # wrapper change, NO Release-GO UAT.
   f12p1) GUEST_SCRIPT='release-2.4-f12p1-guest.sh' ;;
-  *) fail "unknown R7_MODE '$R7_MODE' (diag | mcs-audit | exeseal | bprime | p21a | p21b | p21c | p21d | p21e | p21e3 | p21e3probe | p21e3proc-sys | p21e3proc-file | p21e3proc-keys | p21e3diag-keys | mnb30 | mnb32 | mnb33 | mnb36 | mnb38 | mnb39 | mnb40a | mnb40b | mnb41 | f12p1)" ;;
+  # f12p2 = the R7-F12-P2 container-init keycreate denial localization:
+  # the accepted candidate executes the w5-state reproduction with live
+  # boundary evidence (the strace attach on the production chain, the
+  # no-ptrace subject sampler, the sesearch key sweep), the dontaudit
+  # suppression cycle records the exact kernel denial row and its
+  # subject/target/class/perm and proves the P1 empty windows were
+  # audit suppression (restore + deny-again with no AVC), and the
+  # single-cause discipline grants exactly the derived row once, measures
+  # the next boundary, removes it and reproduces the original refusal;
+  # enforcing preserved in every arm, byte-exact sha restoration, both
+  # product modules only at closure; diagnostic modules only, no
+  # permanent policy integration, no RPM change, no production wrapper
+  # change, no runc mechanics change, no permissive domain, no
+  # additional UID/GID capability grant, no Release-GO UAT.
+  f12p2) GUEST_SCRIPT='release-2.4-f12p2-guest.sh' ;;
+  *) fail "unknown R7_MODE '$R7_MODE' (diag | mcs-audit | exeseal | bprime | p21a | p21b | p21c | p21d | p21e | p21e3 | p21e3probe | p21e3proc-sys | p21e3proc-file | p21e3proc-keys | p21e3diag-keys | mnb30 | mnb32 | mnb33 | mnb36 | mnb38 | mnb39 | mnb40a | mnb40b | mnb41 | f12p1 | f12p2)" ;;
 esac
 
 log()  { printf '%s %s\n' "$PREFIX" "$*"; }
@@ -329,6 +344,12 @@ if [ "$R7_MODE" = "f12p1" ]; then
   # the acceptance ladder.
   ATTEMPTS=8
 fi
+if [ "$R7_MODE" = "f12p2" ]; then
+  # The localization round is five phases behind one provisioning
+  # install; the observed boot-length interruption gets the same
+  # re-entry budget.
+  ATTEMPTS=8
+fi
 VERDICT=""
 for attempt in $(seq 1 "$ATTEMPTS"); do
   if [ "$attempt" -gt 1 ]; then
@@ -362,9 +383,11 @@ export MNB39_PROBE_SRC='/tmp/r7-diag/mnb39-probe.c'
 export MNB41_BASELINE_RPM='/opt/uat-import/docker-helper-baseline.rpm'
 export MNB41_BASELINE_RPM_SHA256="${MNB41_BASELINE_RPM_SHA256:-}"
 export MNB41_EXPECTED_PP_SHA256="${MNB41_EXPECTED_PP_SHA256:-}"
-# the F12P1 ladder anchors the accepted promoted .pp digest (resolved by
-# the workflow for f12p1; the MNB41 fallback keeps the mnb41 round working)
+# the F12P1/F12P2 ladders anchor the accepted promoted .pp digest
+# (resolved by the workflow for f12p1/f12p2; the MNB41 fallback keeps
+# the mnb41 round working)
 export F12P1_EXPECTED_PP_SHA256="${F12P1_EXPECTED_PP_SHA256:-${MNB41_EXPECTED_PP_SHA256:-}}"
+export F12P2_EXPECTED_PP_SHA256="${F12P2_EXPECTED_PP_SHA256:-${F12P1_EXPECTED_PP_SHA256:-${MNB41_EXPECTED_PP_SHA256:-}}}"
 bash /tmp/r7-diag/release-2.4-r7-diag-guest.sh
 RMT
   GUEST_RC=$?
@@ -598,6 +621,29 @@ RMT
       *)
         if [ "$attempt" -eq "$ATTEMPTS" ]; then
           fail "the F12P1 decomposition ladder produced no verdict (guest exit $GUEST_RC)"
+        fi
+        log "attempt $attempt produced no verdict (guest exit $GUEST_RC); retrying"
+        ;;
+    esac
+  elif [ "$R7_MODE" = "f12p2" ]; then
+    # The F12P2 verdict on the composed expectation ledger (the
+    # localization round measures refusals as legitimate outcomes; the
+    # verdict reads PASS only when every measured arm matched its
+    # source-derived expectation and every restoration/closure gate
+    # held).
+    VERDICT="$(grep -aoE 'R7-F12P2-VERDICT=(PASS|FAILED.*)' "$RUNNER_TEMP/r7-diag-guest.log" | tail -1 || true)"
+    case "$VERDICT" in
+      R7-F12P2-VERDICT=PASS)
+        log "F12P2 localization verdict: $VERDICT"
+        break
+        ;;
+      R7-F12P2-VERDICT=FAILED*)
+        log "F12P2 localization verdict: $VERDICT"
+        break
+        ;;
+      *)
+        if [ "$attempt" -eq "$ATTEMPTS" ]; then
+          fail "the F12P2 localization round produced no verdict (guest exit $GUEST_RC)"
         fi
         log "attempt $attempt produced no verdict (guest exit $GUEST_RC); retrying"
         ;;
