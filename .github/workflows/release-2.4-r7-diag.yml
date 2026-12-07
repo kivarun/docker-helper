@@ -226,6 +226,14 @@ jobs:
           echo "MNB41_BASELINE_RPM_SHA256=${{ inputs.mnb41_baseline_rpm_sha256 }}" >> "$GITHUB_ENV"
           [ -n "$REF" ] || { echo "error: the promoted .pp digest could not be resolved" >&2; exit 1; }
 
+      - name: Resolve the accepted promoted .pp digest (F12P1)
+        if: inputs.mode == 'f12p1'
+        run: |
+          tar xzf /tmp/candidate/$(basename "$(scripts/release-candidate-artifact.sh /tmp/candidate tar | cut -d' ' -f1)") -C /tmp/candidate --wildcards '*/selinux/docker_helper.pp'
+          REF="$(sha256sum /tmp/candidate/*/selinux/docker_helper.pp | awk '{print $1}')"
+          echo "F12P1_EXPECTED_PP_SHA256=$REF" >> "$GITHUB_ENV"
+          [ -n "$REF" ] || { echo "error: the promoted .pp digest could not be resolved" >&2; exit 1; }
+
       - name: Run the SELinux Tumbleweed VM diagnosis (R7-A/R7-C/R7-D) / MCS audit
         run: |
           UAT_REPO_DIR="${{ github.workspace }}" \
@@ -235,6 +243,7 @@ jobs:
           MNB41_BASELINE_RPM="$MNB41_BASELINE_RPM" \
           MNB41_BASELINE_RPM_SHA256="$MNB41_BASELINE_RPM_SHA256" \
           MNB41_EXPECTED_PP_SHA256="$MNB41_EXPECTED_PP_SHA256" \
+          F12P1_EXPECTED_PP_SHA256="$F12P1_EXPECTED_PP_SHA256" \
             scripts/release-2.4-r7-diag-tw-selinux-vm.sh
 
       - name: Upload R7 SELinux VM evidence
