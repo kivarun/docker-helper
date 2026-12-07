@@ -431,7 +431,9 @@ phase_p0() {
   done
   cat "$EVIDENCE_DIR/p0-kernel-identity.txt"
   cat "$EVIDENCE_DIR/p0-runtime-digests.txt"
-  cat "$EVIDENCE_DIR/p0-buildinfo-buildkit-runc.txt"
+  for b in "$PINNED_RUNTIME" "$WRAP"; do
+    cat "$EVIDENCE_DIR/p0-buildinfo-$(printf '%s' "$b" | tr '/' '_').txt"
+  done
   capture_state p0-entry
   say 'P0: PASS'
 }
