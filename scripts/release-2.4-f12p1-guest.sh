@@ -164,9 +164,9 @@ avc_window() {
   # The anchored query can exit 0 with an empty result before the audit
   # parser has the window; the recent-window capture is the fallback.
   local a b
-  a="$(ausearch -m avc -ts "$2" 2>/dev/null | tail -40)"
+  a="$( { ausearch -m avc -ts "$2" 2>/dev/null || true; } | tail -40)"
   if [ -z "$a" ]; then
-    b="$(ausearch -m avc -ts recent 2>/dev/null | tail -40)"
+    b="$( { ausearch -m avc -ts recent 2>/dev/null || true; } | tail -40)"
     a="$b"
   fi
   printf '%s\n' "$a" > "$EVIDENCE_DIR/$1-avc.txt"
