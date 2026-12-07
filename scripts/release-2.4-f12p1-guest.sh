@@ -111,10 +111,10 @@ V_MINDOM=docker_helper_diag_f12p1_v_mindom
 # type declaration and the workload execution rows live only in the
 # varied modules)
 CARRIER=docker_helper_diag_f12p1_carrier
-MISMATCH_FILE="$EVIDENCE_DIR/expectation-mismatches.txt"
-: > "$MISMATCH_FILE"
 
 mkdir -p "$EVIDENCE_DIR" "$STATE_DIR"
+MISMATCH_FILE="$EVIDENCE_DIR/expectation-mismatches.txt"
+: > "$MISMATCH_FILE"
 PHASE_FILE="$STATE_DIR/phase-done"
 mark() { mkdir -p "$STATE_DIR"; printf '%s\n' "$1" >> "$PHASE_FILE"; }
 done_phase() { [ -f "$PHASE_FILE" ] && grep -qx "$1" "$PHASE_FILE"; }
