@@ -362,8 +362,9 @@ export MNB39_PROBE_SRC='/tmp/r7-diag/mnb39-probe.c'
 export MNB41_BASELINE_RPM='/opt/uat-import/docker-helper-baseline.rpm'
 export MNB41_BASELINE_RPM_SHA256="${MNB41_BASELINE_RPM_SHA256:-}"
 export MNB41_EXPECTED_PP_SHA256="${MNB41_EXPECTED_PP_SHA256:-}"
-# the F12P1 ladder anchors the same accepted promoted .pp digest
-export F12P1_EXPECTED_PP_SHA256="${MNB41_EXPECTED_PP_SHA256:-}"
+# the F12P1 ladder anchors the accepted promoted .pp digest (resolved by
+# the workflow for f12p1; the MNB41 fallback keeps the mnb41 round working)
+export F12P1_EXPECTED_PP_SHA256="${F12P1_EXPECTED_PP_SHA256:-${MNB41_EXPECTED_PP_SHA256:-}}"
 bash /tmp/r7-diag/release-2.4-r7-diag-guest.sh
 RMT
   GUEST_RC=$?
