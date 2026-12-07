@@ -657,6 +657,10 @@ phase_s3() {
   write_cil_module "$M_CAP" "$(mcap_cil)"
   write_cil_module "$CARRIER" "$(carrier_cil)"
   write_cil_module "$V_MIN" "$(vmin_cil)"
+  # the w5 state WITHOUT the single-cause row: the sha the B arm must
+  # return to after the module removal (the p0 base is the closure
+  # gate, checked after the full unload)
+  ev s3-w5-state-sha "$(policy_sha)"
   write_cil_module "$M_KC" "$(kc_cil)"
   capture_state s3-with-kc
 
@@ -671,7 +675,7 @@ phase_s3() {
   # the loaded sha back at the p0 base
   unload_verified "$M_KC"
   ev s3-removed-sha "$(policy_sha)"
-  expect_eq 's3-removed-policy-sha' "$(cat "$STATE_DIR/policy-sha-base")" "$(cat "$EVIDENCE_DIR/s3-removed-sha")"
+  expect_eq 's3-removed-policy-sha' "$(cat "$EVIDENCE_DIR/s3-w5-state-sha")" "$(cat "$EVIDENCE_DIR/s3-removed-sha")"
   build_arm w5-grant-removed none
   expect_match 'w5-grant-removed.original-refusal-reproduced' "$(count_grep "$KEYCREATE_TERMINAL" "$EVIDENCE_DIR/w5-grant-removed.log")"
   for m in "$V_MIN" "$CARRIER" "$M_CAP"; do unload_verified "$m"; done
