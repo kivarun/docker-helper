@@ -423,11 +423,11 @@ phase_p0() {
       fi
       echo '-- the embedded runc version --'
       if command -v strings >/dev/null 2>&1; then
-        { strings -a "$b" 2>/dev/null | { grep -am2 -E '^runc version [0-9]' || true; }; } || true
+        { strings -a "$b" 2>/dev/null | { grep -am2 -aE 'runc version [0-9]' || true; }; } || true
       else
         { grep -am2 -aoE 'runc version [0-9.]+' "$b" 2>/dev/null || true; }
       fi
-    } > "$EVIDENCE_DIR/p0-buildinfo-$(basename "$b").txt"
+    } > "$EVIDENCE_DIR/p0-buildinfo-$(printf '%s' "$b" | tr '/' '_').txt"
   done
   cat "$EVIDENCE_DIR/p0-kernel-identity.txt"
   cat "$EVIDENCE_DIR/p0-runtime-digests.txt"
