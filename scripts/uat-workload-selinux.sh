@@ -543,11 +543,15 @@ rt_priv_fd_selftest() {
       RT_FD_SUB_TUPLE="$(stat -c '%a|%U|%G|%i' "$RT_FD_PATH" 2>/dev/null)"
     fi
     rt_priv_runc_readfd
+    # method=proven requires the PROVABLE context control (the relabeled
+    # scratch dir must carry its own discriminable context); without it
+    # the activation must stay off — a substituted context that cannot
+    # be distinguished is no control at all
     if [ "$RT_FD_DELETED" = yes ] && [ "$RT_FD_SUBSTITUTED" = yes ] \
         && [ "$RT_FD_TUPLE" = "$RT_FD_REF_TUPLE" ] && [ -n "$RT_FD_INO" ] && [ "$RT_FD_INO" = "$RT_FD_REF_INO" ] \
         && [ -n "$RT_FD_SUB_TUPLE" ] && [ "$RT_FD_INO" != "${RT_FD_SUB_TUPLE##*|}" ] \
         && [ -n "$RT_FD_CTX" ] && [ "$RT_FD_CTX" = "$RT_FD_REF_CTX" ] && [ "$RT_FD_REF_CTX" != "?" ] \
-        && { [ "$RT_FD_CTX_DISCRIM" != yes ] || [ "$RT_FD_CTX" != "$RT_FD_PARENT_CTX" ]; }; then
+        && [ "$RT_FD_CTX_DISCRIM" = yes ] && [ "$RT_FD_CTX" != "$RT_FD_PARENT_CTX" ]; then
       RT_FD_METHOD=proven
     fi
   fi

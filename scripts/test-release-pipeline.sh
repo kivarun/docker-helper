@@ -108,15 +108,16 @@ EOF
 #!/usr/bin/env bash
 set -euo pipefail
 OUT="${1:?}"
-mkdir -p "$OUT/usr/libexec/docker-helper/buildkit" "$OUT/usr/share/doc/docker-helper/buildkit"
+mkdir -p "$OUT/usr/libexec/docker-helper/buildkit/runtime" \
+         "$OUT/usr/share/doc/docker-helper/buildkit"
 printf 'fake-buildkitd\n' > "$OUT/usr/libexec/docker-helper/buildkit/buildkitd"
 printf 'fake-buildctl\n' > "$OUT/usr/libexec/docker-helper/buildkit/buildctl"
-printf 'fake-buildkit-runc\n' > "$OUT/usr/libexec/docker-helper/buildkit/buildkit-runc"
+printf 'fake-buildkit-runc\n' > "$OUT/usr/libexec/docker-helper/buildkit/runtime/buildkit-runc"
 printf 'fake-buildkit-license\n' > "$OUT/usr/share/doc/docker-helper/buildkit/LICENSE"
 printf 'fake-buildkit-manifest\n' > "$OUT/usr/share/doc/docker-helper/buildkit/MANIFEST"
 chmod 755 "$OUT/usr/libexec/docker-helper/buildkit/buildkitd" \
           "$OUT/usr/libexec/docker-helper/buildkit/buildctl" \
-          "$OUT/usr/libexec/docker-helper/buildkit/buildkit-runc"
+          "$OUT/usr/libexec/docker-helper/buildkit/runtime/buildkit-runc"
 chmod 644 "$OUT/usr/share/doc/docker-helper/buildkit/LICENSE" \
           "$OUT/usr/share/doc/docker-helper/buildkit/MANIFEST"
 EOF
@@ -147,9 +148,16 @@ if [ -n "$PAYLOAD" ]; then
   cp "$PAYLOAD/completions/docker-helper" "$B/completions/docker-helper"
   # Pinned BuildKit payload at the real flat bundle layout (the payload's
   # usr/ tree collapses into bundle-root buildkit/, exactly like the real
-  # builder).
+  # builder) plus the wrapper role (a byte-copy of the product binary at
+  # the payload name; the upstream runtime member rides under runtime/).
   cp -r "$PAYLOAD/buildkit/usr/libexec/docker-helper/buildkit/." "$B/buildkit/"
   cp -r "$PAYLOAD/buildkit/usr/share/doc/docker-helper/buildkit/." "$B/buildkit/"
+  cp "$PAYLOAD/docker-helper" "$B/buildkit/buildkit-runc"
+  chmod 755 "$B/buildkit/buildkit-runc" "$B/buildkit/runtime/buildkit-runc"
+  # Canonical directory modes: cp -r propagates the producer-staged
+  # read-only directory modes into the assembled copy (R4-P3-P3-C1
+  # contract); the assembled tree establishes its own modes explicitly.
+  find "$B/buildkit" -type d -exec chmod 0755 {} +
   printf 'bundle-content\n' > "$B/bundle-content.txt"
   tar czf "$D/docker-helper-${VERSION}-linux-amd64.tar.gz" \
     --owner=0 --group=0 --numeric-owner -C "$D" "docker-helper-${VERSION}-linux-amd64"
@@ -180,10 +188,13 @@ if [ -n "$PAYLOAD" ]; then
   cp "$PAYLOAD/man/docker-helper.1.gz" "$D/man/docker-helper.1.gz"
   cp "$PAYLOAD/man/docker-helper-config.5.gz" "$D/man/docker-helper-config.5.gz"
   cp "$PAYLOAD/completions/docker-helper" "$D/completions/docker-helper"
-  # BuildKit members staged for the package embedding below.
+  # BuildKit members staged for the package embedding below (the runtime
+  # member from the relocated runtime/ subpath and the wrapper role as a
+  # byte-copy of the product binary, exactly like the real assembler).
   cp "$PAYLOAD/buildkit/usr/libexec/docker-helper/buildkit/buildkitd" "$D/buildkitd"
   cp "$PAYLOAD/buildkit/usr/libexec/docker-helper/buildkit/buildctl" "$D/buildctl"
-  cp "$PAYLOAD/buildkit/usr/libexec/docker-helper/buildkit/buildkit-runc" "$D/buildkit-runc"
+  cp "$PAYLOAD/buildkit/usr/libexec/docker-helper/buildkit/runtime/buildkit-runc" "$D/buildkit-runc"
+  cp "$PAYLOAD/docker-helper" "$D/wrapper-buildkit-runc"
   cp "$PAYLOAD/buildkit/usr/share/doc/docker-helper/buildkit/LICENSE" "$D/buildkit-license"
   cp "$PAYLOAD/buildkit/usr/share/doc/docker-helper/buildkit/MANIFEST" "$D/buildkit-manifest"
 else
@@ -208,6 +219,7 @@ embed() { # member-name file
   embed BKD "$D/buildkitd"
   embed BCTL "$D/buildctl"
   embed BRUNC "$D/buildkit-runc"
+  embed WBRUNC "$D/wrapper-buildkit-runc"
   embed BLIC "$D/buildkit-license"
   embed BMAN "$D/buildkit-manifest"
 } > "$D/docker-helper_${VERSION}_amd64.deb"
@@ -221,6 +233,7 @@ embed() { # member-name file
   embed BKD "$D/buildkitd"
   embed BCTL "$D/buildctl"
   embed BRUNC "$D/buildkit-runc"
+  embed WBRUNC "$D/wrapper-buildkit-runc"
   embed BLIC "$D/buildkit-license"
   embed BMAN "$D/buildkit-manifest"
 } > "$D/docker-helper-${VERSION}-1.x86_64.rpm"
@@ -251,6 +264,7 @@ if [ "$1" = "--contents" ]; then
     './usr/libexec/docker-helper/buildkit/buildkitd' \
     './usr/libexec/docker-helper/buildkit/buildctl' \
     './usr/libexec/docker-helper/buildkit/buildkit-runc' \
+    './usr/libexec/docker-helper/buildkit/runtime/buildkit-runc' \
     './usr/share/doc/docker-helper/buildkit/LICENSE' \
     './usr/share/doc/docker-helper/buildkit/MANIFEST'
   exit 0
@@ -262,7 +276,7 @@ if [ "$1" = "-x" ]; then
   }
   mkdir -p "$dir/usr/bin" "$dir/usr/share/man/man1" "$dir/usr/share/man/man5" \
     "$dir/usr/share/bash-completion/completions" \
-    "$dir/usr/libexec/docker-helper/buildkit" \
+    "$dir/usr/libexec/docker-helper/buildkit/runtime" \
     "$dir/usr/share/doc/docker-helper/buildkit"
   extract BIN usr/bin/docker-helper
   extract MAN1 usr/share/man/man1/docker-helper.1.gz
@@ -270,7 +284,8 @@ if [ "$1" = "-x" ]; then
   extract COMPLETION usr/share/bash-completion/completions/docker-helper
   extract BKD usr/libexec/docker-helper/buildkit/buildkitd
   extract BCTL usr/libexec/docker-helper/buildkit/buildctl
-  extract BRUNC usr/libexec/docker-helper/buildkit/buildkit-runc
+  extract WBRUNC usr/libexec/docker-helper/buildkit/buildkit-runc
+  extract BRUNC usr/libexec/docker-helper/buildkit/runtime/buildkit-runc
   extract BLIC usr/share/doc/docker-helper/buildkit/LICENSE
   extract BMAN usr/share/doc/docker-helper/buildkit/MANIFEST
   exit 0
@@ -300,6 +315,7 @@ if [ "$1" = "-qpl" ]; then
     '/usr/libexec/docker-helper/buildkit/buildkitd' \
     '/usr/libexec/docker-helper/buildkit/buildctl' \
     '/usr/libexec/docker-helper/buildkit/buildkit-runc' \
+    '/usr/libexec/docker-helper/buildkit/runtime/buildkit-runc' \
     '/usr/share/doc/docker-helper/buildkit/LICENSE' \
     '/usr/share/doc/docker-helper/buildkit/MANIFEST'
   exit 0
@@ -330,7 +346,8 @@ extract COMPLETION usr/share/bash-completion/completions/docker-helper
 extract PP usr/share/selinux/docker_helper.pp
 extract BKD usr/libexec/docker-helper/buildkit/buildkitd
 extract BCTL usr/libexec/docker-helper/buildkit/buildctl
-extract BRUNC usr/libexec/docker-helper/buildkit/buildkit-runc
+extract WBRUNC usr/libexec/docker-helper/buildkit/buildkit-runc
+extract BRUNC usr/libexec/docker-helper/buildkit/runtime/buildkit-runc
 extract BLIC usr/share/doc/docker-helper/buildkit/LICENSE
 extract BMAN usr/share/doc/docker-helper/buildkit/MANIFEST
 python3 - "$tmp" <<'PYEOF'
