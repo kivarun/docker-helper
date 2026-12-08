@@ -208,6 +208,7 @@ probe_cil() {
 (type $PROBERTYPE)
 (allow docker_helper_buildkitd_t $PROBERTYPE (file (entrypoint execute getattr open read map create write)))
 (allow docker_helper_buildkitd_t $PROBERTYPE (dir (search write add_name)))
+(allow docker_helper_buildkitd_t user_tmp_t (dir (search)))
 (allow $shdom $PROBERTYPE (file (execute getattr open read map)))
 (allow $shdom $PROBERTYPE (dir (search)))
 (allow $shdom $PROBERTYPE (file (relabelto setattr)))
@@ -856,6 +857,12 @@ phase_s3() {
   rm -rf /tmp/f12p5-heads
   mkdir -p /tmp/f12p5-heads
   chcon "system_u:object_r:$PROBERTYPE:s0" /tmp/f12p5-heads 2>/dev/null || true
+  # the serial files are PRE-CREATED and probe-labeled: the holder
+  # opens them O_WRONLY only (no create/append faces are granted)
+  for rn in p5wringc1 p5wringc2; do
+    : > "/tmp/f12p5-heads/$rn.serial"
+    chcon "system_u:object_r:$PROBERTYPE:s0" "/tmp/f12p5-heads/$rn.serial" 2>/dev/null || true
+  done
 
   # ring holders: a c1-typed WORKLOAD ring and a c2-typed WORKLOAD
   # ring (created via the keycreate attribute; the creation row M_KC

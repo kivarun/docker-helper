@@ -227,7 +227,10 @@ int probe_main(int argc, char **argv)
 		out_i64("", serial);
 		out("\n");
 		if (argc >= 5) {
-			long sfd = sys_open(argv[4], O_WRONLY | O_CREAT /*0x40*/ | 01000 /*O_TRUNC*/);
+			/* the serial file is PRE-CREATED and probe-labeled
+			 * by the root harness: O_WRONLY only (no create,
+			 * no truncate faces are granted on this domain) */
+			long sfd = sys_open(argv[4], O_WRONLY);
 			if (sfd >= 0) {
 				out_i64("", serial);
 				out("\n");
