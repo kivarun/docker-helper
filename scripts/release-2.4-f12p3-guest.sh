@@ -585,9 +585,17 @@ phase_s2() {
 
 phase_s3() {
   # ---------------------------------------------------------------
-  # S3 — the single-cause validation over the keyring permission.
+  # S3 — the single-cause validation over the keyring permission, in
+  # one linear sequence: the dontaudit-release is taken BEFORE the
+  # grant arm so the kernel's check sequence for the SAME boundary is
+  # captured with the single derived permission in place; the release
+  # is restored (byte-exact) immediately after the arm; the B1 arm
+  # reloads the accepted state WITHOUT the first permission and
+  # reproduces the P3 terminal; the B2 arm removes the key:create row
+  # too and reproduces the P2 keycreate terminal; every intermediate
+  # unload restores the loaded sha to the p0 base.
   # ---------------------------------------------------------------
-  say 'S3: single-cause validation (A: grant -> terminal gone; B1: remove -> P3 terminal back; B2: remove key:create -> P2 terminal back)'
+  say 'S3: single-cause validation (A/B1/B2/restore, linear)'
   ensure_session
   local STYPE TCLASS= PERM= DERIVED=direct
   STYPE="$(cat "$EVIDENCE_DIR/s2-avc-subject-type")"
@@ -611,10 +619,19 @@ phase_s3() {
     # target pair; ONE row, narrowed to the single permission
     KP_CIL="(allow docker_helper_buildkitd_t $WL_DOMAIN (key (search)))"
   fi
-  { printf 'derived=%s\\n' "$DERIVED";
-    printf 'scontext-type=%s tclass=%s perm=%s\\n' "$STYPE" "${TCLASS:-key (no audit record; hypothesis probe)}" "${PERM:-search (hypothesis)}";
-    printf 'rule=%s\\n' "$KP_CIL"; } > "$EVIDENCE_DIR/s3-derived-rule.txt"
+  { printf 'derived=%s\n' "$DERIVED";
+    printf 'scontext-type=%s tclass=%s perm=%s\n' "$STYPE" "${TCLASS:-key (no audit record; hypothesis probe)}" "${PERM:-search (hypothesis)}";
+    printf 'rule=%s\n' "$KP_CIL"; } > "$EVIDENCE_DIR/s3-derived-rule.txt"
+  cat "$EVIDENCE_DIR/s3-derived-rule.txt"
 
+  # ---- A: the dontaudit-release is taken first; the grant arm then
+  # ---- captures the kernel's remaining check sequence for the same
+  # ---- boundary with the single derived permission in place
+  semodule -DB > "$EVIDENCE_DIR/s3-semodule-DB.log" 2>&1 \
+    || { tail -4 "$EVIDENCE_DIR/s3-semodule-DB.log"; fail "semodule -DB failed (A)"; }
+  [ "$(getenforce 2>/dev/null || true)" = "Enforcing" ] \
+    || fail "semodule -DB must preserve enforcing mode (A)"
+  ev s3-A-loaded-sha "$({ { semodule -l 2>/dev/null || true; } | { grep -ac diag || true; }; }) diag modules before the A load (expect 0 after unload checks; this is the store inventory only)"
   write_cil_module "$M_CAP" "$(mcap_cil)"
   write_cil_module "$CARRIER" "$(carrier_cil)"
   write_cil_module "$V_MIN" "$(vmin_cil)"
@@ -622,68 +639,50 @@ phase_s3() {
   ev s3-pre-kp-sha "$(policy_sha)"
   write_cil_module "$M_KP" "$(kp_cil)"
   capture_state s3-with-kp
-
-  # A — the single derived permission is loaded and the terminal is
-  # measured as it stands: when the kernel names more than one check
-  # for the SAME syscall (the recorded denial sequence), one permission
-  # cannot clear the terminal; the remaining check sequence is then
-  # captured under the dontaudit-release procedure and published as
-  # the next boundary, with nothing further granted this increment
   build_arm p3-grant both
   # the terminal presence after the single grant is a MEASURED
   # observation (when the kernel names more than one check for the
   # same syscall, one permission cannot clear it); the substantive
-  # gates are the A2 sequence record and the B1/B2 reproductions
+  # records are the kernel sequence below and the B1/B2 reproductions
   ev p3-grant-terminal-after-single-grant "$([ "$(count_grep "$KEYRING_TERMINAL" "$EVIDENCE_DIR/p3-grant.log")" != 0 ] && echo 'present (the kernel sequence names multiple checks for the same syscall; one permission cannot clear it)' || echo 'absent (the single first-named permission cleared the terminal)')"
   ev p3-grant-next-boundary "$({ grep -aE 'ERROR|error during|failed to solve' "$EVIDENCE_DIR/p3-grant.log" 2>/dev/null || true; } | tail -2)"
-  # the boundary positioning record: which ops now succeed/fail
   ev p3-grant-key-surface "$({ grep -aE 'keyctl|add_key|request_key' "$EVIDENCE_DIR/p3-grant-strace-daemon.txt" "$EVIDENCE_DIR/p3-grant-strace-builder.txt" 2>/dev/null || true; } | tail -12)"
-  # the remaining kernel check sequence for the same boundary, with
-  # the single permission in place; the -(B) restores follow as before
-  semodule -DB > "$EVIDENCE_DIR/s3-semodule-DB.log" 2>&1 \
-    || { tail -4 "$EVIDENCE_DIR/s3-semodule-DB.log"; fail "semodule -DB failed (s3 A2)"; }
-  [ "$(getenforce 2>/dev/null || true)" = "Enforcing" ] \
-    || fail "semodule -DB must preserve enforcing mode (s3 A2)"
-  ev s3-A2-loaded-sha "$(policy_sha)"
-  build_arm p3-grant-noDA both
   {
     echo '== the key-class denial sequence with the first permission in place =='
-    { grep -ahE 'avc: +denied' "$EVIDENCE_DIR/p3-grant-noDA-avc.txt" 2>/dev/null || true; } \
+    { grep -ahE 'avc: +denied' "$EVIDENCE_DIR/p3-grant-avc.txt" 2>/dev/null || true; } \
       | { grep -a ' tclass=key ' | tail -8 || true; }
-  } > "$EVIDENCE_DIR/s3-A2-key-sequence.txt"
-  {
-    echo '== ausearch window (anchored + recent fallback) =='
-    cat "$EVIDENCE_DIR/p3-grant-noDA-avc.txt"
-    echo '== raw audit.log tail within this window =='
-    { tail -c 50000 /var/log/audit/audit.log 2>/dev/null || true; } | { grep -a 'avc: *denied' || true; } | tail -10
-  } >> "$EVIDENCE_DIR/s3-A2-key-sequence.txt"
-  ev s3-A2-perm-sequence "$(grep -ahE 'avc: +denied' "$EVIDENCE_DIR/s3-A2-key-sequence.txt" 2>/dev/null | { grep -a ' tclass=key ' | awk -F'denied  \\{ ' '{print $2}' | awk -F' }' '{print $1}' | tr '\n' ' ' || true; })"
-  for m in "$M_CAP" "$CARRIER" "$V_MIN" "$M_KC"; do unload_verified "$m"; done
-  # the module remove for B1 must re-load the stage first: the A2 block
-  # unloaded everything; reload the w5+kc state to measure the B arms
+  } > "$EVIDENCE_DIR/s3-A-key-sequence.txt"
+  ev s3-A-perm-sequence "$(grep -ahE 'avc: +denied' "$EVIDENCE_DIR/p3-grant-avc.txt" 2>/dev/null | { grep -a ' tclass=key ' | awk -F'denied  \\{ ' '{print $2}' | awk -F' }' '{print $1}' | tr '\n' ' ' || true; })"
+  # restore the dontaudit state immediately: all diagnostic modules
+  # out first, then -B, then the byte-exact sha check
+  for m in "$M_KP" "$M_KC" "$V_MIN" "$CARRIER" "$M_CAP"; do unload_verified "$m"; done
+  semodule -B > "$EVIDENCE_DIR/s3-semodule-B.log" 2>&1 \
+    || { tail -4 "$EVIDENCE_DIR/s3-semodule-B.log"; fail "semodule -B failed (A restore)"; }
+  ev s3-A-restored-sha "$(policy_sha)"
+  expect_eq 's3-A-policy-sha-restored' "$(cat "$STATE_DIR/policy-sha-base")" "$(cat "$EVIDENCE_DIR/s3-A-restored-sha")"
+  [ "$(getenforce 2>/dev/null || true)" = "Enforcing" ] \
+    || fail "enforcing mode must hold through the s3 A release cycle"
+
+  # ---- B1: the accepted state WITHOUT the first permission: the P3
+  # ---- keyring terminal must be reproduced
   write_cil_module "$M_CAP" "$(mcap_cil)"
   write_cil_module "$CARRIER" "$(carrier_cil)"
   write_cil_module "$V_MIN" "$(vmin_cil)"
   write_cil_module "$M_KC" "$(kc_cil)"
-  semodule -B > "$EVIDENCE_DIR/s3-semodule-B2.log" 2>&1 \
-    || { tail -4 "$EVIDENCE_DIR/s3-semodule-B2.log"; fail "semodule -B failed (s3 A2)"; }
-  ev s3-A2-restored-sha "$(policy_sha)"
-  expect_eq 's3-A2-policy-sha-restored' "$(cat "$STATE_DIR/policy-sha-base")" "$(cat "$EVIDENCE_DIR/s3-A2-restored-sha")"
-
-  # B1 — the new permission removed: the P3 terminal returns (the
-  # loaded sha returns to the pre-grant state)
-  unload_verified "$M_KP"
-  ev s3-removed-kp-sha "$(policy_sha)"
-  expect_eq 's3-removed-kp-sha' "$(cat "$EVIDENCE_DIR/s3-pre-kp-sha")" "$(cat "$EVIDENCE_DIR/s3-removed-kp-sha")"
+  ev s3-pre-b1-sha "$(policy_sha)"
   build_arm p3-grant-removed none
   expect_match 'p3-grant-removed.keyring-terminal-reproduced' "$(count_grep "$KEYRING_TERMINAL" "$EVIDENCE_DIR/p3-grant-removed.log")"
+  for m in "$M_KC" "$V_MIN" "$CARRIER" "$M_CAP"; do unload_verified "$m"; done
+  ev s3-b1-restored-sha "$(policy_sha)"
+  expect_eq 's3-b1-policy-sha-restored' "$(cat "$STATE_DIR/policy-sha-base")" "$(cat "$EVIDENCE_DIR/s3-b1-restored-sha")"
 
-  # B2 — the P2-proven row removed too: the P2 keycreate terminal
-  # returns; with the store at the pure permanent state at closure
-  unload_verified "$M_KC"
+  # ---- B2: the P2 key:create row removed too: the P2 keycreate
+  # ---- terminal must be reproduced
+  write_cil_module "$M_CAP" "$(mcap_cil)"
+  write_cil_module "$CARRIER" "$(carrier_cil)"
+  write_cil_module "$V_MIN" "$(vmin_cil)"
   build_arm p2-anchored-again none
   expect_match 'p2-anchored-again.keycreate-terminal-reproduced' "$(count_grep "$KEYCREATE_TERMINAL" "$EVIDENCE_DIR/p2-anchored-again.log")"
-
   for m in "$V_MIN" "$CARRIER" "$M_CAP"; do unload_verified "$m"; done
   if [ -n "$(diag_modules_present)" ]; then
     diag_modules_present
