@@ -228,7 +228,7 @@ probe_cil() {
 EOF
 }
 probe_labelize() {
-  chcon 'system_u:object_r:'"$PROBERTYPE":s0' "$1" 2>/dev/null || true
+  chcon "system_u:object_r:$PROBERTYPE:s0" "$1" 2>/dev/null || true
   if [ "$(ls -Zd "$1" 2>/dev/null | awk '{print $1}')" \
       != "system_u:object_r:$PROBERTYPE:s0" ]; then
     ls -Z "$1"
