@@ -477,8 +477,11 @@ keyprobe_selfctx_leg() { # $1=actor-ctx -> echoes "rc=<n>" (the runcon
 }
 keyprobe_ring_hold() { # $1=holder-ctx $2=creatctx $3=ringname; the
   # runcon pre-exec failures print to the shell-opened stderr file in
-  # the CALLER context, so a refused exec is diagnosable
-  runcon "$1" "$PROBE42_BIN" ring "$2" "$3" >/dev/null 2>>"$EVIDENCE_DIR/s3-holder-runcon-stderr.log" &
+  # the CALLER context, so a refused exec is diagnosable; the holder's
+  # fd1 copies join serial evidence into a shell-opened file (an fd
+  # write face the store may silently deny: an empty file is a
+  # measurement, not a failure)
+  runcon "$1" "$PROBE42_BIN" ring "$2" "$3"     > "$EVIDENCE_DIR/$3-holder.out" 2>>"$EVIDENCE_DIR/s3-holder-runcon-stderr.log" &
   echo $!
 }
 keyprobe_setctx_leg() { # $1=actor-ctx $2=ctx -> echoes "rc=<n>"
@@ -818,6 +821,21 @@ phase_s3() {
   cat "$EVIDENCE_DIR/s3-viability.txt"
   expect_eq 's3-viability.actor1-enterable' 'rc=0' "$(grep -a 'c1-selfctx-rc=' "$EVIDENCE_DIR/s3-viability.txt" | sed 's/^.*=//')"
   expect_eq 's3-viability.keycreate-write-c1' 'rc=0' "$(grep -a 'c1-setctx=' "$EVIDENCE_DIR/s3-viability.txt" | sed 's/^.*=//')"
+
+  # the visibility canary: the root shell creates its own named ring
+  # through the SAME probe (no keycreate write; the ctx "-" skips it)
+  # and waits for the row in /proc/keys — this isolates the join and
+  # the reader visibility from the workload composition question
+  "$PROBE42_BIN" ring "-" "f12p5can" >/dev/null 2>/dev/null &
+  local HPID=$!
+  if ! wait_for_ring f12p5can 100 > "$EVIDENCE_DIR/s3-canary-row.txt"; then
+    kill "$HPID" 2>/dev/null || true
+    keys_snapshot s3-keys-canary-missing
+    fail "the root canary ring did not appear in /proc/keys (see s3-keys-canary-missing)"
+  fi
+  kill "$HPID" 2>/dev/null || true
+  ev s3-canary-row "$(cat "$EVIDENCE_DIR/s3-canary-row.txt")"
+  expect_match 's3-canary.visibility-is-present' '1'
 
   # ring holders: a c1-typed WORKLOAD ring and a c2-typed WORKLOAD
   # ring (created via the keycreate attribute; the creation row M_KC

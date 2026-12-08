@@ -123,6 +123,23 @@ static void out(const char *s)
 {
 	sys_write(1, s, strlen(s));
 }
+static void out_i64(const char *pre, long v)
+{
+	char buf[24];
+	unsigned long mag = (v < 0) ? (unsigned long)(-v) : (unsigned long)v;
+	int n = 0;
+	if (!mag)
+		buf[n++] = '0';
+	while (mag) {
+		buf[n++] = "0123456789"[mag % 10];
+		mag /= 10;
+	}
+	out(pre);
+	if (v < 0)
+		out("-");
+	while (n--)
+		sys_write(1, buf + n, 1);
+}
 static void outln(const char *s)
 {
 	out(s);
@@ -191,13 +208,19 @@ int probe_main(int argc, char **argv)
 		/* set the keycreate attribute first: every key this
 		 * process CREATES from now on carries the composed
 		 * workload context (the attr write is O_RDWR, the
-		 * libselinux shape; attr files reject O_TRUNC) */
-		long err = set_keycreate(argv[2]);
-		if (err)
-			sys_exit_group(err);
+		 * libselinux shape; attr files reject O_TRUNC); the "-"
+		 * ctx skips the write (the root visibility canary) */
+		if (strcmp(argv[2], "-") != 0) {
+			long err = set_keycreate(argv[2]);
+			if (err)
+				sys_exit_group(err);
+		}
 		long serial = sys_keyctl(KEYCTL_JOIN_SESSION_KEYRING, (long)argv[3], 0, 0);
 		if (serial < 0)
 			sys_exit_group(-serial);
+		out("serial=");
+		out_i64("", serial);
+		out("\n");
 		/* the ring stays referenced by this process's session —
 		 * hang so the /proc/keys handoff can address it */
 		sys_pause_forever();
