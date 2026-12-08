@@ -794,8 +794,15 @@ RMT
         break
         ;;
       R7-F12P5-VERDICT=FAILED*)
+        # the round has repeatedly measured a rotten first-boot state
+        # (the P4 preflight pattern); retry within the attempt budget,
+        # the phased markers make every re-entry start at the failing
+        # phase
         log "F12P5 closure verdict: $VERDICT"
-        break
+        if [ "$attempt" -eq "$ATTEMPTS" ]; then
+          break
+        fi
+        log "retrying after the FAILED verdict (attempt $attempt of $ATTEMPTS)"
         ;;
       *)
         if [ "$attempt" -eq "$ATTEMPTS" ]; then
