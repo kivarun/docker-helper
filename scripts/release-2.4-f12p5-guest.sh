@@ -82,6 +82,8 @@ V_MIN=docker_helper_diag_f12p1_v_min
 M_KC=docker_helper_diag_f12p2_kc
 M_KS=docker_helper_diag_f12p3_kp
 M_KV=docker_helper_diag_f12p5_kv
+PROBERTYPE=docker_helper_diag_f12p5_probe_t
+M_PROBE=docker_helper_diag_f12p5_probe
 KEYCREATE_TERMINAL='write fsmount:fscontext:proc/self/attr/keycreate'
 KEYRING_TERMINAL='unable to mod keyring permissions'
 BUILDER_UNIT=docker-helper-builder.service
@@ -191,8 +193,50 @@ EOF
 kc_cil() { printf '(allow docker_helper_buildkitd_t %s (key (create)))\n' "$WL_DOMAIN"; }
 ks_cil() { printf '(allow docker_helper_buildkitd_t %s (key (search)))\n' "$WL_DOMAIN"; }
 kv_cil() { printf '(allow docker_helper_buildkitd_t %s (key (view)))\n' "$WL_DOMAIN"; }
+# the exact MNB39 exec-face recipe (scripts/release-2.4-mnb39-guest.sh
+# load_stage, trimmed to what the non-writing keyprobe needs): the
+# dedicated probe type as the exec face for the shell AND for the
+# buildkitd subject domain, the nosuid_transition on the tmpfs exec,
+# the entrypoint faces, the relabel and cleanup faces, and the
+# typetransition for the runcon path
+probe_cil() {
+  local shdom shrole
+  shdom="$(tr -d '\0' < /proc/self/attr/current | awk -F: '{print $3}')"
+  shrole="$(tr -d '\0' < /proc/self/attr/current | awk -F: '{print $2}')"
+  [ -n "$shdom" ] || fail "cannot discover the diag shell domain"
+  cat <<EOF
+(type $PROBERTYPE)
+(allow docker_helper_buildkitd_t $PROBERTYPE (file (entrypoint execute getattr open read map)))
+(allow $shdom $PROBERTYPE (file (execute getattr open read map)))
+(allow $shdom $PROBERTYPE (dir (search)))
+(allow $shdom $PROBERTYPE (file (relabelto setattr)))
+(allow $PROBERTYPE tmpfs_t (filesystem (associate)))
+(allow $PROBERTYPE fs_t (filesystem (associate)))
+(allow $shdom bin_t (file (relabelfrom setattr)))
+(allow $shdom tmpfs_t (file (relabelfrom setattr)))
+(allow $shdom user_tmp_t (file (relabelfrom setattr)))
+(allow $shdom $PROBERTYPE (file (unlink getattr)))
+(allow $shdom tmpfs_t (dir (remove_name search)))
+(allow $shdom user_tmp_t (dir (remove_name search)))
+(allow $shdom self (process (setexec)))
+(allow docker_helper_buildkitd_t self (process (setexec)))
+(allow $shdom docker_helper_buildkitd_t (process (transition)))
+(allow $shdom docker_helper_buildkitd_t (process2 (nosuid_transition)))
+(allow docker_helper_buildkitd_t bin_t (file (entrypoint execute getattr open read map)))
+(roletype $shrole docker_helper_buildkitd_t)
+(typetransition $shdom $PROBERTYPE process docker_helper_buildkitd_t)
+EOF
+}
+probe_labelize() {
+  chcon 'system_u:object_r:'"$PROBERTYPE":s0' "$1" 2>/dev/null || true
+  if [ "$(ls -Zd "$1" 2>/dev/null | awk '{print $1}')" \
+      != "system_u:object_r:$PROBERTYPE:s0" ]; then
+    ls -Z "$1"
+    fail "the probe artifact did not accept the diagnostic exec type"
+  fi
+}
 unload_all_diag() {
-  for m in "$M_KV" "$M_KS" "$M_KC" "$V_MIN" "$CARRIER" "$M_CAP"; do unload_verified "$m"; done
+  for m in "$M_PROBE" "$M_KV" "$M_KS" "$M_KC" "$V_MIN" "$CARRIER" "$M_CAP"; do unload_verified "$m"; done
 }
 diag_phase_normalize() {
   # a mid-leg boot interruption can leave the diagnostic state in the
@@ -728,6 +772,8 @@ phase_s3() {
   expect_match 's3-attrs.workload-type-carries-attribute' "$(count_grep 'mcs_constrained_type' "$EVIDENCE_DIR/s3-attrs-workload.txt")"
   probe42_compile
   ev s3-probe42-digest "$(sha256sum "$PROBE42_BIN" | awk '{print $1}')"
+  write_cil_module "$M_PROBE" "$(probe_cil)"
+  probe_labelize "$PROBE42_BIN"
   "$PROBE42_BIN" selfctx > "$EVIDENCE_DIR/s3-probe42-selfctx-root.txt" 2>&1 || true
 
   # the composed contexts: the one the REAL flow measured (s2 / the
