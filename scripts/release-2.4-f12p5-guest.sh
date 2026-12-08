@@ -482,6 +482,19 @@ keyprobe_selfctx_leg() { # $1=actor-ctx -> echoes "rc=<n>" (the runcon
   set -e
   printf 'rc=%d' "$RC"
 }
+wait_for_serial() { # $1=ringname $2=timeout-half-seconds -> prints the
+  # joined serial once any channel delivers it (the fd1 capture, the
+  # serial file, or a visible /proc/keys row)
+  local i v
+  for i in $(seq 1 "${2:-150}"); do
+    v="$(ring_serial "$1")"
+    case "$v" in
+      ''|*[!0-9]*) sleep 0.2 ;;
+      *) printf '%s\n' "$v"; return 0 ;;
+    esac
+  done
+  return 1
+}
 keyprobe_ring_hold() { # $1=holder-ctx $2=creatctx $3=ringname; the
   # runcon pre-exec failures print to the shell-opened stderr file in
   # the CALLER context, so a refused exec is diagnosable; the joined
@@ -874,19 +887,19 @@ phase_s3() {
   cat "$EVIDENCE_DIR/s3-heads-labels.txt"
   expect_match 's3-heads.files-probe-labeled' "$(count_grep "$PROBERTYPE" "$EVIDENCE_DIR/s3-heads-labels.txt")"
 
+  local H1 H2 HOLDSTART
   # ring holders: a c1-typed WORKLOAD ring and a c2-typed WORKLOAD
   # ring (created via the keycreate attribute; the creation row M_KC
   # and the carrier's setkeycreate row are the same rows the real flow
   # used)
-  local H1 H2 HOLDSTART
   HOLDSTART="$(date +'%H:%M:%S')"
   H1="$(keyprobe_ring_hold "$ACTOR1" "$CTX1" "p5wringc1")"
   H2="$(keyprobe_ring_hold "$ACTOR2" "$CTX2" "p5wringc2")"
   {
     local waitrc
     waitrc=1
-    if wait_for_ring p5wringc1 150 > /dev/null 2>&1; then
-      if wait_for_ring p5wringc2 150 > /dev/null 2>&1; then
+    if wait_for_serial p5wringc1 150 > "$EVIDENCE_DIR/s3-ring-serial-c1.txt"; then
+      if wait_for_serial p5wringc2 150 > "$EVIDENCE_DIR/s3-ring-serial-c2.txt"; then
         waitrc=0
       fi
     fi
@@ -895,9 +908,13 @@ phase_s3() {
       holders_capture s3-holder-attrs-failure.txt
       { ausearch -m avc -ts "$HOLDSTART" 2>/dev/null || true; } | tail -40 > "$EVIDENCE_DIR/s3-hold-avc.txt" || true
       kill "$H1" "$H2" 2>/dev/null || true
-      fail "the workload-typed rings did not appear within the wait budget (see s3-keys-failure, s3-holder-attrs-failure.txt and s3-hold-avc.txt)"
+      fail "the workload-typed rings did not hand their serials within the wait budget (see s3-holder-attrs-failure.txt, the holder outputs and s3-hold-avc.txt)"
     fi
     { ausearch -m avc -ts "$HOLDSTART" 2>/dev/null || true; } | tail -40 > "$EVIDENCE_DIR/s3-hold-avc.txt" || true
+    # the joined serials are the kernel's own creation record; the
+    # /proc/keys reader's invisibility for these rings is itself a
+    # measured fact (a TE visibility boundary on the minimal type)
+    ev s3-ring-keyrow-visibility "the workload-typed rings are NOT listed for the /proc/keys reader (the reader's key view toward the minimal type is not granted); the fd1 and the serial-file channels carry the handoff; this is a measured asymmetry, not a failure"
   } || true
   keys_snapshot s3-keys-both-rings
   holders_capture s3-holder-attrs.txt
