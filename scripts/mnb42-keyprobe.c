@@ -38,6 +38,7 @@ typedef unsigned long size_t;
 
 #define O_RDONLY 0
 #define O_WRONLY 1
+#define O_RDWR 2
 
 #define SYS_read 0
 #define SYS_write 1
@@ -146,11 +147,24 @@ static long print_attr(const char *path)
 	return 0;
 }
 
+static long set_keycreate(const char *ctx)
+{
+	long kfd = sys_open("/proc/self/attr/keycreate", O_RDWR);
+	if (kfd < 0)
+		return -kfd;
+	long wr = sys_write((int)kfd, ctx, strlen(ctx));
+	long errc = 0;
+	if (wr < 0)
+		errc = -wr;
+	sys_close(kfd);
+	return errc;
+}
+
 int probe_main(int argc, char **argv) __attribute__((noreturn));
 int probe_main(int argc, char **argv)
 {
 	if (argc < 2) {
-		out("usage: keyprobe [selfctx|keyself|ring <ctx> <name>|desc <serial>]");
+		out("usage: keyprobe [selfctx|keyself|setctx <ctx>|ring <ctx> <name>|desc <serial>]");
 		sys_exit_group(KEY_ERR_ARG);
 	}
 	if (strcmp(argv[1], "selfctx") == 0) {
@@ -161,6 +175,14 @@ int probe_main(int argc, char **argv)
 		long rc = print_attr("/proc/self/attr/keycreate");
 		sys_exit_group(rc < 0 ? (long)(unsigned)(-rc) : 0);
 	}
+	if (strcmp(argv[1], "setctx") == 0) {
+		if (argc < 3) {
+			out("setctx needs <ctx>");
+			sys_exit_group(KEY_ERR_ARG);
+		}
+		long err = set_keycreate(argv[2]);
+		sys_exit_group(err);
+	}
 	if (strcmp(argv[1], "ring") == 0) {
 		if (argc < 4) {
 			out("ring needs <ctx> <name>");
@@ -168,17 +190,11 @@ int probe_main(int argc, char **argv)
 		}
 		/* set the keycreate attribute first: every key this
 		 * process CREATES from now on carries the composed
-		 * workload context */
-		long kfd = sys_open("/proc/self/attr/keycreate", O_WRONLY | 01000 /*O_TRUNC*/);
-		if (kfd < 0)
-			sys_exit_group(-kfd);
-		long wr = sys_write((int)kfd, argv[2], strlen(argv[2]));
-		if (wr < 0) {
-			long err = -wr;
-			sys_close(kfd);
+		 * workload context (the attr write is O_RDWR, the
+		 * libselinux shape; attr files reject O_TRUNC) */
+		long err = set_keycreate(argv[2]);
+		if (err)
 			sys_exit_group(err);
-		}
-		sys_close(kfd);
 		long serial = sys_keyctl(KEYCTL_JOIN_SESSION_KEYRING, (long)argv[3], 0, 0);
 		if (serial < 0)
 			sys_exit_group(-serial);

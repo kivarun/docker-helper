@@ -413,9 +413,29 @@ keyprobe_desc() { # $1=actor-ctx $2=serial -> echoes "rc=<n>"
   set -e
   printf 'rc=%d' "$RC"
 }
-keyprobe_ring_hold() { # $1=holder-ctx $2=creatctx $3=ringname
-  runcon "$1" "$PROBE42_BIN" ring "$2" "$3" >/dev/null 2>&1 &
+keyprobe_selfctx_leg() { # $1=actor-ctx -> echoes "rc=<n>" (the runcon
+  # entry viability: selfctx writes only echoed back through the shell
+  # pipe; the outcome carried by the exit code)
+  local RC
+  set +e
+  timeout 20 runcon "$1" "$PROBE42_BIN" selfctx >/dev/null 2>>"$EVIDENCE_DIR/s3-runcon-stderr.log"
+  RC=$?
+  set -e
+  printf 'rc=%d' "$RC"
+}
+keyprobe_ring_hold() { # $1=holder-ctx $2=creatctx $3=ringname; the
+  # runcon pre-exec failures print to the shell-opened stderr file in
+  # the CALLER context, so a refused exec is diagnosable
+  runcon "$1" "$PROBE42_BIN" ring "$2" "$3" >/dev/null 2>>"$EVIDENCE_DIR/s3-holder-runcon-stderr.log" &
   echo $!
+}
+keyprobe_setctx_leg() { # $1=actor-ctx $2=ctx -> echoes "rc=<n>"
+  local RC
+  set +e
+  timeout 20 runcon "$1" "$PROBE42_BIN" setctx "$2" >/dev/null 2>>"$EVIDENCE_DIR/s3-runcon-stderr.log"
+  RC=$?
+  set -e
+  printf 'rc=%d' "$RC"
 }
 
 phase_p0() {
@@ -728,6 +748,18 @@ phase_s3() {
     echo "actor-ctx2=$ACTOR2"
   } > "$EVIDENCE_DIR/s3-ctx-map.txt"
   cat "$EVIDENCE_DIR/s3-ctx-map.txt"
+  # the runcon viability probes BEFORE the holder spawns: the actor
+  # contexts must be enterable and the keycreate write must be
+  # accepted by the kernel (the kernel validates the composed context
+  # at the attr write)
+  {
+    printf 'c1-setctx=%s\n' "$(keyprobe_setctx_leg "$ACTOR1" "$CTX1")"
+    printf 'c2-setctx=%s\n' "$(keyprobe_setctx_leg "$ACTOR2" "$CTX2")"
+    printf 'c1-selfctx-rc=%s\n' "$(keyprobe_selfctx_leg "$ACTOR1")"
+  } > "$EVIDENCE_DIR/s3-viability.txt"
+  cat "$EVIDENCE_DIR/s3-viability.txt"
+  expect_eq 's3-viability.actor1-enterable' 'rc=0' "$(grep -a 'c1-selfctx-rc=' "$EVIDENCE_DIR/s3-viability.txt" | sed 's/^.*=//')"
+  expect_eq 's3-viability.keycreate-write-c1' 'rc=0' "$(grep -a 'c1-setctx=' "$EVIDENCE_DIR/s3-viability.txt" | sed 's/^.*=//')"
 
   # ring holders: a c1-typed WORKLOAD ring and a c2-typed WORKLOAD
   # ring (created via the keycreate attribute; the creation row M_KC
