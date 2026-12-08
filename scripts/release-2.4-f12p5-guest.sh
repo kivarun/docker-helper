@@ -857,6 +857,9 @@ phase_s3() {
   # pre-created DIRECTLY in /tmp (the per-directory relabel does not
   # stick under the policy's type transitions; the file relabel does)
   for rn in p5wringc1 p5wringc2; do
+    # the stale serial files carry the probe label and the shell has
+    # no write face on them: unlink instead of truncating
+    rm -f "/tmp/f12p5-$rn.serial" || true
     : > "/tmp/f12p5-$rn.serial"
     chcon "system_u:object_r:$PROBERTYPE:s0" "/tmp/f12p5-$rn.serial" 2>/dev/null || true
   done
