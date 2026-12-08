@@ -115,7 +115,7 @@ expect_match() {
     printf '%s: expected=present measured=present MATCH\n' "$1" >> "$MISMATCH_FILE"
   fi
 }
-count_grep() { grep -aF -- "$1" "$2" 2>/dev/null | wc -l; }
+count_grep() { { grep -aF -- "$1" "$2" 2>/dev/null || true; } | wc -l; }
 policy_sha() { sha256sum "$POLICYPATH" | awk '{print $1}'; }
 arm_rc() { sed 's/^rc=//' "$EVIDENCE_DIR/$1.rc" 2>/dev/null || echo unknown; }
 seq_one() { awk '{$1=$1}1' "$1" 2>/dev/null || true; }
@@ -653,7 +653,19 @@ phase_s3() {
   diag_phase_normalize s3
   local SHA_BASE
   SHA_BASE="$(cat "$STATE_DIR/policy-sha-base")"
-  # 1) membership renders from the loaded binary policy
+  # the membership and constraint renders run INSIDE the measured
+  # diagnostic state (the workload type is defined by the v_min
+  # diagnostic module; the pure store cannot list it, and the renders
+  # answer for the authorization the round actually measures)
+  semodule -DB > "$EVIDENCE_DIR/s3-semodule-DB.log" 2>&1 \
+    || { tail -4 "$EVIDENCE_DIR/s3-semodule-DB.log"; fail "semodule -DB failed"; }
+  [ "$(getenforce 2>/dev/null || true)" = "Enforcing" ] \
+    || fail "semodule -DB must preserve enforcing mode"
+  ev s3-loaded-sha "$(policy_sha)"
+  load_w5_kcaksakv
+  # 1) membership + constraint renders from the loaded binary policy
+  # (the -x -a form reads the attribute member list; the -t -x form
+  # reads each type attribute list, both from the same loaded file)
   gcc -O1 -static -nostdlib -nostartfiles -fno-stack-protector -no-pie \
     -o /tmp/f12p5-policy-probe "$PROBE_SRC" 2> "$EVIDENCE_DIR/s3-mnb39-gcc.log" \
     || { tail -20 "$EVIDENCE_DIR/s3-mnb39-gcc.log"; fail "the MNB39 reader compile failed (gcc log kept)"; }
@@ -672,26 +684,13 @@ phase_s3() {
     printf '%s (%s);' "$perms" "$expr"
   }
   expect_eq 's3.key-constraint-permset-and-expression-match' "$(NORM "$CANON_KEY_CONSTRAINT")" "$(NORM "$RENDERED")"
-  # the member renders (the -x -a form reads the attribute's member
-  # list from the loaded binary policy; the -x form per type reads the
-  # type's attribute list from the same file)
-  { seinfo -x -a mcs_constrained_type "$POLICYPATH" 2>/dev/null || true; } > "$EVIDENCE_DIR/s3-members-attribute.txt"
-  { seinfo -x docker_helper_buildkitd_t "$POLICYPATH" 2>/dev/null || true; } > "$EVIDENCE_DIR/s3-attrs-buildkitd.txt"
-  { seinfo -x "$WL_DOMAIN" "$POLICYPATH" 2>/dev/null || true; } > "$EVIDENCE_DIR/s3-attrs-workload.txt"
+  { seinfo -a mcs_constrained_type -x "$POLICYPATH" 2>/dev/null || true; } > "$EVIDENCE_DIR/s3-members-attribute.txt"
+  { seinfo -t docker_helper_buildkitd_t -x "$POLICYPATH" 2>/dev/null || true; } > "$EVIDENCE_DIR/s3-attrs-buildkitd.txt"
+  { seinfo -t "$WL_DOMAIN" -x "$POLICYPATH" 2>/dev/null || true; } > "$EVIDENCE_DIR/s3-attrs-workload.txt"
   expect_match 's3-membership.subject-type-listed' "$(count_grep 'docker_helper_buildkitd_t' "$EVIDENCE_DIR/s3-members-attribute.txt")"
   expect_match 's3-membership.workload-type-listed' "$(count_grep "$WL_DOMAIN" "$EVIDENCE_DIR/s3-members-attribute.txt")"
   expect_match 's3-attrs.subject-type-carries-attribute' "$(count_grep 'mcs_constrained_type' "$EVIDENCE_DIR/s3-attrs-buildkitd.txt")"
   expect_match 's3-attrs.workload-type-carries-attribute' "$(count_grep 'mcs_constrained_type' "$EVIDENCE_DIR/s3-attrs-workload.txt")"
-
-  # 2) the controlled MNB42 matrix: the diagnostic state (w5 + the
-  # three key rows) under dontaudit-released composition so the audit
-  # transport is fully measurable inside this phase
-  semodule -DB > "$EVIDENCE_DIR/s3-semodule-DB.log" 2>&1 \
-    || { tail -4 "$EVIDENCE_DIR/s3-semodule-DB.log"; fail "semodule -DB failed"; }
-  [ "$(getenforce 2>/dev/null || true)" = "Enforcing" ] \
-    || fail "semodule -DB must preserve enforcing mode"
-  ev s3-loaded-sha "$(policy_sha)"
-  load_w5_kcaksakv
   probe42_compile
   ev s3-probe42-digest "$(sha256sum "$PROBE42_BIN" | awk '{print $1}')"
   "$PROBE42_BIN" selfctx > "$EVIDENCE_DIR/s3-probe42-selfctx-root.txt" 2>&1 || true
