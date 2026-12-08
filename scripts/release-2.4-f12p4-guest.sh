@@ -510,10 +510,13 @@ phase_s3() {
     # render may order the permissions differently than the reference
     # sentence); the class and the constraint expression must agree
     NORM() {
-      # emits "<perms sorted>[<expression>]" with stable spacing
-      sed -n 's/.*{ \(.*\) } (\(.*\));/\1:::\2/p' <<<"$1" |
-        { IFS=':::' read -r perms expr; } || true
-      printf '%s (%s);' "$(printf '%s' "$perms" | tr ' ' '\n' | sort -u | tr '\n' ' ' | sed 's/ *$//')" "$expr"
+      # emits "<perms sorted> (<expression>);"
+      local perms expr
+      perms="$(sed -n 's/.*{ \(.*\) } (\(.*\));/\1/p' <<<"$1")"
+      expr="$(sed -n 's/.*{ \(.*\) } (\(.*\));/\2/p' <<<"$1")"
+      perms="$(printf '%s\n' $perms | sort -u | tr '\n' ' ')"
+      perms="${perms% }"
+      printf '%s (%s);' "$perms" "$expr"
     }
     RN="$(NORM "$RENDERED")"
     CHAN="$(NORM "$CANON_KEY_CONSTRAINT")"
