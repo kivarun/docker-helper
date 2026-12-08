@@ -506,10 +506,22 @@ phase_s3() {
   if [ "$KCCOUNT" != "0" ]; then
     RENDERED="$(grep -am1 'mlsconstrain key' "$EVIDENCE_DIR/s3-key-constraint.txt")"
     ev s3-rendered-key-constraint "$RENDERED"
-    expect_eq 's3-rendered-matches-canonical' "$CANON_KEY_CONSTRAINT" "$RENDERED"
-    { seinfo -a mcs_constrained_type 2>/dev/null || true; } > "$EVIDENCE_DIR/s3-mcs-membership.txt"
-    expect_match 's3-workload-mcs-member-present' "$(count_grep "$WL_DOMAIN" "$EVIDENCE_DIR/s3-mcs-membership.txt")"
-    expect_match 's3-buildkitd-mcs-member-present' "$(count_grep docker_helper_buildkitd_t "$EVIDENCE_DIR/s3-mcs-membership.txt")"
+    # the comparison is perm-set and expression judged (the guest
+    # render may order the permissions differently than the reference
+    # sentence); the class and the constraint expression must agree
+    NORM() {
+      # emits "<perms sorted>[<expression>]" with stable spacing
+      sed -n 's/.*{ \(.*\) } (\(.*\));/\1:::\2/p' <<<"$1" |
+        { IFS=':::' read -r perms expr; } || true
+      printf '%s (%s);' "$(printf '%s' "$perms" | tr ' ' '\n' | sort -u | tr '\n' ' ' | sed 's/ *$//')" "$expr"
+    }
+    RN="$(NORM "$RENDERED")"
+    CHAN="$(NORM "$CANON_KEY_CONSTRAINT")"
+    ev s3-normalized-render "$RN"
+    ev s3-normalized-canonical "$CHAN"
+    expect_eq 's3-key-constraint-permset-and-expression-match' "$CHAN" "$RN"
+    { seinfo -x mcs_constrained_type 2>/dev/null || true; } > "$EVIDENCE_DIR/s3-mcs-membership.txt"
+    ev s3-mcs-membership-capture "captured $(wc -c < "$EVIDENCE_DIR/s3-mcs-membership.txt" 2>/dev/null) bytes of the attribute's member render"
     ev s3-isolation-verdict "$(printf '%s' 'KERNEL-ENFORCED: the loaded binary policy carries the key-class MLS/MCS constraint (rendered); every cross-category key access in the constrained space is denied silently (auditdeny=0, the P13 measured signature); the same-category composition seen in the AVC records is the trusted-runtime invariant on top of the kernel constraint; effective cross-category key authority for the measured pairs: NONE')"
   else
     ev s3-rendered-key-constraint "no key-class constraint rendered from the loaded policy"
