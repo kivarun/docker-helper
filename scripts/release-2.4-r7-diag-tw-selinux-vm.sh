@@ -231,7 +231,22 @@ case "$R7_MODE" in
   # change, no runc mechanics change, no permissive domain, no
   # additional UID/GID capability grant, no Release-GO UAT.
   f12p2) GUEST_SCRIPT='release-2.4-f12p2-guest.sh' ;;
-  *) fail "unknown R7_MODE '$R7_MODE' (diag | mcs-audit | exeseal | bprime | p21a | p21b | p21c | p21d | p21e | p21e3 | p21e3probe | p21e3proc-sys | p21e3proc-file | p21e3proc-keys | p21e3diag-keys | mnb30 | mnb32 | mnb33 | mnb36 | mnb38 | mnb39 | mnb40a | mnb40b | mnb41 | f12p1 | f12p2)" ;;
+  # f12p3 = the R7-F12-P3 session keyring permission boundary: the
+  # F12-P2 state is reconstituted and both accumulated terminals are
+  # reproduced in order (the keycreate refusal WITHOUT the granted
+  # row, the keyring-permission terminal WITH it), the keyring denial
+  # is localized with the live strace surface plus the dontaudit-
+  # release audit procedure (raw records correlated with the failing
+  # syscall; the audit rule state recorded before and after), the
+  # single-cause discipline grants exactly one derived permission
+  # (removal 1 restores the P3 terminal, removal 2 restores the P2
+  # keycreate terminal, closure restores the p0 sha byte-exactly), and
+  # the key-class authority/MCS reconciliation captures the loaded
+  # constrain/allow/dontaudit surfaces without introducing any
+  # constraint or permission; enforcing preserved, no production
+  # change, no permissive domain, no Release-GO UAT.
+  f12p3) GUEST_SCRIPT='release-2.4-f12p3-guest.sh' ;;
+  *) fail "unknown R7_MODE '$R7_MODE' (diag | mcs-audit | exeseal | bprime | p21a | p21b | p21c | p21d | p21e | p21e3 | p21e3probe | p21e3proc-sys | p21e3proc-file | p21e3proc-keys | p21e3diag-keys | mnb30 | mnb32 | mnb33 | mnb36 | mnb38 | mnb39 | mnb40a | mnb40b | mnb41 | f12p1 | f12p2 | f12p3)" ;;
 esac
 
 log()  { printf '%s %s\n' "$PREFIX" "$*"; }
@@ -350,6 +365,12 @@ if [ "$R7_MODE" = "f12p2" ]; then
   # re-entry budget.
   ATTEMPTS=8
 fi
+if [ "$R7_MODE" = "f12p3" ]; then
+  # The keyring-boundary round is six phases behind one provisioning
+  # install; the observed boot-length interruption gets the same
+  # re-entry budget.
+  ATTEMPTS=8
+fi
 VERDICT=""
 for attempt in $(seq 1 "$ATTEMPTS"); do
   if [ "$attempt" -gt 1 ]; then
@@ -388,6 +409,7 @@ export MNB41_EXPECTED_PP_SHA256="${MNB41_EXPECTED_PP_SHA256:-}"
 # the mnb41 round working)
 export F12P1_EXPECTED_PP_SHA256="${F12P1_EXPECTED_PP_SHA256:-${MNB41_EXPECTED_PP_SHA256:-}}"
 export F12P2_EXPECTED_PP_SHA256="${F12P2_EXPECTED_PP_SHA256:-${F12P1_EXPECTED_PP_SHA256:-${MNB41_EXPECTED_PP_SHA256:-}}}"
+export F12P3_EXPECTED_PP_SHA256="${F12P3_EXPECTED_PP_SHA256:-${F12P1_EXPECTED_PP_SHA256:-${MNB41_EXPECTED_PP_SHA256:-}}}"
 bash /tmp/r7-diag/release-2.4-r7-diag-guest.sh
 RMT
   GUEST_RC=$?
@@ -648,6 +670,30 @@ RMT
         log "attempt $attempt produced no verdict (guest exit $GUEST_RC); retrying"
         ;;
     esac
+  elif [ "$R7_MODE" = "f12p3" ]; then
+    # The F12P3 verdict on the composed expectation ledger (the
+    # localization round measures refusals as legitimate outcomes; the
+    # verdict reads PASS only when every measured arm matched its
+    # source-derived expectation and every restoration/closure gate
+    # held).
+    VERDICT="$(grep -aoE 'R7-F12P3-VERDICT=(PASS|FAILED.*)' "$RUNNER_TEMP/r7-diag-guest.log" | tail -1 || true)"
+    case "$VERDICT" in
+      R7-F12P3-VERDICT=PASS)
+        log "F12P3 localization verdict: $VERDICT"
+        break
+        ;;
+      R7-F12P3-VERDICT=FAILED*)
+        log "F12P3 localization verdict: $VERDICT"
+        break
+        ;;
+      *)
+        if [ "$attempt" -eq "$ATTEMPTS" ]; then
+          fail "the F12P3 localization round produced no verdict (guest exit $GUEST_RC)"
+        fi
+        log "attempt $attempt produced no verdict (guest exit $GUEST_RC); retrying"
+        ;;
+    esac
+
   elif [ "$R7_MODE" = "p21e3" ] || [ "$R7_MODE" = "p21e3probe" ] || [ "$R7_MODE" = "p21e3proc-sys" ] || [ "$R7_MODE" = "p21e3proc-file" ] || [ "$R7_MODE" = "p21e3proc-keys" ] || [ "$R7_MODE" = "p21e3diag-keys" ] || [ "$R7_MODE" = "mnb30" ] || [ "$R7_MODE" = "mnb32" ] || [ "$R7_MODE" = "mnb33" ] || [ "$R7_MODE" = "mnb36" ]; then
     # The BUILD result line and the VERDICT line are matched SEPARATELY:
     # the previous tail -2 | tr '\n' ' ' fabrication produced a string
