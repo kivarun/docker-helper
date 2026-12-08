@@ -211,7 +211,7 @@ kc_cil() {
 kp_cil() {
   local r
   r="$(sed -n 's/^rule=//p' "$EVIDENCE_DIR/s3-derived-rule.txt" 2>/dev/null || true)"
-  printf '%s\n' "${r:-(allow docker_helper_buildkitd_t $WL_DOMAIN (key (setattr)))}"
+  printf '%s\n' "${r:-(allow docker_helper_buildkitd_t $WL_DOMAIN (key (search)))}"
 }
 
 capture_state() {
@@ -540,6 +540,8 @@ phase_s2() {
     STYPE="$( { printf '%s\n' "$SCT"; } | awk -F: '{print $3}')"
     { echo "scontext=$SCT tcontext=$TCT tclass=$TCLASS perm=$PERM";
       echo "subject-type=$STYPE";
+      echo "tclass=$TCLASS";
+      echo "perm=$PERM";
       echo "avc-row=$KP"; } > "$EVIDENCE_DIR/s2-avc-parsed.txt"
     ev s2-avc-subject-type "$STYPE"
     ev s2-avc-perm "$PERM"
@@ -587,8 +589,8 @@ phase_s3() {
   local STYPE TCLASS= PERM= DERIVED=direct
   STYPE="$(cat "$EVIDENCE_DIR/s2-avc-subject-type")"
   if [ -f "$EVIDENCE_DIR/s2-avc-parsed.txt" ]; then
-    TCLASS="$(sed -n 's/^tclass=//p' "$EVIDENCE_DIR/s2-avc-parsed.txt")"
-    PERM="$(sed -n 's/^perm=//p' "$EVIDENCE_DIR/s2-avc-parsed.txt")"
+    TCLASS="$(sed -n 's/^tclass=\([^ ]*\)$/\1/p' "$EVIDENCE_DIR/s2-avc-parsed.txt" | tail -1)"
+    PERM="$(sed -n 's/^perm=\([^ ]*\)$/\1/p' "$EVIDENCE_DIR/s2-avc-parsed.txt" | tail -1)"
   fi
   if [ -n "$TCLASS" ] && [ "$TCLASS" = "key" ] && [ -n "$PERM" ]; then
     if [ "$PERM" = "create" ]; then
@@ -599,14 +601,15 @@ phase_s3() {
     ev s3-non-selinux-cause "tclass=$TCLASS is not key; publish the actual cause (see the strace and s2 captures)"
     fail "the refusing check is not an SELinux key-class check (tclass=$TCLASS)"
   else
-    DERIVED=hypothesis-setattr
-    # the named investigation hypothesis: the keyring modification the
-    # strace shows being requested, on exactly the proven subject/
+    DERIVED=hypothesis-search
+    # the named investigation hypothesis: the keyring lookup step the
+    # strace shows being reached after the successful keycreate write
+    # and the session-keyring join, on exactly the proven subject/
     # target pair; ONE row, narrowed to the single permission
-    KP_CIL="(allow docker_helper_buildkitd_t $WL_DOMAIN (key (setattr)))"
+    KP_CIL="(allow docker_helper_buildkitd_t $WL_DOMAIN (key (search)))"
   fi
   { printf 'derived=%s\\n' "$DERIVED";
-    printf 'scontext-type=%s tclass=%s perm=%s\\n' "$STYPE" "${TCLASS:-key (no audit record; hypothesis probe)}" "${PERM:-setattr (hypothesis)}";
+    printf 'scontext-type=%s tclass=%s perm=%s\\n' "$STYPE" "${TCLASS:-key (no audit record; hypothesis probe)}" "${PERM:-search (hypothesis)}";
     printf 'rule=%s\\n' "$KP_CIL"; } > "$EVIDENCE_DIR/s3-derived-rule.txt"
 
   write_cil_module "$M_CAP" "$(mcap_cil)"
@@ -672,8 +675,14 @@ phase_s4() {
     cat "$EVIDENCE_DIR/s4-authority-dontaudit-c-key.txt"
     echo '== the key class definition and permission set =='
     { seinfo -c key -x 2>/dev/null || true; }
+    echo '== the constraint render attempt (sedismod, menu 5) =='
+    if command -v sedismod >/dev/null 2>&1; then
+      { printf '5\nq\n' | { sedismod "$POLICYPATH" 2>&1 || true; } | head -60; } || true
+    else
+      echo 'sedismod is not installed in this guest'
+    fi
   } > "$EVIDENCE_DIR/s4-mcs-analysis.txt"
-  ev s4-mcs-finding "$(printf '%s' 'the allow entries name no category range; category isolation of the key class is carried by the loaded policy constraint statements above (kernel-enforced evaluation at the class check), while the trusted runtime (go-selinux/runc context construction) preserves the composed category as the invariant; no new constraint may be introduced in this round and any cross-category authority beyond the captured constraint must be reported to promotion review')"
+  ev s4-mcs-finding "$(printf '%s' 'the allow entries name no category range; permission attribution sits inside the kernel class check (the audit rows are kernel-emitted for the composed pair); the loaded-policy constraint render for the key class is captured above as far as the guest tooling renders it (sesearch --constrain is unavailable in this setools build; sedismod attempted); the trusted runtime (go-selinux/runc) maintains the composed category as the invariant; no new constraint may be introduced this round; any cross-category authority beyond the captured surface remains UNRESOLVED and must be reported at promotion review')"
   ev s4-mcs-constraint-raw "$(grep -a 'constrain' "$EVIDENCE_DIR/s4-authority-constrain-c-key.txt" 2>/dev/null | head -8 || true)"
   unload_verified "$M_KP"
   unload_verified "$M_KC"
