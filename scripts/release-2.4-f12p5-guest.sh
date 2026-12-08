@@ -863,6 +863,10 @@ phase_s3() {
     : > "/tmp/f12p5-heads/$rn.serial"
     chcon "system_u:object_r:$PROBERTYPE:s0" "/tmp/f12p5-heads/$rn.serial" 2>/dev/null || true
   done
+  ls -Zd /tmp /tmp/f12p5-heads > "$EVIDENCE_DIR/s3-heads-labels.txt" 2>&1 || true
+  ls -Z /tmp/f12p5-heads >> "$EVIDENCE_DIR/s3-heads-labels.txt" 2>&1 || true
+  cat "$EVIDENCE_DIR/s3-heads-labels.txt"
+  expect_match 's3-heads.dir-probe-labeled' "$(count_grep "$PROBERTYPE" "$EVIDENCE_DIR/s3-heads-labels.txt")"
 
   # ring holders: a c1-typed WORKLOAD ring and a c2-typed WORKLOAD
   # ring (created via the keycreate attribute; the creation row M_KC
