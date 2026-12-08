@@ -208,7 +208,10 @@ probe_cil() {
 (type $PROBERTYPE)
 (allow docker_helper_buildkitd_t $PROBERTYPE (file (entrypoint execute getattr open read map create write)))
 (allow docker_helper_buildkitd_t $PROBERTYPE (dir (search write add_name)))
+(allow docker_helper_buildkitd_t tmp_t (dir (search)))
 (allow docker_helper_buildkitd_t user_tmp_t (dir (search)))
+(allow docker_helper_buildkitd_t tmp_t (file (write)))
+(allow docker_helper_buildkitd_t user_tmp_t (file (write)))
 (allow $shdom $PROBERTYPE (file (execute getattr open read map)))
 (allow $shdom $PROBERTYPE (dir (search)))
 (allow $shdom $PROBERTYPE (file (relabelto setattr)))
@@ -490,11 +493,14 @@ keyprobe_ring_hold() { # $1=holder-ctx $2=creatctx $3=ringname; the
   echo $!
 }
 ring_serial() { # $1=ringname: the serial from the probe-labeled serial
-  # file, else the /proc/keys row (the /proc/keys reader may not see
-  # the workload-typed ring at all; the canary isolates that)
-  local F="/tmp/f12p5-$1.serial"
+  # file, else the holder fd1 capture, else the /proc/keys row (the
+  # /proc/keys reader may not see the workload-typed ring at all; the
+  # canary isolates the join machinery)
   local V=""
-  V="$(sed -n 's/^serial=//p' "$F" 2>/dev/null | tail -1)"
+  V="$(sed -n 's/^serial=//p' "/tmp/f12p5-$1.serial" 2>/dev/null | tail -1)"
+  if [ -z "$V" ]; then
+    V="$(sed -n 's/^serial=//p' "$EVIDENCE_DIR/$1-holder.out" 2>/dev/null | tail -1)"
+  fi
   if [ -z "$V" ]; then
     V="$(keyring_row "$1" | awk '{print $1}')"
   fi
@@ -872,22 +878,26 @@ phase_s3() {
   # ring (created via the keycreate attribute; the creation row M_KC
   # and the carrier's setkeycreate row are the same rows the real flow
   # used)
-  local H1 H2
+  local H1 H2 HOLDSTART
+  HOLDSTART="$(date +'%H:%M:%S')"
   H1="$(keyprobe_ring_hold "$ACTOR1" "$CTX1" "p5wringc1")"
   H2="$(keyprobe_ring_hold "$ACTOR2" "$CTX2" "p5wringc2")"
   {
     local waitrc
-    waitrc=0
-    wait_for_ring p5wringc1 150 > "$EVIDENCE_DIR/s3-r1-ring-row.txt" || waitrc=1
-    if [ "$waitrc" = "0" ]; then
-      wait_for_ring p5wringc2 150 > "$EVIDENCE_DIR/s3-r3-ring-row.txt" || waitrc=1
+    waitrc=1
+    if wait_for_ring p5wringc1 150 > /dev/null 2>&1; then
+      if wait_for_ring p5wringc2 150 > /dev/null 2>&1; then
+        waitrc=0
+      fi
     fi
     if [ "$waitrc" != "0" ]; then
       keys_snapshot s3-keys-failure
       holders_capture s3-holder-attrs-failure.txt
+      { ausearch -m avc -ts "$HOLDSTART" 2>/dev/null || true; } | tail -40 > "$EVIDENCE_DIR/s3-hold-avc.txt" || true
       kill "$H1" "$H2" 2>/dev/null || true
-      fail "the workload-typed rings did not appear within the wait budget (see s3-keys-failure and s3-holder-attrs-failure.txt)"
+      fail "the workload-typed rings did not appear within the wait budget (see s3-keys-failure, s3-holder-attrs-failure.txt and s3-hold-avc.txt)"
     fi
+    { ausearch -m avc -ts "$HOLDSTART" 2>/dev/null || true; } | tail -40 > "$EVIDENCE_DIR/s3-hold-avc.txt" || true
   } || true
   keys_snapshot s3-keys-both-rings
   holders_capture s3-holder-attrs.txt
