@@ -457,8 +457,8 @@ holders_capture() { # $1=file
         "$(cat "/proc/$hp/attr/current" 2>/dev/null || true)" \
         "$(cat "/proc/$hp/attr/keycreate" 2>/dev/null || true)"
     done
-    printf 'serial-file-c1=%s\n' "$(sed -n 's/^serial=//p' /tmp/f12p5-heads/p5wringc1.serial 2>/dev/null | tail -1)"
-    printf 'serial-file-c2=%s\n' "$(sed -n 's/^serial=//p' /tmp/f12p5-heads/p5wringc2.serial 2>/dev/null | tail -1)"
+    printf 'serial-file-c1=%s\n' "$(sed -n 's/^serial=//p' /tmp/f12p5-p5wringc1.serial 2>/dev/null | tail -1)"
+    printf 'serial-file-c2=%s\n' "$(sed -n 's/^serial=//p' /tmp/f12p5-p5wringc2.serial 2>/dev/null | tail -1)"
   } > "$EVIDENCE_DIR/$1"
 }
 keyprobe_desc() { # $1=actor-ctx $2=serial -> echoes "rc=<n>"
@@ -485,14 +485,14 @@ keyprobe_ring_hold() { # $1=holder-ctx $2=creatctx $3=ringname; the
   # serial travels through the probe-labeled serial file (the fd1 copy
   # remains a measurement: an empty file is a denial signal, not a
   # failure)
-  runcon "$1" "$PROBE42_BIN" ring "$2" "$3" "/tmp/f12p5-heads/$3.serial" \
+  runcon "$1" "$PROBE42_BIN" ring "$2" "$3" "/tmp/f12p5-$3.serial" \
     > "$EVIDENCE_DIR/$3-holder.out" 2>>"$EVIDENCE_DIR/s3-holder-runcon-stderr.log" &
   echo $!
 }
 ring_serial() { # $1=ringname: the serial from the probe-labeled serial
   # file, else the /proc/keys row (the /proc/keys reader may not see
   # the workload-typed ring at all; the canary isolates that)
-  local F="/tmp/f12p5-heads/$1.serial"
+  local F="/tmp/f12p5-$1.serial"
   local V=""
   V="$(sed -n 's/^serial=//p' "$F" 2>/dev/null | tail -1)"
   if [ -z "$V" ]; then
@@ -853,20 +853,17 @@ phase_s3() {
   ev s3-canary-row "$(cat "$EVIDENCE_DIR/s3-canary-row.txt")"
   expect_match 's3-canary.visibility-is-present' '1'
 
-  # the probe-labeled serial dir (the joined-rings handoff channel)
-  rm -rf /tmp/f12p5-heads
-  mkdir -p /tmp/f12p5-heads
-  chcon "system_u:object_r:$PROBERTYPE:s0" /tmp/f12p5-heads 2>/dev/null || true
-  # the serial files are PRE-CREATED and probe-labeled: the holder
-  # opens them O_WRONLY only (no create/append faces are granted)
+  # the probe-labeled serial files (the joined-rings handoff channel):
+  # pre-created DIRECTLY in /tmp (the per-directory relabel does not
+  # stick under the policy's type transitions; the file relabel does)
   for rn in p5wringc1 p5wringc2; do
-    : > "/tmp/f12p5-heads/$rn.serial"
-    chcon "system_u:object_r:$PROBERTYPE:s0" "/tmp/f12p5-heads/$rn.serial" 2>/dev/null || true
+    : > "/tmp/f12p5-$rn.serial"
+    chcon "system_u:object_r:$PROBERTYPE:s0" "/tmp/f12p5-$rn.serial" 2>/dev/null || true
   done
-  ls -Zd /tmp /tmp/f12p5-heads > "$EVIDENCE_DIR/s3-heads-labels.txt" 2>&1 || true
-  ls -Z /tmp/f12p5-heads >> "$EVIDENCE_DIR/s3-heads-labels.txt" 2>&1 || true
+  ls -Zd /tmp > "$EVIDENCE_DIR/s3-heads-labels.txt" 2>&1 || true
+  ls -Z /tmp/f12p5-*.serial >> "$EVIDENCE_DIR/s3-heads-labels.txt" 2>&1 || true
   cat "$EVIDENCE_DIR/s3-heads-labels.txt"
-  expect_match 's3-heads.dir-probe-labeled' "$(count_grep "$PROBERTYPE" "$EVIDENCE_DIR/s3-heads-labels.txt")"
+  expect_match 's3-heads.files-probe-labeled' "$(count_grep "$PROBERTYPE" "$EVIDENCE_DIR/s3-heads-labels.txt")"
 
   # ring holders: a c1-typed WORKLOAD ring and a c2-typed WORKLOAD
   # ring (created via the keycreate attribute; the creation row M_KC
