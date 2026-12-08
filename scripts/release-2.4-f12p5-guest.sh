@@ -363,8 +363,11 @@ next_category_ctx() {
 }
 # /proc/keys helpers (the P13 harness pattern; root reads every key)
 keys_snapshot() { cat /proc/keys > "$EVIDENCE_DIR/$1" 2>/dev/null || true; }
-keyring_row() { # $1=name -> the full /proc/keys row or empty
-  awk -v n="$1" '$NF == n { print; }' /proc/keys 2>/dev/null | tail -1
+keyring_row() { # $1=name -> the full /proc/keys row or empty (the
+  # P13 harness grammar: grep -w; the serial is $1, the perm $5; this
+  # kernel's rows carry NO context column and the name sits inside the
+  # description column)
+  grep -aw -- "$1" /proc/keys 2>/dev/null | tail -1
 }
 wait_for_ring() { # $1=name $2=timeout-half-seconds
   local i row
@@ -389,6 +392,18 @@ probe42_compile() {
     -o "$PROBE42_BIN" "$PROBE42_SRC" 2> "$EVIDENCE_DIR/s3-mnb42-gcc.log" \
     || { tail -20 "$EVIDENCE_DIR/s3-mnb42-gcc.log"; fail "the MNB42 keyprobe compile failed (gcc log kept)"; }
   [ -x "$PROBE42_BIN" ] || fail "the MNB42 keyprobe binary is missing"
+  chcon -t docker_helper_buildkitd_exec_t "$PROBE42_BIN" \
+    || { ev s3-probe42-chcon "failed"; fail "the MNB42 entrypoint label could not be applied"; }
+  ev s3-probe42-chcon "applied (docker_helper_buildkitd_exec_t)"
+}
+holders_capture() { # $1=file
+  {
+    for hp in "$H1" "$H2"; do
+      printf 'holder pid=%s current=%s keycreate=%s\n' "$hp" \
+        "$(cat "/proc/$hp/attr/current" 2>/dev/null || true)" \
+        "$(cat "/proc/$hp/attr/keycreate" 2>/dev/null || true)"
+    done
+  } > "$EVIDENCE_DIR/$1"
 }
 keyprobe_desc() { # $1=actor-ctx $2=serial -> echoes "rc=<n>"
   local RC
@@ -730,22 +745,14 @@ phase_s3() {
     fi
     if [ "$waitrc" != "0" ]; then
       keys_snapshot s3-keys-failure
+      holders_capture s3-holder-attrs-failure.txt
       kill "$H1" "$H2" 2>/dev/null || true
-      fail "the workload-typed rings did not appear within the wait budget (see s3-keys-failure)"
+      fail "the workload-typed rings did not appear within the wait budget (see s3-keys-failure and s3-holder-attrs-failure.txt)"
     fi
   } || true
   keys_snapshot s3-keys-both-rings
-  {
-    printf 'holder1 pid=%s current=%s keycreate=%s\n' "$H1" \
-      "$(cat "/proc/$H1/attr/current" 2>/dev/null || true)" \
-      "$(cat "/proc/$H1/attr/keycreate" 2>/dev/null || true)"
-    printf 'holder2 pid=%s current=%s keycreate=%s\n' "$H2" \
-      "$(cat "/proc/$H2/attr/current" 2>/dev/null || true)" \
-      "$(cat "/proc/$H2/attr/keycreate" 2>/dev/null || true)"
-  } > "$EVIDENCE_DIR/s3-holder-attrs.txt"
+  holders_capture s3-holder-attrs.txt
   cat "$EVIDENCE_DIR/s3-holder-attrs.txt"
-  expect_match 's3-ring1.composed-workload-context' "$(count_grep "$WL_DOMAIN:s0:c1" "$EVIDENCE_DIR/s3-r1-ring-row.txt")"
-  expect_match 's3-ring2.composed-workload-context' "$(count_grep "$WL_DOMAIN:s0:c2" "$EVIDENCE_DIR/s3-r3-ring-row.txt")"
 
   # C — the audited-transport control: the SAME describe syscall with
   # the SAME actor and ring, but WITHOUT the view row (the module
@@ -767,6 +774,12 @@ phase_s3() {
   } > "$EVIDENCE_DIR/s3-control-leg.txt"
   write_cil_module "$M_KV" "$(kv_cil)"
   cat "$EVIDENCE_DIR/s3-control-leg.txt"
+  expect_eq 's3-control.view-less-describe-refused' 'rc=213' "$(cat "$EVIDENCE_DIR/p5-control-rc")"
+  # the kernel's own attestation of the composed ring context: the
+  # audited control row names the target context the keycreate
+  # attribute composed (this kernel's /proc/keys carries no context
+  # column, so the tcontext IS the attributable evidence)
+  expect_match 's3-control.ring-context-kernel-attested' "$(count_grep "$WL_DOMAIN:s0:c1" "$EVIDENCE_DIR/p5-control-key-rows.txt")"
   # the transport is attributable when the control produced an AVC, or
   # when the same attempt's S1/S2 arms captured key AVC rows
   if [ -s "$EVIDENCE_DIR/p5-control-key-rows.txt" ] \
