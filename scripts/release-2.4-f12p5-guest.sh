@@ -400,7 +400,15 @@ composed_ctx() {
   if [ -z "$C" ]; then
     C="$(grep -aoE 'tcontext=[^ ]*docker_helper_builder_workload_t:s0:[^ ]*' "$AVC" 2>/dev/null | tail -1 | sed 's/^tcontext=//' || true)"
   fi
-  printf '%s' "${C:-$WL_DOMAIN:s0:c1}"
+  # the runtime's requested keycontext is the FULL four-component form
+  # (the P2 measured s1-requested-keycontext pin): a three-component
+  # form is rejected by the MLS policy at the attr write
+  C="${C:-$WL_DOMAIN:s0:c1}"
+  case "$C" in
+    *:*:*:*) : ;;
+    *) C="system_u:system_r:$C" ;;
+  esac
+  printf '%s' "$C"
 }
 next_category_ctx() {
   printf '%s' "$(printf '%s' "$1" | sed 's/:s0:[^:]*$/:s0:c2/')"
@@ -779,10 +787,14 @@ phase_s3() {
   # the composed contexts: the one the REAL flow measured (s2 / the
   # persisted capture) or the P4-anchored default shape
   local CTX1 CTX2 ACTOR1 ACTOR2
-  CTX1="$(cat "$STATE_DIR/composed-ctx" 2>/dev/null || printf '%s:s0:c1' "$WL_DOMAIN")"
+  CTX1="$(cat "$STATE_DIR/composed-ctx" 2>/dev/null || printf '%s' "system_u:system_r:$WL_DOMAIN:s0:c1")"
   case "$CTX1" in
     *"$WL_DOMAIN"*) : ;;
-    *) CTX1="$WL_DOMAIN:s0:c1" ;;
+    *) CTX1="system_u:system_r:$WL_DOMAIN:s0:c1" ;;
+  esac
+  case "$CTX1" in
+    *:*:*:*) : ;;
+    *) CTX1="system_u:system_r:$CTX1" ;;
   esac
   CTX2="$(next_category_ctx "$CTX1")"
   ACTOR1="$HCTX_BASE:s0:c1"
