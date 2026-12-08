@@ -39,6 +39,8 @@ typedef unsigned long size_t;
 #define O_RDONLY 0
 #define O_WRONLY 1
 #define O_RDWR 2
+#define O_CREAT 0100
+#define O_TRUNC 01000
 
 #define SYS_read 0
 #define SYS_write 1
@@ -202,7 +204,7 @@ int probe_main(int argc, char **argv)
 	}
 	if (strcmp(argv[1], "ring") == 0) {
 		if (argc < 4) {
-			out("ring needs <ctx> <name>");
+			out("ring needs <ctx> <name> [serialfile]");
 			sys_exit_group(KEY_ERR_ARG);
 		}
 		/* set the keycreate attribute first: every key this
@@ -218,9 +220,20 @@ int probe_main(int argc, char **argv)
 		long serial = sys_keyctl(KEYCTL_JOIN_SESSION_KEYRING, (long)argv[3], 0, 0);
 		if (serial < 0)
 			sys_exit_group(-serial);
+		/* the joined serial travels in the probe-labeled serial
+		 * file when the round grants that face; fd1 stays the
+		 * devnull fallback */
 		out("serial=");
 		out_i64("", serial);
 		out("\n");
+		if (argc >= 5) {
+			long sfd = sys_open(argv[4], O_WRONLY | O_CREAT /*0x40*/ | 01000 /*O_TRUNC*/);
+			if (sfd >= 0) {
+				out_i64("", serial);
+				out("\n");
+				sys_close(sfd);
+			}
+		}
 		/* the ring stays referenced by this process's session —
 		 * hang so the /proc/keys handoff can address it */
 		sys_pause_forever();

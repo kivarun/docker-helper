@@ -206,7 +206,8 @@ probe_cil() {
   [ -n "$shdom" ] || fail "cannot discover the diag shell domain"
   cat <<EOF
 (type $PROBERTYPE)
-(allow docker_helper_buildkitd_t $PROBERTYPE (file (entrypoint execute getattr open read map)))
+(allow docker_helper_buildkitd_t $PROBERTYPE (file (entrypoint execute getattr open read map create write)))
+(allow docker_helper_buildkitd_t $PROBERTYPE (dir (search write add_name)))
 (allow $shdom $PROBERTYPE (file (execute getattr open read map)))
 (allow $shdom $PROBERTYPE (dir (search)))
 (allow $shdom $PROBERTYPE (file (relabelto setattr)))
@@ -455,6 +456,8 @@ holders_capture() { # $1=file
         "$(cat "/proc/$hp/attr/current" 2>/dev/null || true)" \
         "$(cat "/proc/$hp/attr/keycreate" 2>/dev/null || true)"
     done
+    printf 'serial-file-c1=%s\n' "$(sed -n 's/^serial=//p' /tmp/f12p5-heads/p5wringc1.serial 2>/dev/null | tail -1)"
+    printf 'serial-file-c2=%s\n' "$(sed -n 's/^serial=//p' /tmp/f12p5-heads/p5wringc2.serial 2>/dev/null | tail -1)"
   } > "$EVIDENCE_DIR/$1"
 }
 keyprobe_desc() { # $1=actor-ctx $2=serial -> echoes "rc=<n>"
@@ -477,12 +480,24 @@ keyprobe_selfctx_leg() { # $1=actor-ctx -> echoes "rc=<n>" (the runcon
 }
 keyprobe_ring_hold() { # $1=holder-ctx $2=creatctx $3=ringname; the
   # runcon pre-exec failures print to the shell-opened stderr file in
-  # the CALLER context, so a refused exec is diagnosable; the holder's
-  # fd1 copies join serial evidence into a shell-opened file (an fd
-  # write face the store may silently deny: an empty file is a
-  # measurement, not a failure)
-  runcon "$1" "$PROBE42_BIN" ring "$2" "$3"     > "$EVIDENCE_DIR/$3-holder.out" 2>>"$EVIDENCE_DIR/s3-holder-runcon-stderr.log" &
+  # the CALLER context, so a refused exec is diagnosable; the joined
+  # serial travels through the probe-labeled serial file (the fd1 copy
+  # remains a measurement: an empty file is a denial signal, not a
+  # failure)
+  runcon "$1" "$PROBE42_BIN" ring "$2" "$3" "/tmp/f12p5-heads/$3.serial" \
+    > "$EVIDENCE_DIR/$3-holder.out" 2>>"$EVIDENCE_DIR/s3-holder-runcon-stderr.log" &
   echo $!
+}
+ring_serial() { # $1=ringname: the serial from the probe-labeled serial
+  # file, else the /proc/keys row (the /proc/keys reader may not see
+  # the workload-typed ring at all; the canary isolates that)
+  local F="/tmp/f12p5-heads/$1.serial"
+  local V=""
+  V="$(sed -n 's/^serial=//p' "$F" 2>/dev/null | tail -1)"
+  if [ -z "$V" ]; then
+    V="$(keyring_row "$1" | awk '{print $1}')"
+  fi
+  printf '%s' "$V"
 }
 keyprobe_setctx_leg() { # $1=actor-ctx $2=ctx -> echoes "rc=<n>"
   local RC
@@ -837,6 +852,11 @@ phase_s3() {
   ev s3-canary-row "$(cat "$EVIDENCE_DIR/s3-canary-row.txt")"
   expect_match 's3-canary.visibility-is-present' '1'
 
+  # the probe-labeled serial dir (the joined-rings handoff channel)
+  rm -rf /tmp/f12p5-heads
+  mkdir -p /tmp/f12p5-heads
+  chcon "system_u:object_r:$PROBERTYPE:s0" /tmp/f12p5-heads 2>/dev/null || true
+
   # ring holders: a c1-typed WORKLOAD ring and a c2-typed WORKLOAD
   # ring (created via the keycreate attribute; the creation row M_KC
   # and the carrier's setkeycreate row are the same rows the real flow
@@ -861,6 +881,13 @@ phase_s3() {
   keys_snapshot s3-keys-both-rings
   holders_capture s3-holder-attrs.txt
   cat "$EVIDENCE_DIR/s3-holder-attrs.txt"
+  for rn in p5wringc1 p5wringc2; do
+    RS="$(ring_serial "$rn")"
+    case "$RS" in
+      ''|*[!0-9]*) expect_eq "s3-ring.$rn.serial-channel" 'decimal-serial' "empty-or-non-numeric" ;;
+      *) ev "s3-ring-$rn-serial" "$RS"; expect_eq "s3-ring.$rn.serial-channel" 'decimal-serial' 'decimal-serial' ;;
+    esac
+  done
 
   # C — the audited-transport control: the SAME describe syscall with
   # the SAME actor and ring, but WITHOUT the view row (the module
@@ -872,7 +899,7 @@ phase_s3() {
   {
     local START CONTROL_RC SER
     START="$(date +'%H:%M:%S')"
-    SER="$(keyring_row p5wringc1 | awk '{print $1}')"
+    SER="$(ring_serial p5wringc1)"
     CONTROL_RC="$(keyprobe_desc "$ACTOR1" "$SER")"
     echo "control-serial=$SER control-rc=$CONTROL_RC"
     ev p5-control-rc "$CONTROL_RC"
@@ -903,7 +930,7 @@ phase_s3() {
   {
     local START SER RC
     START="$(date +'%H:%M:%S')"
-    SER="$(keyring_row p5wringc1 | awk '{print $1}')"
+    SER="$(ring_serial p5wringc1)"
     RC="$(keyprobe_desc "$ACTOR1" "$SER")"
     echo "r1-serial=$SER r1-rc=$RC"
     ev p5-r1-rc "$RC"
@@ -919,7 +946,7 @@ phase_s3() {
   {
     local START SER RC
     START="$(date +'%H:%M:%S')"
-    SER="$(keyring_row p5wringc1 | awk '{print $1}')"
+    SER="$(ring_serial p5wringc1)"
     RC="$(keyprobe_desc "$ACTOR2" "$SER")"
     echo "r2-serial=$SER r2-rc=$RC"
     ev p5-r2-rc "$RC"
@@ -937,7 +964,7 @@ phase_s3() {
   {
     local START SER RC
     START="$(date +'%H:%M:%S')"
-    SER="$(keyring_row p5wringc2 | awk '{print $1}')"
+    SER="$(ring_serial p5wringc2)"
     RC="$(keyprobe_desc "$ACTOR2" "$SER")"
     echo "r3-serial=$SER r3-rc=$RC"
     ev p5-r3-rc "$RC"
