@@ -246,7 +246,25 @@ case "$R7_MODE" in
   # constraint or permission; enforcing preserved, no production
   # change, no permissive domain, no Release-GO UAT.
   f12p3) GUEST_SCRIPT='release-2.4-f12p3-guest.sh' ;;
-  *) fail "unknown R7_MODE '$R7_MODE' (diag | mcs-audit | exeseal | bprime | p21a | p21b | p21c | p21d | p21e | p21e3 | p21e3probe | p21e3proc-sys | p21e3proc-file | p21e3proc-keys | p21e3diag-keys | mnb30 | mnb32 | mnb33 | mnb36 | mnb38 | mnb39 | mnb40a | mnb40b | mnb41 | f12p1 | f12p2 | f12p3)" ;;
+  # f12p4 = the R7-F12-P4 session keyring authorization and isolation
+  # review: no new permission is granted; the P3 keyring state is
+  # reproduced with the dontaudit release taken before the arm so the
+  # kernel check sequence for the keyctl DESCRIBE syscall is
+  # reproduced-or-falsified on this boot, the second arm loads the
+  # P3-proven search row only and captures the remaining sequence (the
+  # mandatory/conditional discriminator; chronological AVC order is
+  # never read as a mandatory-permission ordering), the source-backed
+  # authorization analysis retrieves the runtime ModKeyringPerm source
+  # and the guest kernel key implementation when the network provides
+  # them (bounded), the key-class isolation gate renders the loaded
+  # binary policy constraints with the guest-compiled MNB39 reader and
+  # classifies the kernel-enforced-vs-trusted-runtime boundary (the
+  # NOT READY FOR PROMOTION classification is recorded when the render
+  # cannot establish it), and the closure holds enforcing mode, both
+  # wrapper gates and the FIFO constraint with byte-exact sha
+  # restoration; no permanent policy integration, no Release-GO UAT.
+  f12p4) GUEST_SCRIPT='release-2.4-f12p4-guest.sh' ;;
+  *) fail "unknown R7_MODE '$R7_MODE' (diag | mcs-audit | exeseal | bprime | p21a | p21b | p21c | p21d | p21e | p21e3 | p21e3probe | p21e3proc-sys | p21e3proc-file | p21e3proc-keys | p21e3diag-keys | mnb30 | mnb32 | mnb33 | mnb36 | mnb38 | mnb39 | mnb40a | mnb40b | mnb41 | f12p1 | f12p2 | f12p3 | f12p4)" ;;
 esac
 
 log()  { printf '%s %s\n' "$PREFIX" "$*"; }
@@ -323,6 +341,11 @@ if [ "$R7_MODE" = "mnb39" ]; then
   # inside docker_helper_buildkitd_t.
   vm_scp "$SCRIPT_DIR/mnb39-probe.c" opc@127.0.0.1:/tmp/r7-diag/mnb39-probe.c
 fi
+if [ "$R7_MODE" = "f12p4" ]; then
+  # The same guest-compiled binary-policy reader rides along for the
+  # F12-P4 key-class isolation render.
+  vm_scp "$SCRIPT_DIR/mnb39-probe.c" opc@127.0.0.1:/tmp/r7-diag/mnb39-probe.c
+fi
 
 set +e
 # The diag VM reboots mid-diagnosis (observed ~55s after boot; runs
@@ -371,6 +394,12 @@ if [ "$R7_MODE" = "f12p3" ]; then
   # re-entry budget.
   ATTEMPTS=8
 fi
+if [ "$R7_MODE" = "f12p4" ]; then
+  # The review round is five phases behind one provisioning install;
+  # the observed boot-length interruption gets the same re-entry
+  # budget.
+  ATTEMPTS=8
+fi
 VERDICT=""
 for attempt in $(seq 1 "$ATTEMPTS"); do
   if [ "$attempt" -gt 1 ]; then
@@ -410,6 +439,7 @@ export MNB41_EXPECTED_PP_SHA256="${MNB41_EXPECTED_PP_SHA256:-}"
 export F12P1_EXPECTED_PP_SHA256="${F12P1_EXPECTED_PP_SHA256:-${MNB41_EXPECTED_PP_SHA256:-}}"
 export F12P2_EXPECTED_PP_SHA256="${F12P2_EXPECTED_PP_SHA256:-${F12P1_EXPECTED_PP_SHA256:-${MNB41_EXPECTED_PP_SHA256:-}}}"
 export F12P3_EXPECTED_PP_SHA256="${F12P3_EXPECTED_PP_SHA256:-${F12P1_EXPECTED_PP_SHA256:-${MNB41_EXPECTED_PP_SHA256:-}}}"
+export F12P4_EXPECTED_PP_SHA256="${F12P4_EXPECTED_PP_SHA256:-${F12P1_EXPECTED_PP_SHA256:-${MNB41_EXPECTED_PP_SHA256:-}}}"
 bash /tmp/r7-diag/release-2.4-r7-diag-guest.sh
 RMT
   GUEST_RC=$?
@@ -693,6 +723,29 @@ RMT
         log "attempt $attempt produced no verdict (guest exit $GUEST_RC); retrying"
         ;;
     esac
+  elif [ "$R7_MODE" = "f12p4" ]; then
+    # The F12P4 verdict on the composed expectation ledger (the review
+    # round measures refusals as legitimate outcomes; the verdict reads
+    # PASS only when every measured arm matched its source-derived
+    # expectation and every restoration/closure gate held).
+    VERDICT="$(grep -aoE 'R7-F12P4-VERDICT=(PASS|FAILED.*)' "$RUNNER_TEMP/r7-diag-guest.log" | tail -1 || true)"
+    case "$VERDICT" in
+      R7-F12P4-VERDICT=PASS)
+        log "F12P4 review verdict: $VERDICT"
+        break
+        ;;
+      R7-F12P4-VERDICT=FAILED*)
+        log "F12P4 review verdict: $VERDICT"
+        break
+        ;;
+      *)
+        if [ "$attempt" -eq "$ATTEMPTS" ]; then
+          fail "the F12P4 review round produced no verdict (guest exit $GUEST_RC)"
+        fi
+        log "attempt $attempt produced no verdict (guest exit $GUEST_RC); retrying"
+        ;;
+    esac
+
 
   elif [ "$R7_MODE" = "p21e3" ] || [ "$R7_MODE" = "p21e3probe" ] || [ "$R7_MODE" = "p21e3proc-sys" ] || [ "$R7_MODE" = "p21e3proc-file" ] || [ "$R7_MODE" = "p21e3proc-keys" ] || [ "$R7_MODE" = "p21e3diag-keys" ] || [ "$R7_MODE" = "mnb30" ] || [ "$R7_MODE" = "mnb32" ] || [ "$R7_MODE" = "mnb33" ] || [ "$R7_MODE" = "mnb36" ]; then
     # The BUILD result line and the VERDICT line are matched SEPARATELY:
