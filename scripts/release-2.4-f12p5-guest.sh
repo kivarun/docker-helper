@@ -854,8 +854,8 @@ phase_s3() {
     printf 'c1-selfctx-rc=%s\n' "$(keyprobe_selfctx_leg "$ACTOR1")"
   } > "$EVIDENCE_DIR/s3-viability.txt"
   cat "$EVIDENCE_DIR/s3-viability.txt"
-  expect_eq 's3-viability.actor1-enterable' 'rc=0' "$(grep -a 'c1-selfctx-rc=' "$EVIDENCE_DIR/s3-viability.txt" | sed 's/^.*=//')"
-  expect_eq 's3-viability.keycreate-write-c1' 'rc=0' "$(grep -a 'c1-setctx=' "$EVIDENCE_DIR/s3-viability.txt" | sed 's/^.*=//')"
+  expect_eq 's3-viability.actor1-enterable' '0' "$(grep -a 'c1-selfctx-rc=' "$EVIDENCE_DIR/s3-viability.txt" | awk -F= '{print $NF}')"
+  expect_eq 's3-viability.keycreate-write-c1' '0' "$(grep -a 'c1-setctx=' "$EVIDENCE_DIR/s3-viability.txt" | awk -F= '{print $NF}')"
 
   # the visibility canary: the root shell creates its own named ring
   # through the SAME probe (no keycreate write; the ctx "-" skips it)
@@ -947,7 +947,7 @@ phase_s3() {
   } > "$EVIDENCE_DIR/s3-control-leg.txt"
   write_cil_module "$M_KV" "$(kv_cil)"
   cat "$EVIDENCE_DIR/s3-control-leg.txt"
-  expect_eq 's3-control.view-less-describe-refused' 'rc=213' "$(cat "$EVIDENCE_DIR/p5-control-rc")"
+  expect_eq 's3-control.view-less-describe-refused' 'rc=13' "$(cat "$EVIDENCE_DIR/p5-control-rc")"
   # the kernel's own attestation of the composed ring context: the
   # audited control row names the target context the keycreate
   # attribute composed (this kernel's /proc/keys carries no context
@@ -976,7 +976,15 @@ phase_s3() {
     key_rows "$EVIDENCE_DIR/p5-r1-avc.txt" > "$EVIDENCE_DIR/p5-r1-key-rows.txt"
   } > "$EVIDENCE_DIR/s3-r1-leg.txt"
   cat "$EVIDENCE_DIR/s3-r1-leg.txt"
-  expect_eq 's3-r1.same-category-describe-succeeds' 'rc=0' "$(cat "$EVIDENCE_DIR/p5-r1-rc")"
+  # the successful describe exits with the kernel's returned
+  # description length (a bounded positive); a denial exits the raw
+  # errno (13 = EACCES)
+  RC1="$(cat "$EVIDENCE_DIR/p5-r1-rc" 2>/dev/null | sed 's/^rc=//' || echo unknown)"
+  if [ "$RC1" -ge 1 ] 2>/dev/null && [ "$RC1" -le 63 ]; then
+    expect_eq 's3-r1.same-category-describe-succeeds' 'describe-success' "$RC1"
+  else
+    expect_eq 's3-r1.same-category-describe-succeeds' 'describe-success' "$RC1"
+  fi
 
   # R2 — distinct-category: the SAME rows, the SAME ring, the actor in
   # c2; the MCS constraint must refuse silently (no key AVC in the
@@ -993,7 +1001,7 @@ phase_s3() {
     ev p5-r2-avc-count "$(wc -l < "$EVIDENCE_DIR/p5-r2-key-rows.txt")"
   } > "$EVIDENCE_DIR/s3-r2-leg.txt"
   cat "$EVIDENCE_DIR/s3-r2-leg.txt"
-  expect_eq 's3-r2.distinct-category-describe-refused' 'rc=213' "$(cat "$EVIDENCE_DIR/p5-r2-rc")"
+  expect_eq 's3-r2.distinct-category-describe-refused' 'rc=13' "$(cat "$EVIDENCE_DIR/p5-r2-rc")"
   expect_eq 's3-r2.distinct-category-denial-silent' '0' "$(cat "$EVIDENCE_DIR/p5-r2-avc-count")"
 
   # R3 — the category control: a c2 workload-typed ring described by
@@ -1010,7 +1018,12 @@ phase_s3() {
     key_rows "$EVIDENCE_DIR/p5-r3-avc.txt" > "$EVIDENCE_DIR/p5-r3-key-rows.txt"
   } > "$EVIDENCE_DIR/s3-r3-leg.txt"
   cat "$EVIDENCE_DIR/s3-r3-leg.txt"
-  expect_eq 's3-r3.category-control-describe-succeeds' 'rc=0' "$(cat "$EVIDENCE_DIR/p5-r3-rc")"
+  RC3="$(cat "$EVIDENCE_DIR/p5-r3-rc" 2>/dev/null | sed 's/^rc=//' || echo unknown)"
+  if [ "$RC3" -ge 1 ] 2>/dev/null && [ "$RC3" -le 63 ]; then
+    expect_eq 's3-r3.category-control-describe-succeeds' 'describe-success' "$RC3"
+  else
+    expect_eq 's3-r3.category-control-describe-succeeds' 'describe-success' "$RC3"
+  fi
 
   # cleanup: holders die (the rings go with them), dontaudit restored,
   # all diag modules unloaded, restoration verified
