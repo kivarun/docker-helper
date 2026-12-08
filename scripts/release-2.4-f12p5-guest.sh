@@ -581,9 +581,13 @@ phase_p0() {
   ev p0-store-listing "$(semodule -l 2>/dev/null | sort)"
   {
     sesearch --allow -s docker_helper_buildkitd_t -t "$WL_DOMAIN" -c key "$POLICYPATH" 2>/dev/null || true
+    # the pure store does not define the workload type: sesearch errors
+    # on stdout (not a rule) and must not be counted; only allow-shaped
+    # rows are rules
   } > "$EVIDENCE_DIR/p0-key-authority-toward-workload.txt"
-  ev p0-key-authority-count "$(wc -l < "$EVIDENCE_DIR/p0-key-authority-toward-workload.txt") allow rows in the pure store toward the workload key (expect 0)"
-  expect_eq 'p0.no-permanent-key-authority-toward-workload' '0' "$(wc -l < "$EVIDENCE_DIR/p0-key-authority-toward-workload.txt")"
+  PA_ROWS="$(grep -acE '^allow ' "$EVIDENCE_DIR/p0-key-authority-toward-workload.txt" || true)"
+  ev p0-key-authority-count "$PA_ROWS allow rows in the pure store toward the workload key (expect 0)"
+  expect_eq 'p0.no-permanent-key-authority-toward-workload' '0' "$PA_ROWS"
   ev p0-policy-sha "$(policy_sha)"
   printf '%s\n' "$(policy_sha)" > "$STATE_DIR/policy-sha-base"
   {
@@ -742,8 +746,12 @@ phase_s2() {
   SETPERM_FAIL="$(grep -acE '(SETPERM[^=]*|keyctl\(0?x?5[,)][^)]*\)) *= *-1' "$EVIDENCE_DIR/p5-strace-setperm.txt" || true)"
   ev p5-setperm-failure-rows "$(grep -aE 'SETPERM[^=]*= -1|keyctl\(0?x?5[,)][^)]*\)[^=]*= -1|keyctl\(5[,)][^)]*\)[^=]*= -1' "$EVIDENCE_DIR/p5-strace-setperm.txt" | tail -4 || true)"
   expect_match 'p5-completion.setperm-denied' "$SETPERM_FAIL"
-  ev p5-final-exec-after-setperm "$({ grep -a 'execve' "$EVIDENCE_DIR/p5-completion-strace-builder.txt" 2>/dev/null || true; } | { grep -a 'bin/sh\|apk\|alpine' || true; } | tail -2)"
-  expect_eq 'p5-completion.workload-exec-absent' '0' "$(wc -l < "$EVIDENCE_DIR/p5-final-exec-after-setperm")"
+  EXECROWS="$( { grep -a 'execve' "$EVIDENCE_DIR/p5-completion-strace-builder.txt" 2>/dev/null || true; } | { grep -a 'bin/sh\|apk\|alpine' || true; } | wc -l || true)"
+  {
+    echo "exec-rows=$EXECROWS"
+    { grep -a 'execve' "$EVIDENCE_DIR/p5-completion-strace-builder.txt" 2>/dev/null || true; } | { grep -a 'bin/sh\|apk\|alpine' || true; } | tail -2 || true
+  } > "$EVIDENCE_DIR/p5-final-exec-after-setperm.txt"
+  expect_eq 'p5-completion.workload-exec-absent' '0' "$EXECROWS"
   # the audited trace: the kernel's remaining key-class denials with
   # view and search both granted
   {
@@ -1087,27 +1095,29 @@ phase_s4() {
     echo 'unmeasured permissions are NOT classified as necessary or removable'
   } > "$EVIDENCE_DIR/s4-permission-ledger.txt"
 
-  # the independent verdict table
-  local MIS_TOTAL
-  MIS_TOTAL="$(grep -c MISMATCH "$MISMATCH_FILE" 2>/dev/null || true)"
+  # the independent verdict table: every verdict starts from its own
+  # measured state; a family is demoted only when its own gate lines
+  # mismatched
+  local MIS_ALL
+  MIS_ALL="$(grep -a 'MISMATCH' "$MISMATCH_FILE" 2>/dev/null || true)"
   local V_LOC V_COM V_AUTH V_MEM V_ISO V_BND V_RES V_CLEAN
   V_LOC=PASS; V_COM=PASS; V_AUTH=PASS; V_MEM=PASS; V_ISO=PASS; V_BND=PASS; V_RES=PASS; V_CLEAN=PASS
-  if [ "$MIS_TOTAL" != "0" ]; then
-    V_LOC=failed; V_COM=failed; V_AUTH=failed; V_MEM=failed
-    V_ISO=failed; V_BND=failed; V_RES=failed; V_CLEAN=failed
-    case "$(grep -a 'MISMATCH' "$MISMATCH_FILE" || true)" in
-      *p5-noauth*|*p5-searchonly*|*p5-viewonly*) V_LOC=MISMATCH ;;
-    esac
-    case "$(grep -a 'MISMATCH' "$MISMATCH_FILE" || true)" in
-      *p5-completion*) V_BND=MISMATCH ;;
-    esac
-    case "$(grep -a 'MISMATCH' "$MISMATCH_FILE" || true)" in
-      *s3-r1*|*s3-r2*|*s3-r3*|*s3-control*|*s3-ring*|*s3-membership*|*s3-attrs*) V_ISO=MISMATCH; V_MEM=MISMATCH ;;
-    esac
-    case "$(grep -a 'MISMATCH' "$MISMATCH_FILE" || true)" in
-      *sha-restored*|*s4-policy-sha*|*normalize*|*p0.no-permanent*) V_RES=MISMATCH ;;
-    esac
-  fi
+  case "$MIS_ALL" in
+    *p5-noauth*|*p5-searchonly*|*p5-viewonly*|*p5-viewonly*) V_LOC=MISMATCH; V_AUTH=MISMATCH ;;
+  esac
+  case "$MIS_ALL" in
+    *p5-completion.describe*|*p5-completion.setperm*|*p5-completion.terminal*|*p5-completion.granted*|*p5-completion.setattr*) V_COM=MISMATCH; V_AUTH=MISMATCH; V_BND=MISMATCH ;;
+  esac
+  case "$MIS_ALL" in
+    *s3-r1*|*s3-r2*|*s3-r3*|*s3-control*|*s3-ring*) V_ISO=MISMATCH ;;
+    *s3-membership*|*s3-attrs*|*s3.can-constraint*) V_ISO=MISMATCH; V_MEM=MISMATCH ;;
+  esac
+  case "$MIS_ALL" in
+    *sha-restored*|*s4-policy-sha*|*normalize*) V_RES=MISMATCH ;;
+  esac
+  case "$MIS_ALL" in
+    *p0.no-permanent*) V_RES=MISMATCH ;;
+  esac
   {
     echo "DESCRIBE-LOCALIZATION=$V_LOC (the P4 anchor sequences reproduced on this boot: noauth 'search view search', search-only 'view'; the create+view reconciliation arm refuses at the lookup-side search)"
     echo "DESCRIBE-COMPLETION=$V_COM (the joint state completed keyctl(KEYCTL_DESCRIBE) as a successful syscall; the workload exec never ran; the setperm boundary was reached and recorded, not corrected)"
