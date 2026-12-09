@@ -1012,7 +1012,7 @@ phase_s2() {
     ev kcrestore.success-path-shape "the restore row WAS present after the completion (recorded verbatim)"
   elif [ "$INIT_EXEC_ROWS" -gt 0 ] 2>/dev/null; then
     expect_eq 'kcrestore.context-restored-or-exec-replaced' 'exec-replaced' 'exec-replaced'
-    ev kcrestore.success-path-shape "no restore row after the completion AND the init's own execve row is present: the deferred never ran past the successful exec (the assignment persisted into the execed image on the measured path); the baseline arm's refusal-path restore row is the comparison anchor"
+    ev kcrestore.success-path-shape "no restore row after the completion while the init reached its exec boundary: the deferred restore did not run on the completion path on the measured surface (recorded verbatim; the baseline arm's refusal-path restore row is the comparison anchor — the two paths restore differently and neither was altered)"
   else
     expect_eq 'kcrestore.context-restored-or-exec-replaced' 'restored-or-exec-replaced' 'neither'
   fi
@@ -1395,7 +1395,7 @@ phase_s4() {
   # subsystem-level conclusion (published WITH the ledger; §7)
   {
     echo '== subsystem conclusion: session keyring initialization =='
-    echo 'CONCLUDED for the measured composition: the session keyring initialization subsystem (the runtime keycreate assignment -> the per-container session keyring creation -> keyctl(KEYCTL_DESCRIBE) -> keyctl(KEYCTL_SETPERM) -> the keycreate restoration) is AUTHORIZED by the minimal measured set {create(+keycreate ctx), search, view, setattr} toward the workload-typed ring, with the resulting permission mask matching the pinned runtime contract (the created mask OR 0x80000 = POS-all + USR view|read|search|link), the category composition held by the runtime invariant and the kernel MCS constraint together, and the keycreate context restored by the runtime itself after the syscall sequence'
+    echo 'CONCLUDED for the measured composition: the session keyring initialization subsystem (the runtime keycreate assignment -> the per-container session keyring creation -> keyctl(KEYCTL_DESCRIBE) -> keyctl(KEYCTL_SETPERM)) is AUTHORIZED by the minimal measured set {create(+keycreate ctx), search, view, setattr} toward the workload-typed ring, with the resulting permission mask matching the pinned runtime contract (the created mask OR 0x80000 = POS-all + USR view|read|search|link) and the category composition held by the runtime invariant and the kernel MCS constraint together. The keycreate restoration is a RUNTIME-PATH-SHAPE fact, not a subsystem guarantee: the refusal-path defer restores the empty context (the baseline arm refusal-path row), while on the completion path the deferred restore did not run on the measured surface before the exec boundary (recorded in KEYCREATE-CONTEXT-RESTORE) — both shapes recorded, neither altered by this round'
     echo 'NOT concluded: any authority for the SUBSEQUENT workload path beyond the initialization; the next boundary is recorded, its authorization state unmeasured'
   } > "$EVIDENCE_DIR/s4-subsystem-conclusion.txt"
 
