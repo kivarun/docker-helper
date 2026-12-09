@@ -880,11 +880,11 @@ RMT
     # has repeatedly consumed whole runs).
     VERDICT="$(grep -aoE "R7-F12P6A?-VERDICT=(PASS|FAILED.*)" "$RUNNER_TEMP/r7-diag-guest.log" | tail -1 || true)"
     case "$VERDICT" in
-      R7-F12P6A?-VERDICT=PASS)
+      R7-F12P6-VERDICT=PASS|R7-F12P6A-VERDICT=PASS)
         log "F12P6/A closure verdict: $VERDICT"
         break
         ;;
-      R7-F12P6A?-VERDICT=FAILED*)
+      R7-F12P6-VERDICT=FAILED*|R7-F12P6A-VERDICT=FAILED*)
         log "F12P6/A closure verdict: $VERDICT"
         if [ "$attempt" -eq "$ATTEMPTS" ]; then
           break
