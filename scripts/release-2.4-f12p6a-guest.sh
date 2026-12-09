@@ -402,28 +402,33 @@ diag_phase_normalize() {
 start_attr_poller() { # $1=output-file; $2=diag-file
   {
     local end=$((SECONDS+600)) pd c n=0 p
+    local cur kc ex
     printf 'poller-meta start=%s\n' "$(date +%H:%M:%S)"
     while [ "$SECONDS" -lt "$end" ]; do
       n=$((n+1))
       for pd in /proc/[0-9]*; do
-        c="$(cat "$pd/comm" 2>/dev/null || true)"
-        case "$(printf '%s' "$c" | tr -d '\0')" in
+        c=""
+        IFS= read -r -d '' c < "$pd/comm" 2>/dev/null || true
+        case "$c" in
           runc:*)
+            cur=""; kc=""; ex=""
+            IFS= read -r -d '' cur < "$pd/attr/current" 2>/dev/null || true
+            IFS= read -r -d '' kc < "$pd/attr/keycreate" 2>/dev/null || true
+            IFS= read -r -d '' ex < "$pd/attr/exec" 2>/dev/null || true
             printf 't=%s pid=%s comm=%s current=%s keycreate=%s exec=%s\n' \
-              "$(date +%H:%M:%S.%N)" "${pd#/proc/}" "$(printf '%s' "$c" | tr -d '\0')" \
-              "$(cat "$pd/attr/current" 2>/dev/null || true)" \
-              "$(cat "$pd/attr/keycreate" 2>/dev/null || true)" \
-              "$(cat "$pd/attr/exec" 2>/dev/null || true)" \
-              ;;
+              "$(date +%H:%M:%S.%N)" "${pd#/proc/}" "$c" "$cur" "$kc" "$ex"
+            ;;
         esac
       done
       for p in $(pgrep -f 'buildkit-runc|/init' 2>/dev/null || true); do
+        [ -r "/proc/$p/comm" ] || continue
+        c=""; cur=""; kc=""; ex=""
+        IFS= read -r -d '' c < "/proc/$p/comm" 2>/dev/null || true
+        IFS= read -r -d '' cur < "/proc/$p/attr/current" 2>/dev/null || true
+        IFS= read -r -d '' kc < "/proc/$p/attr/keycreate" 2>/dev/null || true
+        IFS= read -r -d '' ex < "/proc/$p/attr/exec" 2>/dev/null || true
         printf 'X t=%s pid=%s comm=%s current=%s keycreate=%s exec=%s\n' \
-          "$(date +%H:%M:%S.%N)" "$p" \
-          "$(cat "/proc/$p/comm" 2>/dev/null || true)" \
-          "$(cat "/proc/$p/attr/current" 2>/dev/null || true)" \
-          "$(cat "/proc/$p/attr/keycreate" 2>/dev/null || true)" \
-          "$(cat "/proc/$p/attr/exec" 2>/dev/null || true)"
+          "$(date +%H:%M:%S.%N)" "$p" "$c" "$cur" "$kc" "$ex"
       done
       sleep 0.002
     done
