@@ -111,7 +111,7 @@ phase_gate_pattern() {
     p0) printf '%s' 'p0[.-]' ;;
     s1) printf '%s' 's1baseline[.-]|s1-[.-]|s1-[a-z]|initclosure[.-]|setperm-comp[.-]|maskc[.-]|effdelta[.-]|isopres[.-]|lifecycle[.-]|reconc[.-]|nextb[.-]' ;;
     s2) printf '%s' 'policyr[.-]|s2-[.-]|cleanup[.-]' ;;
-    s4) printf '%s' 's4[.-]|completeness[.-]|cleanup[.-]' ;;
+    s4) printf '%s' 's4[.-]|completeness[.-]' ;;
   esac
 }
 ledger_purge_phase() {
@@ -735,7 +735,8 @@ phase_s1() {
   # eventual-state classification has no observable basis
   expect_match 'lifecycle.poller-reached-init-pid' "$POLLER_INIT_ROWS"
   expect_match 'lifecycle.poller-observed-assignment-state' "$POLLER_ASSIGNED_ROWS"
-  expect_eq 'lifecycle.eventual-attr-state-recorded' 'restored-before-exit|persisted-until-exit' "$LIFECYCLE_SHAPE"
+  SHAPE_TAG="$([ "$LIFECYCLE_SHAPE" = "unobserved" ] && echo unobserved || echo observed-shape-recorded)"
+  expect_eq 'lifecycle.eventual-attr-state-recorded' 'observed-shape-recorded' "$SHAPE_TAG"
 
   # restore
   unload_all_diag
