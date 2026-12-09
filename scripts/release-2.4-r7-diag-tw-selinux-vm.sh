@@ -536,7 +536,7 @@ export F12P6_EXPECTED_PP_SHA256="${F12P6_EXPECTED_PP_SHA256:-${F12P1_EXPECTED_PP
 # the F12P6 controlled setperm/mask-readback legs compile from the
 # auditable MNB43 source (transferred next to the MNB39 reader)
 export F12P6_KEYPROBE3_SRC='/tmp/r7-diag/mnb43-keyprobe.c'
-export F12P6A_EXPECTED_PP_SHA256="${F12P6A_EXPECTED_PP_SHA256:-${F12P1_EXPECTED_PP_SHA256:-${MNB41_EXPECTED_PP_SHA256:-}}}
+export F12P6A_EXPECTED_PP_SHA256="${F12P6A_EXPECTED_PP_SHA256:-${F12P1_EXPECTED_PP_SHA256:-${MNB41_EXPECTED_PP_SHA256:-}}}"
 bash /tmp/r7-diag/release-2.4-r7-diag-guest.sh
 RMT
   GUEST_RC=$?
