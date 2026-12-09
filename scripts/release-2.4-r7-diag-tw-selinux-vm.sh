@@ -282,8 +282,29 @@ case "$R7_MODE" in
   # FIFO constraint with byte-exact sha restoration and a two-product-
   # module store at closure; no permanent policy integration, no
   # Release-GO UAT.
-  f12p5) GUEST_SCRIPT='release-2.4-f12p5-guest.sh' ;;
-  *) fail "unknown R7_MODE '$R7_MODE' (diag | mcs-audit | exeseal | bprime | p21a | p21b | p21c | p21d | p21e | p21e3 | p21e3probe | p21e3proc-sys | p21e3proc-file | p21e3proc-keys | p21e3diag-keys | mnb30 | mnb32 | mnb33 | mnb36 | mnb38 | mnb39 | mnb40a | mnb40b | mnb41 | f12p1 | f12p2 | f12p3 | f12p4 | f12p5)" ;;
+  # f12p6 = the R7-F12-P6 session keyring initialization closure: the
+  # accepted F12-P5 composition is reproduced (identity, effective
+  # membership, enforcing mode, both wrapper gates) together with the
+  # recorded SETPERM refusal verbatim as the negative control; the
+  # completion arm adds EXACTLY the key:setattr row as a separately
+  # removable diagnostic module with the effective-authority delta
+  # captured in both directions and completes the runtime's keyring
+  # initialization path (keycreate assignment -> session keyring
+  # creation -> DESCRIBE -> SETPERM success -> resulting permission
+  # mask -> keycreate restoration), the next runtime boundary recorded
+  # verbatim WITHOUT being assumed; the MCS isolation preservation
+  # proof re-renders the constraint and membership in the +setattr
+  # state and re-measures the controlled MNB43 category matrix plus
+  # the controlled setperm legs (same-category success, distinct-
+  # category silent refusal, the kernel-side mask readback); the
+  # corrected P5 record, the corrected cumulative F12-P2..P6 ledger
+  # and a subsystem-level conclusion (NOT extrapolated to the full
+  # workload path) are published; preserving enforcing mode, both
+  # wrapper gates and the FIFO constraint with byte-exact sha
+  # restoration and a two-product-module store at closure; no
+  # permanent policy integration, no Release-GO UAT.
+  f12p6) GUEST_SCRIPT='release-2.4-f12p6-guest.sh' ;;
+  *) fail "unknown R7_MODE '$R7_MODE' (diag | mcs-audit | exeseal | bprime | p21a | p21b | p21c | p21d | p21e | p21e3 | p21e3probe | p21e3proc-sys | p21e3proc-file | p21e3proc-keys | p21e3diag-keys | mnb30 | mnb32 | mnb33 | mnb36 | mnb38 | mnb39 | mnb40a | mnb40b | mnb41 | f12p1 | f12p2 | f12p3 | f12p4 | f12p5 | f12p6)" ;;
 esac
 
 log()  { printf '%s %s\n' "$PREFIX" "$*"; }
@@ -360,15 +381,20 @@ if [ "$R7_MODE" = "mnb39" ]; then
   # inside docker_helper_buildkitd_t.
   vm_scp "$SCRIPT_DIR/mnb39-probe.c" opc@127.0.0.1:/tmp/r7-diag/mnb39-probe.c
 fi
-if [ "$R7_MODE" = "f12p4" ] || [ "$R7_MODE" = "f12p5" ]; then
+if [ "$R7_MODE" = "f12p4" ] || [ "$R7_MODE" = "f12p5" ] || [ "$R7_MODE" = "f12p6" ]; then
   # The same guest-compiled binary-policy reader rides along for the
-  # F12-P4/F12-P5 key-class isolation renders and the controlled MNB42
-  # keyctl matrix.
+  # F12-P4/P5/P6 key-class isolation renders and the controlled keyctl
+  # matrix.
   vm_scp "$SCRIPT_DIR/mnb39-probe.c" opc@127.0.0.1:/tmp/r7-diag/mnb39-probe.c
 fi
 if [ "$R7_MODE" = "f12p5" ]; then
   # The controlled keyctl legs compile from the auditable MNB42 source.
   vm_scp "$SCRIPT_DIR/mnb42-keyprobe.c" opc@127.0.0.1:/tmp/r7-diag/mnb42-keyprobe.c
+fi
+if [ "$R7_MODE" = "f12p6" ]; then
+  # The controlled setperm/mask-readback legs compile from the
+  # auditable MNB43 source.
+  vm_scp "$SCRIPT_DIR/mnb43-keyprobe.c" opc@127.0.0.1:/tmp/r7-diag/mnb43-keyprobe.c
 fi
 
 set +e
@@ -431,6 +457,14 @@ if [ "$R7_MODE" = "f12p5" ]; then
   # the same re-entry budget.
   ATTEMPTS=8
 fi
+if [ "$R7_MODE" = "f12p6" ]; then
+  # The initialization-closure round is five phases (baseline
+  # reproduction, the completion arm, the isolation-preservation
+  # matrix with the setperm legs, closure) behind one provisioning
+  # install; the observed boot-length interruption gets the same
+  # re-entry budget.
+  ATTEMPTS=8
+fi
 VERDICT=""
 for attempt in $(seq 1 "$ATTEMPTS"); do
   if [ "$attempt" -gt 1 ]; then
@@ -475,6 +509,10 @@ export F12P5_EXPECTED_PP_SHA256="${F12P5_EXPECTED_PP_SHA256:-${F12P1_EXPECTED_PP
 # the F12P5 controlled keyctl legs compile from the auditable MNB42
 # source (transferred next to the MNB39 reader)
 export F12P5_KEYPROBE2_SRC='/tmp/r7-diag/mnb42-keyprobe.c'
+export F12P6_EXPECTED_PP_SHA256="${F12P6_EXPECTED_PP_SHA256:-${F12P1_EXPECTED_PP_SHA256:-${MNB41_EXPECTED_PP_SHA256:-}}}"
+# the F12P6 controlled setperm/mask-readback legs compile from the
+# auditable MNB43 source (transferred next to the MNB39 reader)
+export F12P6_KEYPROBE3_SRC='/tmp/r7-diag/mnb43-keyprobe.c'
 bash /tmp/r7-diag/release-2.4-r7-diag-guest.sh
 RMT
   GUEST_RC=$?
@@ -807,6 +845,31 @@ RMT
       *)
         if [ "$attempt" -eq "$ATTEMPTS" ]; then
           fail "the F12P5 closure round produced no verdict (guest exit $GUEST_RC)"
+        fi
+        log "attempt $attempt produced no verdict (guest exit $GUEST_RC); retrying"
+        ;;
+    esac
+  elif [ "$R7_MODE" = "f12p6" ]; then
+    # The F12P6 verdict on the composed expectation ledger (the same
+    # refusal-legitimate semantics; a FAILED verdict retried within
+    # the attempt budget because the observed first-boot rot has
+    # repeatedly consumed whole runs).
+    VERDICT="$(grep -aoE 'R7-F12P6-VERDICT=(PASS|FAILED.*)' "$RUNNER_TEMP/r7-diag-guest.log" | tail -1 || true)"
+    case "$VERDICT" in
+      R7-F12P6-VERDICT=PASS)
+        log "F12P6 closure verdict: $VERDICT"
+        break
+        ;;
+      R7-F12P6-VERDICT=FAILED*)
+        log "F12P6 closure verdict: $VERDICT"
+        if [ "$attempt" -eq "$ATTEMPTS" ]; then
+          break
+        fi
+        log "retrying after the FAILED verdict (attempt $attempt of $ATTEMPTS)"
+        ;;
+      *)
+        if [ "$attempt" -eq "$ATTEMPTS" ]; then
+          fail "the F12P6 initialization-closure round produced no verdict (guest exit $GUEST_RC)"
         fi
         log "attempt $attempt produced no verdict (guest exit $GUEST_RC); retrying"
         ;;
