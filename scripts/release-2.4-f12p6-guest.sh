@@ -64,13 +64,13 @@ ev()   { printf '%s\n' "$2" > "$EVIDENCE_DIR/$1"; }
 : "${R7_EVIDENCE_DIR:?R7_EVIDENCE_DIR required}"
 RPM="$R7_ARTIFACT"
 EVIDENCE_DIR="$R7_EVIDENCE_DIR"
-STATE_DIR=/var/lib/docker-helper-f12p6-state
+STATE_DIR="${F12P6_STATE_DIR:-/var/lib/docker-helper-f12p6-state}"
 POLICYPATH=/sys/fs/selinux/policy
 CONSTRAINT_MODULE=docker-helper-fifo-rw-constraint
 MAIN_UNIT=docker-helper.service
 WL_DOMAIN=docker_helper_builder_workload_t
 PRINCIPAL="${SUDO_USER:-}"
-PRINCIPAL_HOME="$(getent passwd "$PRINCIPAL" 2>/dev/null | cut -d: -f6)"
+PRINCIPAL_HOME="$( { getent passwd "$PRINCIPAL" 2>/dev/null || true; } | cut -d: -f6)"
 WS="$PRINCIPAL_HOME/r7-f12p6-ws"
 SHIP_PP=/usr/share/selinux/docker_helper.pp
 GATEMSG_CTX='the workload context validation refused the run'
@@ -105,12 +105,55 @@ CONTRACT_SETPERM_ARG='KEY_POS_VIEW|KEY_POS_READ|KEY_POS_WRITE|KEY_POS_SEARCH|KEY
 CONTRACT_NEWPERMS=00080000
 
 mkdir -p "$EVIDENCE_DIR" "$STATE_DIR"
+# THE EXPECTATION LEDGER IS THE ROUND-AUTHORITATIVE RECORD: it
+# persists across re-entry invocations (only P0's phase-start purge and
+# each phase's own re-measurement replace lines), so a resuming
+# invocation composes its verdict from validated evidence belonging to
+# THIS round, and a stale marker or a stale verdict table cannot
+# manufacture an unconditional PASS. (The former per-invocation
+# truncation was the P6 false-pass enabler: attempt N+1 started from an
+# empty ledger while attempt N's failing phase had already been marked.)
 MISMATCH_FILE="$EVIDENCE_DIR/expectation-mismatches.txt"
-: > "$MISMATCH_FILE"
+touch "$MISMATCH_FILE"
 PHASE_FILE="$STATE_DIR/phase-done"
 mark() { mkdir -p "$STATE_DIR"; printf '%s\n' "$1" >> "$PHASE_FILE"; }
 done_phase() { [ -f "$PHASE_FILE" ] && grep -qx "$1" "$PHASE_FILE"; }
 
+# the per-phase gate-family patterns (the ledger lines carry their
+# phase's family prefix; a phase's re-measurement replaces its lines)
+phase_gate_pattern() {
+  case "$1" in
+    p0) printf '%s' 'p0[.-]' ;;
+    s1) printf '%s' 's1baseline[.-]|s1-[.-]|reconc[.-]|setperm-loc[.-]' ;;
+    s2) printf '%s' 'initclosure[.-]|setperm-comp[.-]|maskc[.-]|kcrestore[.-]|effdelta[.-]|nextb[.-]' ;;
+    s3) printf '%s' 'isopres[.-]' ;;
+    s4) printf '%s' 'policyr[.-]|s4[.-]|completeness[.-]|cleanup[.-]' ;;
+  esac
+}
+ledger_purge_phase() {
+  local pat
+  pat="$(phase_gate_pattern "$1")"
+  [ -n "$pat" ] || return 0
+  { grep -avE "^($pat)" "$MISMATCH_FILE" 2>/dev/null || true; } > "$MISMATCH_FILE.purge"
+  mv "$MISMATCH_FILE.purge" "$MISMATCH_FILE"
+}
+# MARK HEALING: a completion marker from an invocation that used the
+# pre-fix unconditional mark must never certify a phase whose ledger
+# evidence carries a mismatch — the mark is withdrawn and the phase
+# re-measures
+heal_marks() {
+  local ph pat
+  for ph in p0 s1 s2 s3 s4; do
+    done_phase "$ph" || continue
+    pat="$(phase_gate_pattern "$ph")"
+    [ -n "$pat" ] || continue
+    if grep -aqE "^($pat).*MISMATCH" "$MISMATCH_FILE" 2>/dev/null; then
+      { grep -avx "$ph" "$PHASE_FILE" 2>/dev/null || true; } > "$PHASE_FILE.heal"
+      mv "$PHASE_FILE.heal" "$PHASE_FILE"
+      say "$ph: completion mark withdrawn (the round ledger carries a mismatch in its family); the phase will re-measure"
+    fi
+  done
+}
 diag_modules_present() {
   semodule -l 2>/dev/null | grep -aE 'diag|f12p[0-9]|mnb4[0-9]_cap|probe' || true
 }
@@ -1371,6 +1414,37 @@ phase_s4() {
   ev s4-enforcing-final "$(getenforce 2>/dev/null || true)"
   [ "$(cat "$EVIDENCE_DIR/s4-enforcing-final")" = "Enforcing" ] \
     || fail "enforcing mode must hold at closure"
+  phase_s4_summarize
+}
+
+phase_s4_summarize() {
+  #  MISSING mandatory evidence fails closed: before composing the
+  #  verdict table, every mandatory gate of the round must have been
+  #  evaluated by the ROUND ledger (which persists across re-entry)
+  local MANDATORY_MISSING=""
+  for mg in p0.no-permanent-key-authority-toward-workload \
+            s1baseline.key-rows-create-search-view \
+            setperm-loc.setperm-refused-verbatim \
+            setperm-loc.refusal-names-setattr \
+            initclosure.describe-succeeded \
+            setperm-comp.setperm-succeeded \
+            maskc.setperm-arg-matches-contract \
+            isopres.key-constraint-permset-and-expression-match \
+            isopres.r2.distinct-category-describe-refused \
+            effdelta.forward-delta-exactly-setattr \
+            kcrestore.context-restored-or-exec-replaced \
+            nextb.exec-direction-recorded \
+            policyr.deny-again-gate1-refusal \
+            s4-policy-sha; do
+    grep -aq "^$mg:" "$MISMATCH_FILE" \
+      || MANDATORY_MISSING="$MANDATORY_MISSING $mg"
+  done
+  if [ -n "$MANDATORY_MISSING" ]; then
+    ev completeness.missing-mandatory-gates "$MANDATORY_MISSING"
+  fi
+  expect_eq 'completeness.mandatory-gates-all-present' 'no-missing' \
+    "$([ -n "$MANDATORY_MISSING" ] && printf '%s' "$MANDATORY_MISSING" || printf 'no-missing')"
+
 
   # the corrected cumulative F12-P2..P6 permission ledger (§7). The
   # classifications are the reconciliation-corrected vocabulary; the
@@ -1442,6 +1516,9 @@ phase_s4() {
     *policyr.*|*sha-restored*|*s4-policy-sha*|*normalize*|*p0.no-permanent*) V_RES=MISMATCH ;;
   esac
   case "$MIS_ALL" in
+    *completeness.*) V_RES=MISMATCH; V_CLEAN=MISMATCH ;;
+  esac
+  case "$MIS_ALL" in
     *cleanup.*) V_CLEAN=MISMATCH ;;
   esac
   {
@@ -1462,36 +1539,43 @@ phase_s4() {
 
   {
     echo '== R7-F12-P6 measured evidence =='
-    cat "$EVIDENCE_DIR/f12p6-verdict-table.txt"
+    cat "${EVIDENCE_DIR}/f12p6-verdict-table.txt" 2>/dev/null || true
     echo '== the baseline (negative-control) keyring rows =='
-    cat "$EVIDENCE_DIR/p6-baseline-keycreate-assignment.txt"
-    cat "$EVIDENCE_DIR/p6-baseline-join-rows.txt"
-    cat "$EVIDENCE_DIR/p6-baseline-setperm-failure-rows"
+    cat "$EVIDENCE_DIR/p6-baseline-keycreate-assignment.txt" 2>/dev/null || true
+    cat "$EVIDENCE_DIR/p6-baseline-join-rows.txt" 2>/dev/null || true
+    cat "$EVIDENCE_DIR/p6-baseline-setperm-failure-rows" 2>/dev/null || true
     echo '== the completion arm keyring rows =='
-    cat "$EVIDENCE_DIR/p6-success-keycreate-assignment.txt"
-    cat "$EVIDENCE_DIR/p6-success-join-rows.txt"
-    cat "$EVIDENCE_DIR/p6-success-setperm-success-rows"
+    cat "$EVIDENCE_DIR/p6-success-keycreate-assignment.txt" 2>/dev/null || true
+    cat "$EVIDENCE_DIR/p6-success-join-rows.txt" 2>/dev/null || true
+    cat "$EVIDENCE_DIR/p6-success-setperm-success-rows" 2>/dev/null || true
     echo '== the created description + mask contract =='
-    cat "$EVIDENCE_DIR/p6-success-created-description"
-    cat "$EVIDENCE_DIR/p6-success-created-mask"
-    cat "$EVIDENCE_DIR/p6-success-keycreate-restore.txt"
+    cat "$EVIDENCE_DIR/p6-success-created-description" 2>/dev/null || true
+    cat "$EVIDENCE_DIR/p6-success-created-mask" 2>/dev/null || true
+    cat "$EVIDENCE_DIR/p6-success-keycreate-restore.txt" 2>/dev/null || true
     echo '== the isolation render (the +setattr state) =='
-    cat "$EVIDENCE_DIR/s3-key-constraint.txt"
+    cat "$EVIDENCE_DIR/s3-key-constraint.txt" 2>/dev/null || true
     echo '== the matrix + the controlled initialization legs =='
-    cat "$EVIDENCE_DIR/s3-control-leg.txt" "$EVIDENCE_DIR/s3-r1-leg.txt" "$EVIDENCE_DIR/s3-r2-leg.txt" "$EVIDENCE_DIR/s3-r3-leg.txt" \
-      "$EVIDENCE_DIR/p6-init1.out" "$EVIDENCE_DIR/p6-init2.out" "$EVIDENCE_DIR/s3-sp2-leg.txt"
+    {
+      cat "$EVIDENCE_DIR/s3-control-leg.txt"
+      cat "$EVIDENCE_DIR/s3-r1-leg.txt"
+      cat "$EVIDENCE_DIR/s3-r2-leg.txt"
+      cat "$EVIDENCE_DIR/s3-r3-leg.txt"
+      cat "$EVIDENCE_DIR/p6-init1.out"
+      cat "$EVIDENCE_DIR/p6-init2.out"
+      cat "$EVIDENCE_DIR/s3-sp2-leg.txt"
+    } 2>/dev/null || true
     echo '== the authority delta =='
-    cat "$EVIDENCE_DIR/s2-authority-delta.txt"
+    cat "$EVIDENCE_DIR/s2-authority-delta.txt" 2>/dev/null || true
     echo '== the next boundary =='
-    cat "$EVIDENCE_DIR/p6-success-next-boundary.txt"
+    cat "$EVIDENCE_DIR/p6-success-next-boundary.txt" 2>/dev/null || true
     echo '== the composed workload context =='
-    cat "$EVIDENCE_DIR/p6-composed-workload-context"
+    cat "$EVIDENCE_DIR/p6-composed-workload-context" 2>/dev/null || true
     echo '== the corrected cumulative permission ledger =='
-    sed 's/^/   /' "$EVIDENCE_DIR/s4-permission-ledger.txt"
+    sed 's/^/   /' "$EVIDENCE_DIR/s4-permission-ledger.txt" 2>/dev/null || true
     echo '== the subsystem conclusion =='
-    sed 's/^/   /' "$EVIDENCE_DIR/s4-subsystem-conclusion.txt"
+    sed 's/^/   /' "$EVIDENCE_DIR/s4-subsystem-conclusion.txt" 2>/dev/null || true
     echo '== expectation ledger =='
-    sed 's/^/   /' "$MISMATCH_FILE"
+    sed 's/^/   /' "$MISMATCH_FILE" 2>/dev/null || true
   } > "$EVIDENCE_DIR/f12p6-verdict.txt"
   say 'S4: closure evidence complete'
 }
@@ -1514,17 +1598,36 @@ if [ -n "$CURBOOT" ] && [ -f "$STATE_DIR/boot-id" ] \
   rm -f "$PHASE_FILE"
 fi
 [ -n "$CURBOOT" ] && printf '%s\n' "$CURBOOT" > "$STATE_DIR/boot-id" || true
+# TEST SEAM (inactive in production): the P6a harness-regression
+# driver may source a hook that overrides ONLY the per-phase behavior;
+# the phase loop, the self-validating marks, the mandatory-evidence
+# completeness gate and the verdict composition in this file always
+# run as shipped.
+F12P6_HOOK="${F12P6_PHASE_HOOK:-}"
+if [ -n "$F12P6_HOOK" ] && [ -f "$F12P6_HOOK" ]; then
+  # shellcheck disable=SC1090
+  . "$F12P6_HOOK"
+fi
+
 # the phase loop: a phase is marked RETRYABLE-ONLY when it added no
 # expectation mismatches (a phase that recorded mismatches is re-run
 # on the next attempt -- a marked-but-failed phase must never be
 # skipped into a later attempt's fresh verdict). s4 is the
 # summarizer: it ALWAYS re-runs so the verdict table and the verdict
-# line are regenerated from the CURRENT invocation's ledger.
+# line are regenerated from the round ledger. Every (re-)measurement
+# first purges that phase's own gate lines from the round ledger, so
+# the ledger always carries the LATEST evaluation of every phase, and
+# the completion marks are healed against the ledger at invocation
+# start (a marker inherited from an invocation that used the pre-fix
+# unconditional mark must never certify a phase whose ledger evidence
+# carries a mismatch).
+heal_marks
 for ph in p0 s1 s2 s3 s4; do
   if [ "$ph" != "s4" ] && done_phase "$ph"; then
     say "re-entry: $ph already PASS"
     continue
   fi
+  ledger_purge_phase "$ph"
   MIS_BEFORE="$(grep -ac MISMATCH "$MISMATCH_FILE" 2>/dev/null || true)"
   run_phase "$ph"
   MIS_AFTER="$(grep -ac MISMATCH "$MISMATCH_FILE" 2>/dev/null || true)"
