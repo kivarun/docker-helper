@@ -430,10 +430,12 @@ phase_p0() {
       > "$EVIDENCE_DIR/p0-setools.log" 2>&1 || true
   fi
   command -v sesearch >/dev/null 2>&1 || fail "sesearch (setools-console) is required"
-  if ! command -v strace >/dev/null 2>&1; then
-    zypper --non-interactive install -y strace \
+  if ! command -v strace >/dev/null 2>&1 || ! command -v gcc >/dev/null 2>&1; then
+    zypper --non-interactive install -y strace gcc \
       > "$EVIDENCE_DIR/p0-livetools.log" 2>&1 || true
   fi
+  command -v gcc >/dev/null 2>&1 \
+    || { tail -4 "$EVIDENCE_DIR/p0-livetools.log" 2>/dev/null; fail "gcc is required for the MNB39 reader compile"; }
   [ -f "$PROBE_SRC" ] || fail "the MNB39 binary-policy reader source is missing at $PROBE_SRC"
   getenforce 2>/dev/null | grep -qx 'Enforcing' \
     || fail "the F12P6A proof requires an enforcing SELinux host"
