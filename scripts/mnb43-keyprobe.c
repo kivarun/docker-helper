@@ -31,6 +31,10 @@
  *                              exit 0 on success, exit = raw errno on
  *                              refusal — the controlled differential
  *                              for the SETPERM permission boundary
+ *   setp <serial> <maskhex>    keyctl(KEYCTL_SETPERM, serial, mask);
+ *                              exit 0 on success, exit = raw errno on
+ *                              refusal — the controlled differential
+ *                              for the SETPERM permission boundary
  *   maskget <serial> [file]    keyctl(KEYCTL_DESCRIBE); parse the
  *                              description's permission-mask field
  *                              (the 4th ';'-field) and print
@@ -41,6 +45,25 @@
  *                              the kernel-side readback of the
  *                              RESULTING keyring permission mask
  *                              after a successful setperm
+ *   init <ctx> <name> [file]   THE CONTROLLED INITIALIZATION LEG: the
+ *                              exact runtime op sequence within ONE
+ *                              possessing process (set the keycreate
+ *                              context, join the named session
+ *                              keyring, DESCRIBE, SETPERM with the
+ *                              pinned runtime contract value
+ *                              (created|0x80000 — runc v1.4.3
+ *                              standard_init getSessionRingParams:
+ *                              keepperms=0xffffffff, newperms=0x80000
+ *                              on the measured non-userns branch),
+ *                              and read the resulting mask back).
+ *                              Each row prints on fd1:
+ *                              serial=<n> created=<hex> setp=0 /
+ *                              setp-errno=<n> mask=<hex>; the exit
+ *                              code is the FIRST kernel refusal's raw
+ *                              errno, 0 on completion. This is the
+ *                              controlled A/B for the SETPERM necessity
+ *                              and the kernel-side attestation of the
+ *                              resulting permission mask
  */
 
 typedef unsigned char u8;
@@ -369,6 +392,73 @@ int probe_main(int argc, char **argv)
 			}
 		}
 		sys_exit_group((rc > 1023) ? 1023 : rc);
+	}
+	if (strcmp(argv[1], "init") == 0) {
+		if (argc < 4) {
+			out("init needs <ctx> <name> [file]");
+			sys_exit_group(KEY_ERR_ARG);
+		}
+		long err = set_keycreate(argv[2]);
+		if (err) {
+			out_i64("setctx-errno=", err);
+			out("\n");
+			sys_exit_group(err);
+		}
+		long serial = sys_keyctl(KEYCTL_JOIN_SESSION_KEYRING, (long)argv[3], 0, 0);
+		if (serial < 0) {
+			out_i64("join-errno=", -serial);
+			out("\n");
+			sys_exit_group(-serial);
+		}
+		out_i64("serial=", serial);
+		out("\n");
+		char buf[512];
+		char mask[64];
+		long rc = sys_keyctl(KEYCTL_DESCRIBE, serial, (long)buf, (long)sizeof buf);
+		if (rc < 0) {
+			out_i64("describe-errno=", -rc);
+			out("\n");
+			sys_exit_group(-rc);
+		}
+		if (emit_mask_field(buf, rc, mask, sizeof mask) < 0)
+			sys_exit_group(KEY_ERR_ARG);
+		out("created=");
+		outln(mask);
+		/* the pinned runtime's contract: perm=(created&0xffffffff)
+		 * | 0x80000 (the measured non-userns branch; the setperm
+		 * then writes exactly this value) */
+		unsigned long final = parse_hex(mask) | 0x80000UL;
+		long sp = sys_keyctl(KEYCTL_SETPERM, serial, (long)final, 0);
+		if (sp < 0) {
+			out_i64("setp-errno=", -sp);
+			out("\n");
+			sys_exit_group(-sp);
+		}
+		outln("setp=0");
+		long rc2 = sys_keyctl(KEYCTL_DESCRIBE, serial, (long)buf, (long)sizeof buf);
+		if (rc2 < 0) {
+			out_i64("describe2-errno=", -rc2);
+			out("\n");
+			sys_exit_group(-rc2);
+		}
+		if (emit_mask_field(buf, rc2, mask, sizeof mask) < 0)
+			sys_exit_group(KEY_ERR_ARG);
+		out("mask=");
+		outln(mask);
+		if (argc >= 5) {
+			/* the readback channel: the file is PRE-CREATED
+			 * and probe-labeled by the root harness; open
+			 * O_WRONLY only (no create/truncate faces are
+			 * granted on this domain) */
+			long sfd = sys_open(argv[4], O_WRONLY);
+			if (sfd >= 0) {
+				sys_write((int)sfd, "mask=", 5);
+				sys_write((int)sfd, mask, strlen(mask));
+				sys_write((int)sfd, "\n", 1);
+				sys_close(sfd);
+			}
+		}
+		sys_exit_group(0);
 	}
 	out("unknown stage\n");
 	sys_exit_group(KEY_ERR_ARG);

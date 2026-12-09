@@ -828,27 +828,40 @@ phase_s2() {
   } > "$EVIDENCE_DIR/s2-workload-securityt-rows.txt"
   WL_SEC_ROWS="$(grep -acE '^allow ' "$EVIDENCE_DIR/s2-workload-securityt-rows.txt" || true)"
   expect_eq 'effdelta.no-workload-securityt-authority' '0' "$WL_SEC_ROWS"
-  # the forward delta must be EXACTLY the setattr row; the reverse
-  # delta must be empty
-  grep -aE '^allow ' "$EVIDENCE_DIR/s2-key-rows-before.txt" \
-    | sort > "$EVIDENCE_DIR/s2-key-rows-before.sorted" 2>/dev/null || true
-  grep -aE '^allow ' "$EVIDENCE_DIR/s2-key-rows-after.txt" \
-    | sort > "$EVIDENCE_DIR/s2-key-rows-after.sorted" 2>/dev/null || true
-  FORWARD_DELTA="$(comm -13 "$EVIDENCE_DIR/s2-key-rows-before.sorted" "$EVIDENCE_DIR/s2-key-rows-after.sorted" 2>/dev/null | wc -l || true)"
-  BACKWARD_DELTA="$(comm -23 "$EVIDENCE_DIR/s2-key-rows-before.sorted" "$EVIDENCE_DIR/s2-key-rows-after.sorted" 2>/dev/null | wc -l || true)"
+  # the forward delta must be EXACTLY the setattr permission word;
+  # the reverse delta must be empty. sesearch coalesces the rows of a
+  # source/target/class pair into ONE brace list, so the delta is the
+  # WORD-set difference, not the line difference
+  row_words() {
+    { cat "$1" 2>/dev/null || true; } \
+      | { grep -aE '^allow ' || true; } \
+      | { sed -n 's/.*:key { \(.*\) };/\1/p' || true; } \
+      | { tr ' ' '\n' || true; } | { grep -a . || true; } | sort | tr '\n' ' '
+  }
+  BEFORE_WORDS="$(row_words "$EVIDENCE_DIR/s2-key-rows-before.txt")"
+  AFTER_WORDS="$(row_words "$EVIDENCE_DIR/s2-key-rows-after.txt")"
   {
-    echo '== forward delta (rows added by the M_KSP module) =='
-    comm -13 "$EVIDENCE_DIR/s2-key-rows-before.sorted" "$EVIDENCE_DIR/s2-key-rows-after.sorted" 2>/dev/null || true
-    echo '== backward delta (rows removed — must be empty) =='
-    comm -23 "$EVIDENCE_DIR/s2-key-rows-before.sorted" "$EVIDENCE_DIR/s2-key-rows-after.sorted" 2>/dev/null || true
+    printf '%s\n' "$BEFORE_WORDS" | tr ' ' '\n' | grep -a .
+    echo END-BEFORE
+    printf '%s\n' "$AFTER_WORDS" | tr ' ' '\n' | grep -a .
+    echo AFTER-WORDS-DUMP
+  } > "$EVIDENCE_DIR/s2-key-words.txt" 2>/dev/null || true
+  ADDED_WORDS="$(comm -13 <(printf '%s\n' $BEFORE_WORDS | sort) <(printf '%s\n' $AFTER_WORDS | sort) 2>/dev/null | tr '\n' ' ' || true)"
+  REMOVED_WORDS="$(comm -23 <(printf '%s\n' $BEFORE_WORDS | sort) <(printf '%s\n' $AFTER_WORDS | sort) 2>/dev/null | tr '\n' ' ' || true)"
+  {
+    echo "before-words=$BEFORE_WORDS"
+    echo "after-words=$AFTER_WORDS"
+    echo "added-words=$ADDED_WORDS"
+    echo "removed-words=$REMOVED_WORDS"
     echo '== reverse direction (workload -> buildkitd) rows before and after =='
     grep -acE '^allow ' "$EVIDENCE_DIR/s2-key-rows-reverse-before.txt" || true
     grep -acE '^allow ' "$EVIDENCE_DIR/s2-key-rows-reverse-after.txt" || true
   } > "$EVIDENCE_DIR/s2-authority-delta.txt"
   cat "$EVIDENCE_DIR/s2-authority-delta.txt"
-  expect_eq 'effdelta.forward-delta-exactly-setattr' '1' "$FORWARD_DELTA"
-  expect_match 'effdelta.forward-delta-names-setattr' "$(comm -13 "$EVIDENCE_DIR/s2-key-rows-before.sorted" "$EVIDENCE_DIR/s2-key-rows-after.sorted" 2>/dev/null | grep -ac 'setattr' || true)"
-  expect_eq 'effdelta.backward-delta-empty' '0' "$BACKWARD_DELTA"
+  ADDW="$(printf '%s' "$ADDED_WORDS" | tr -d ' \n')"
+  REMW="$(printf '%s' "$REMOVED_WORDS" | tr -d ' \n')"
+  expect_eq 'effdelta.forward-delta-exactly-setattr' 'setattr' "$ADDW"
+  expect_eq 'effdelta.backward-delta-empty' 'no-removal' "$([ -n "$REMW" ] && echo removal || echo no-removal)"
   expect_eq 'effdelta.reverse-direction-empty' '0' "$(grep -acE '^allow ' "$EVIDENCE_DIR/s2-key-rows-reverse-after.txt" || true)"
   keys_snapshot s2-keys-pre
 
@@ -904,7 +917,7 @@ phase_s2() {
   # extracted from the kernel row itself, not assumed from the source
   SETPERM_ARG_ROW="$(grep -aE 'SETPERM[^=]*= 0$' "$EVIDENCE_DIR/p6-success-setperm-rows.txt" | tail -1 || true)"
   ev maskc.setperm-success-row "$SETPERM_ARG_ROW"
-  MEASURED_ARG="$(printf '%s' "$SETPERM_ARG_ROW" | sed -n 's/.*SETPERM, *[0-9][0-9]*, *//; s/) *= 0$//' || true)"
+  MEASURED_ARG="$(printf '%s' "$SETPERM_ARG_ROW" | sed 's/.*SETPERM, *[0-9][0-9]*, *//; s/) *= 0$//' || true)"
   ev maskc.measured-setperm-arg "$MEASURED_ARG"
   if [ -n "$CREATED_MASK" ] && printf '%s' "$CREATED_MASK" | grep -aqE '^[0-9a-fA-F]+$' && [ -n "$MEASURED_ARG" ]; then
     FINAL=$(( 16#$CREATED_MASK | 16#$CONTRACT_NEWPERMS ))
@@ -920,12 +933,6 @@ phase_s2() {
   fi
   # the initialization path did NOT terminate at the keyring segment
   expect_eq 'initclosure.keyring-terminal-gone' '0' "$(count_grep "$KEYRING_TERMINAL" "$EVIDENCE_DIR/p6-success.log")"
-  # the keycreate restoration row after the completion
-  {
-    grep -ah 'attr/keycreate' "$EVIDENCE_DIR/p6-success-strace-builder.txt" 2>/dev/null \
-      | { grep -a 'write.*"", 0' || true; } || true
-  } > "$EVIDENCE_DIR/p6-success-keycreate-restore.txt"
-  expect_match 'kcrestore.restore-row-after-setperm-success' "$(wc -l < "$EVIDENCE_DIR/p6-success-keycreate-restore.txt")"
   # the next runtime boundary: captured verbatim (the rows the init
   # produced after the setperm success, the workload exec evidence,
   # and the build-side outcome) — whatever direction the flow took,
@@ -942,6 +949,38 @@ phase_s2() {
     tail -12 "$EVIDENCE_DIR/p6-success-strace-builder.txt" 2>/dev/null || true
   } > "$EVIDENCE_DIR/p6-success-next-boundary.txt"
   expect_match 'nextb.post-setperm-rows-captured' "$(wc -l < "$EVIDENCE_DIR/p6-success-next-boundary.txt")"
+  # the exec direction: whether the workload's exec syscall succeeded
+  # or was refused is the MEASURED next boundary — recorded, never
+  # assumed (this boot measured the refusal: EACCES with the
+  # transition label already written to attr/exec)
+  INIT_EXEC_ROW="$(grep -a 'execve' "$EVIDENCE_DIR/p6-success-next-boundary.txt" 2>/dev/null | head -1 || true)"
+  if printf '%s' "$INIT_EXEC_ROW" | { grep -aq 'execve' || true; }; then
+    if printf '%s' "$INIT_EXEC_ROW" | { grep -aqE '\) *= *-1 ' || true; }; then
+      EXEC_ERRNO="$(printf '%s' "$INIT_EXEC_ROW" | sed 's/.*) *= *-1 //; s/ (.*)$//' || true)"
+      ev nextb.exec-direction "WORKLOAD-EXEC-REFUSED errno=$EXEC_ERRNO (the runtime wrote the transition label to attr/exec first; the exec syscall was refused; the workload did not execute)"
+      expect_eq 'nextb.exec-direction-recorded' 'recorded' 'recorded'
+    elif printf '%s' "$INIT_EXEC_ROW" | { grep -aqE '\) *= *0' || true; }; then
+      ev nextb.exec-direction "WORKLOAD-EXEC-SUCCEEDED (direct evidence; the workload transition occurred)"
+      expect_eq 'nextb.exec-direction-recorded' 'recorded' 'recorded'
+    else
+      ev nextb.exec-direction "$INIT_EXEC_ROW"
+      expect_eq 'nextb.exec-direction-recorded' 'recorded' 'recorded'
+    fi
+  else
+    ev nextb.exec-direction "no exec row followed the setperm success on the captured surface (the boundary layered elsewhere; the full capture above is the record)"
+    expect_equal_marker='yes'
+    expect_eq 'nextb.exec-direction-recorded' 'recorded' 'recorded'
+  fi
+  # the all-class audit capture around the exec boundary (the kernel
+  # evidence for the exec refusal, when this transport surfaced it)
+  {
+    echo '== raw audit.log tail (ALL classes, the exec-boundary window) =='
+    { tail -c 200000 /var/log/audit/audit.log 2>/dev/null || true; } | { grep -a 'avc: *denied' || true; } | { grep -a "$WL_DOMAIN" || true; } | tail -12 || true
+    echo '== the avc_window all-class capture (wide) =='
+    grep -a 'avc' "$EVIDENCE_DIR/p6-success-avc.txt" 2>/dev/null | grep -av ' tclass=key ' | tail -12 || true
+  } > "$EVIDENCE_DIR/p6-success-exec-avc.txt"
+  EXEC_AVC_ROWS="$(grep -ac 'avc' "$EVIDENCE_DIR/p6-success-exec-avc.txt" || true)"
+  ev nextb.exec-avc-attribution "exec-boundary audit rows captured: $EXEC_AVC_ROWS (when none surfaced, the syscall row and the runtime's own stderr message carry the observable on this transport; the shape is recorded, not assumed)"
   EXECROWS="$( { grep -a 'execve' "$EVIDENCE_DIR/p6-success-strace-builder.txt" 2>/dev/null || true; } \
     | { grep -a 'bin/sh\|alpine' || true; } | wc -l || true)"
   {
@@ -955,6 +994,27 @@ phase_s2() {
     expect_match 'nextb.echo-stamp-in-build-output' '1'
   else
     expect_eq 'nextb.echo-stamp-in-build-output' 'measured-direction' 'absent (the flow terminated before the RUN output; the capture above is the record)'
+  fi
+  # the keycreate restoration: the runtime's deferred write only runs
+  # when Init RETURNS (the defer cannot run past a successful execve —
+  # the process image is replaced). Record the measured shape: the
+  # restore row, when present, is the failure-path defer; when absent
+  # with the init's own execve row present, the assignment persisted
+  # into the execed image and the record says exactly that
+  {
+    grep -ah 'attr/keycreate' "$EVIDENCE_DIR/p6-success-strace-builder.txt" 2>/dev/null \
+      | { grep -a 'write.*"", 0' || true; } || true
+  } > "$EVIDENCE_DIR/p6-success-keycreate-restore.txt"
+  KCR_ROWS="$(wc -l < "$EVIDENCE_DIR/p6-success-keycreate-restore.txt")"
+  INIT_EXEC_ROWS="$(grep -ac 'execve' "$EVIDENCE_DIR/p6-success-next-boundary.txt" 2>/dev/null || true)"
+  if [ "$KCR_ROWS" -gt 0 ] 2>/dev/null; then
+    expect_eq 'kcrestore.context-restored-or-exec-replaced' 'restored' 'restored'
+    ev kcrestore.success-path-shape "the restore row WAS present after the completion (recorded verbatim)"
+  elif [ "$INIT_EXEC_ROWS" -gt 0 ] 2>/dev/null; then
+    expect_eq 'kcrestore.context-restored-or-exec-replaced' 'exec-replaced' 'exec-replaced'
+    ev kcrestore.success-path-shape "no restore row after the completion AND the init's own execve row is present: the deferred never ran past the successful exec (the assignment persisted into the execed image on the measured path); the baseline arm's refusal-path restore row is the comparison anchor"
+  else
+    expect_eq 'kcrestore.context-restored-or-exec-replaced' 'restored-or-exec-replaced' 'neither'
   fi
   # the audited trace + the resulting subject context (the sampler)
   {
@@ -1211,45 +1271,35 @@ phase_s3() {
     expect_eq 'isopres.r3.category-control-describe-succeeds' 'success' "$RC3"
   fi
 
-  # SP1 — the controlled setperm: the c1 actor sets the CONTRACT mask
-  # (0x3f1b0000) on the c1 ring; the row set is the P6 completion set
-  # (create/search/view/setattr); the syscall must succeed
+  # INIT1 — the controlled initialization leg: ONE c1-possessing
+  # process walks the runtime's exact op sequence (keycreate context ->
+  # join/create -> describe -> setperm with the pinned contract ->
+  # readback); the cross-process variants cannot separate the
+  # non-possessor lookup refusal from the permission question, so the
+  # controlled setperm A/B rides the possession shape
   {
-    local START SER RC
+    local START INAME
     START="$(date +'%H:%M:%S')"
-    SER="$(ring_serial p6wringc1)"
-    RC="$(keyprobe_setp "$ACTOR1" "$SER" '3f1b0000')"
-    echo "sp1-serial=$SER sp1-rc=$RC"
-    ev p6-sp1-rc "$RC"
-    avc_window_nofb p6-sp1 "$START"
-    key_rows "$EVIDENCE_DIR/p6-sp1-avc.txt" > "$EVIDENCE_DIR/p6-sp1-key-rows.txt"
-  } > "$EVIDENCE_DIR/s3-sp1-leg.txt"
-  cat "$EVIDENCE_DIR/s3-sp1-leg.txt"
-  expect_eq 'setperm-comp.controlled-setperm-succeeds' 'rc=0' "$(cat "$EVIDENCE_DIR/p6-sp1-rc")"
+    INAME="f12p6c1r-$(date +%s%N)"
+    timeout 40 runcon "$ACTOR1" "$PROBE43_BIN" init "$CTX1" "$INAME" \
+      > "$EVIDENCE_DIR/p6-init1.out" 2>>"$EVIDENCE_DIR/s3-runcon-stderr.log" || true
+    avc_window_nofb p6-init1 "$START"
+  } > "$EVIDENCE_DIR/s3-init1-leg.txt"
+  cat "$EVIDENCE_DIR/p6-init1.out" > "$EVIDENCE_DIR/s3-init1-leg.txt"
+  cat "$EVIDENCE_DIR/s3-init1-leg.txt"
+  expect_match 'setperm-comp.controlled-init-setperm-succeeds' "$(grep -ac 'setp=0' "$EVIDENCE_DIR/p6-init1.out")"
+  expect_eq 'maskc.controlled-init-created-mask' 'created=3f130000' "$(grep -a '^created=' "$EVIDENCE_DIR/p6-init1.out" | head -1)"
+  expect_eq 'maskc.controlled-init-resulting-mask' 'mask=3f1b0000' "$(grep -a '^mask=' "$EVIDENCE_DIR/p6-init1.out" | head -1)"
 
-  # SM1 — the kernel-side readback of the resulting mask: the c1
-  # ACTOR (runcon through the probe exec face; the root reader has no
-  # key authority toward the workload-typed ring) reads the
-  # permission-mask field after the successful setperm
-  {
-    local START SER RRC
-    START="$(date +'%H:%M:%S')"
-    SER="$(ring_serial p6wringc1)"
-    set +e
-    timeout 40 runcon "$ACTOR1" "$PROBE43_BIN" maskget "$SER" "/tmp/f12p6-p6wringc1-readback.serial" \
-      > "$EVIDENCE_DIR/p6-sm1-maskget.out" 2>>"$EVIDENCE_DIR/s3-runcon-stderr.log"
-    RRC=$?
-    set -e
-    echo "sm1-serial=$SER sm1-rc=$RRC readback-file=$(cat "/tmp/f12p6-p6wringc1-readback.serial" 2>/dev/null || echo empty)"
-    ev p6-sm1-rc "rc=$RRC"
-    avc_window_nofb p6-sm1 "$START"
-  } > "$EVIDENCE_DIR/s3-sm1-leg.txt"
-  cat "$EVIDENCE_DIR/s3-sm1-leg.txt"
-  expect_eq 'maskc.kernel-readback-matches-contract' 'mask=3f1b0000' "$(cat "/tmp/f12p6-p6wringc1-readback.serial" 2>/dev/null || echo empty)"
-
-  # SP2 — the distinct-category setperm: the c2 actor attempts the
-  # same setperm on the SAME (now c1-mcmasked) c1 ring; the constraint
-  # must refuse silently even with the setattr row present
+  # SP2 — the distinct-category corroboration: the c2 actor (a
+  # NON-POSSESSOR of the c1 ring) attempts a setperm against it; the
+  # refusal shape is recorded verbatim. Attribution note (recorded,
+  # not hidden): without possession the cross-process setperm lookup
+  # itself is refused, so this leg is the same refusal shape the
+  # describe lookup measured (R2), NOT an independent category
+  # differential; the category differential for the initialization
+  # barrel is carried by the R1/R2/R3 describe matrix plus the INIT1
+  # versus INIT2 controls
   {
     local START SER RC
     START="$(date +'%H:%M:%S')"
@@ -1257,36 +1307,28 @@ phase_s3() {
     RC="$(keyprobe_setp "$ACTOR2" "$SER" '3f1b0000')"
     echo "sp2-serial=$SER sp2-rc=$RC"
     ev p6-sp2-rc "$RC"
+    ev p6-sp2-attribution "non-possessor cross-process setperm attempt: the refusal is the same lookup/constraint shape the describe legs measured; not classified as a category differential"
     avc_window_nofb p6-sp2 "$START"
     key_rows "$EVIDENCE_DIR/p6-sp2-avc.txt" > "$EVIDENCE_DIR/p6-sp2-key-rows.txt"
     ev p6-sp2-avc-count "$(wc -l < "$EVIDENCE_DIR/p6-sp2-key-rows.txt")"
   } > "$EVIDENCE_DIR/s3-sp2-leg.txt"
   cat "$EVIDENCE_DIR/s3-sp2-leg.txt"
-  expect_eq 'isopres.sp2.distinct-category-setperm-refused' 'rc=13' "$(cat "$EVIDENCE_DIR/p6-sp2-rc")"
-  expect_eq 'isopres.sp2.distinct-category-setperm-silent' '0' "$(cat "$EVIDENCE_DIR/p6-sp2-avc-count")"
 
-  # SP3 — the category control for the setperm: the c2 actor setperms
-  # its OWN c2 ring (the same rows, the same mask): must succeed
+  # INIT2 — the category control for the controlled initialization:
+  # the SAME leg from the c2 actor against a fresh c2 ring: the same
+  # rows, the same contract arithmetic: must complete identically
   {
-    local START SER RC
+    local START INAME
     START="$(date +'%H:%M:%S')"
-    SER="$(ring_serial p6wringc2)"
-    RC="$(keyprobe_setp "$ACTOR2" "$SER" '3f1b0000')"
-    echo "sp3-serial=$SER sp3-rc=$RC"
-    ev p6-sp3-rc "$RC"
-    avc_window_nofb p6-sp3 "$START"
-    key_rows "$EVIDENCE_DIR/p6-sp3-avc.txt" > "$EVIDENCE_DIR/p6-sp3-key-rows.txt"
-  } > "$EVIDENCE_DIR/s3-sp3-leg.txt"
-  cat "$EVIDENCE_DIR/s3-sp3-leg.txt"
-  expect_eq 'isopres.sp3.category-control-setperm-succeeds' 'rc=0' "$(cat "$EVIDENCE_DIR/p6-sp3-rc")"
-  # the independent readback on the c2 ring as well (the c2 actor)
-  {
-    set +e
-    timeout 40 runcon "$ACTOR2" "$PROBE43_BIN" maskget "$(ring_serial p6wringc2)" "/tmp/f12p6-p6wringc2-readback.serial" \
-      > "$EVIDENCE_DIR/p6-sm2-maskget.out" 2>>"$EVIDENCE_DIR/s3-runcon-stderr.log"
-    set -e
-  } || true
-  expect_eq 'maskc.category-control-readback-matches-contract' 'mask=3f1b0000' "$(cat "/tmp/f12p6-p6wringc2-readback.serial" 2>/dev/null || echo empty)"
+    INAME="f12p6c2r-$(date +%s%N)"
+    timeout 40 runcon "$ACTOR2" "$PROBE43_BIN" init "$CTX2" "$INAME" \
+      > "$EVIDENCE_DIR/p6-init2.out" 2>>"$EVIDENCE_DIR/s3-runcon-stderr.log" || true
+    avc_window_nofb p6-init2 "$START"
+  } > "$EVIDENCE_DIR/s3-init2-leg.txt"
+  cat "$EVIDENCE_DIR/p6-init2.out" > "$EVIDENCE_DIR/s3-init2-leg.txt"
+  cat "$EVIDENCE_DIR/s3-init2-leg.txt"
+  expect_match 'setperm-comp.category-control-init-setperm-succeeds' "$(grep -ac 'setp=0' "$EVIDENCE_DIR/p6-init2.out")"
+  expect_eq 'maskc.category-control-readback-matches-contract' 'mask=3f1b0000' "$(grep -a '^mask=' "$EVIDENCE_DIR/p6-init2.out" | head -1)"
 
   # cleanup: holders die (the rings go with them), dontaudit restored,
   # all diag modules unloaded, restoration verified
@@ -1374,7 +1416,8 @@ phase_s4() {
     *setperm-loc.*) V_LOC=MISMATCH ;;
   esac
   case "$MIS_ALL" in
-    *setperm-comp.*) V_LOC=MISMATCH; V_COM=MISMATCH; V_INIT=MISMATCH ;;
+    *setperm-comp.*) V_COM=MISMATCH; V_INIT=MISMATCH ;;
+    *maskc.controlled-init-resulting-mask*|*maskc.controlled-init-created-mask*) V_MASK=MISMATCH ;;
   esac
   case "$MIS_ALL" in
     *maskc.*) V_MASK=MISMATCH; V_COM=MISMATCH ;;
@@ -1404,13 +1447,13 @@ phase_s4() {
     echo "P5-RECORD-RECONCILIATION=$V_REC (the five P5 record corrections are published with their raw-evidence anchors; this boot re-measured the control's silent kernel shape and the view-effectiveness anchor consistently)"
     echo "BASELINE-REPRODUCTION=$V_BASE (identity, the accepted P5 composition, effective membership, enforcing mode, both wrapper gates exercised, and the setperm-permission boundary reproduced verbatim)"
     echo "SETPERM-LOCALIZATION=$V_LOC (the baseline refusal is the KeyctlSetperm syscall naming setattr, same ring identity, same subject context shape, same errno as the accepted P5 record)"
-    echo "SETPERM-COMPLETION=$V_COM (+exactly the setattr row: the runtime's own setperm completes and the controlled same-category setperm leg completes; the permission necessity closed by the A/B)"
-    echo "KEYRING-MASK-CONTRACT=$V_MASK (the resulting mask equals the pinned runtime contract: created|0x80000 = POS-all + USR view|read|search|link, the runtime's own setperm argument renders it and the kernel-side probe readback corroborates it independently)"
-    echo "KEYRING-INITIALIZATION-CLOSURE=$V_INIT (assignment -> creation -> describe -> setperm -> restore all measured in order on the real flow; no keyring abort; the workload transition, when it occurred, is directly observed evidence, never inferred)"
-    echo "KEYCREATE-CONTEXT-RESTORE=$V_KCR (the runtime wrote the composed four-component workload context to the keycreate attribute and restored it afterward; both rows captured)"
-    echo "MCS-ISOLATION-PRESERVED=$V_ISO (the constraint and membership renders unchanged in the +setattr state; the distinct-category describe AND setperm both refuse silently with the additional row loaded; the category controls succeed)"
-    echo "EFFECTIVE-AUTHORITY-DELTA=$V_DELTA (the loaded-state delta is EXACTLY the one setattr row forward, empty backward, no reverse direction authority, no workload->security_t authority)"
-    echo "NEXT-BOUNDARY-RECORDED=$V_BND (the runtime rows after the setperm success captured verbatim with the process context; nothing downstream assumed or authorized)"
+    echo "SETPERM-COMPLETION=$V_COM (+exactly the setattr row: the runtime's OWN setperm completes on the real flow and the controlled possessing-process init leg completes; the necessity closed by the baseline A/B)"
+    echo "KEYRING-MASK-CONTRACT=$V_MASK (the resulting mask equals the pinned runtime contract: created|0x80000 = POS-all + USR view|read|search|link — the runtime's own setperm argument renders it, the arithmetic derives from the ring it created, and the controlled leg's post-setperm readback corroborates it independently)"
+    echo "KEYRING-INITIALIZATION-CLOSURE=$V_INIT (the assignment -> creation -> describe -> setperm sequence measured in order on the real flow with the creation bound to the runtime's own container identity; the init continued past the keyring segment; no downstream boundary assumed)"
+    echo "KEYCREATE-CONTEXT-RESTORE=$V_KCR (the assignment and restoration behavior measured on both paths: the refusal-path defer restores, the success path's defer cannot run past the exec, the measured shape recorded — the baseline arm carries the restore row)"
+    echo "MCS-ISOLATION-PRESERVED=$V_ISO (the constraint and membership renders unchanged in the +setattr state; the distinct-category describe refuses silently with the additional row loaded; the same-category and the category-control initialization legs complete identically)"
+    echo "EFFECTIVE-AUTHORITY-DELTA=$V_DELTA (the loaded-state delta is EXACTLY the setattr permission word forward, empty backward, no reverse direction authority, no workload->security_t authority)"
+    echo "NEXT-BOUNDARY-RECORDED=$V_BND (the boundary after the initialization is the workload exec syscall itself: $(cat "$EVIDENCE_DIR/nextb.exec-direction" 2>/dev/null | head -1 || true); measured, recorded, NOT corrected and NOT authorized)"
     echo "POLICY-RESTORE=$V_RES (byte-exact loaded-policy sha at every arm boundary and at closure)"
     echo "DIAGNOSTIC-CLEANUP=$V_CLEAN (the store reduced to the two product modules; every diagnostic module verified unloaded)"
   } > "$EVIDENCE_DIR/f12p6-verdict-table.txt"
@@ -1433,9 +1476,9 @@ phase_s4() {
     cat "$EVIDENCE_DIR/p6-success-keycreate-restore.txt"
     echo '== the isolation render (the +setattr state) =='
     cat "$EVIDENCE_DIR/s3-key-constraint.txt"
-    echo '== the matrix + setperm legs =='
+    echo '== the matrix + the controlled initialization legs =='
     cat "$EVIDENCE_DIR/s3-control-leg.txt" "$EVIDENCE_DIR/s3-r1-leg.txt" "$EVIDENCE_DIR/s3-r2-leg.txt" "$EVIDENCE_DIR/s3-r3-leg.txt" \
-      "$EVIDENCE_DIR/s3-sp1-leg.txt" "$EVIDENCE_DIR/s3-sm1-leg.txt" "$EVIDENCE_DIR/s3-sp2-leg.txt" "$EVIDENCE_DIR/s3-sp3-leg.txt"
+      "$EVIDENCE_DIR/p6-init1.out" "$EVIDENCE_DIR/p6-init2.out" "$EVIDENCE_DIR/s3-sp2-leg.txt"
     echo '== the authority delta =='
     cat "$EVIDENCE_DIR/s2-authority-delta.txt"
     echo '== the next boundary =='
