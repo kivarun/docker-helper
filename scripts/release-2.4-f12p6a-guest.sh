@@ -109,7 +109,7 @@ done_phase() { [ -f "$PHASE_FILE" ] && grep -qx "$1" "$PHASE_FILE"; }
 phase_gate_pattern() {
   case "$1" in
     p0) printf '%s' 'p0[.-]' ;;
-    s1) printf '%s' 's1baseline[.-]|initclosure[.-]|setperm-comp[.-]|maskc[.-]|effdelta[.-]|isopres[.-]|lifecycle[.-]|reconc[.-]|nextb[.-]|s1-[.-]' ;;
+    s1) printf '%s' 's1baseline[.-]|s1-[.-]|s1-[a-z]|initclosure[.-]|setperm-comp[.-]|maskc[.-]|effdelta[.-]|isopres[.-]|lifecycle[.-]|reconc[.-]|nextb[.-]' ;;
     s2) printf '%s' 'policyr[.-]|s2-[.-]|cleanup[.-]' ;;
     s4) printf '%s' 's4[.-]|completeness[.-]|cleanup[.-]' ;;
   esac
@@ -390,29 +390,45 @@ diag_phase_normalize() {
   [ "$(policy_sha)" = "$(cat "$STATE_DIR/policy-sha-base")" ] \
     || fail "$1: the normalized loaded sha is not the p0 base"
 }
-# the dedicated ATTR-LIFECYCLE POLLER: a 2ms scan of the runc:[*:INIT]
-# comm callbacks recording current/keycreate/exec. Started by the
-# caller; killed by the caller after the arm.
-start_attr_poller() { # $1=output-file
+# the dedicated ATTR-LIFECYCLE POLLER: a 2ms scan of the runc init
+# processes recording current/keycreate/exec. Started by the caller;
+# killed by the caller after the arm. TWO discovery paths are recorded
+# side by side (the comm-callback scan and the pgrep pattern the
+# subject sampler proves reaches the init processes), and the poller
+# writes its own scan-count heartbeat so a silently exhausted or
+# unreadable poller cannot be mistaken for a measured absence (the
+# first VM round produced zero rows with this construct; the heartbeat
+# and the twin stream make the poller's own behavior observable).
+start_attr_poller() { # $1=output-file; $2=diag-file
   {
-    local end=$((SECONDS+240))
+    local end=$((SECONDS+600)) pd c n=0 p
+    printf 'poller-meta start=%s\n' "$(date +%H:%M:%S)"
     while [ "$SECONDS" -lt "$end" ]; do
-      local pd c
+      n=$((n+1))
       for pd in /proc/[0-9]*; do
         c="$(cat "$pd/comm" 2>/dev/null || true)"
         case "$(printf '%s' "$c" | tr -d '\0')" in
-          'runc:'*) : ;;
-          *) continue ;;
+          runc:*)
+            printf 't=%s pid=%s comm=%s current=%s keycreate=%s exec=%s\n' \
+              "$(date +%H:%M:%S.%N)" "${pd#/proc/}" "$(printf '%s' "$c" | tr -d '\0')" \
+              "$(cat "$pd/attr/current" 2>/dev/null || true)" \
+              "$(cat "$pd/attr/keycreate" 2>/dev/null || true)" \
+              "$(cat "$pd/attr/exec" 2>/dev/null || true)" \
+              ;;
         esac
-        printf 't=%s pid=%s comm=%s current=%s keycreate=%s exec=%s\n' \
-          "$(date +%H:%M:%S.%N)" "${pd#/proc/}" "$(printf '%s' "$c" | tr -d '\0')" \
-          "$(cat "$pd/attr/current" 2>/dev/null || true)" \
-          "$(cat "$pd/attr/keycreate" 2>/dev/null || true)" \
-          "$(cat "$pd/attr/exec" 2>/dev/null || true)"
+      done
+      for p in $(pgrep -f 'buildkit-runc|/init' 2>/dev/null || true); do
+        printf 'X t=%s pid=%s comm=%s current=%s keycreate=%s exec=%s\n' \
+          "$(date +%H:%M:%S.%N)" "$p" \
+          "$(cat "/proc/$p/comm" 2>/dev/null || true)" \
+          "$(cat "/proc/$p/attr/current" 2>/dev/null || true)" \
+          "$(cat "/proc/$p/attr/keycreate" 2>/dev/null || true)" \
+          "$(cat "/proc/$p/attr/exec" 2>/dev/null || true)"
       done
       sleep 0.002
     done
-  } > "$1" 2>/dev/null &
+    printf 'poller-meta scans=%d exhausted=yes\n' "$n"
+  } > "$1" 2>>"$2" &
   echo $!
 }
 
@@ -588,7 +604,7 @@ phase_s1() {
 
   # THE LIFECYCLE ARM: the real flow under both the straces and the
   # dedicated 2ms attr poller
-  POLLER_PID="$(start_attr_poller "$EVIDENCE_DIR/p6a-lc-attr-poller.txt")"
+  POLLER_PID="$(start_attr_poller "$EVIDENCE_DIR/p6a-lc-attr-poller.txt" "$EVIDENCE_DIR/p6a-lc-attr-poller-diag.txt")"
   build_arm p6a-lc both exec
   kill "$POLLER_PID" 2>/dev/null || true
   wait "$POLLER_PID" 2>/dev/null || true
@@ -675,13 +691,15 @@ phase_s1() {
   } > "$EVIDENCE_DIR/p6a-lc-postexec-rows.txt"
   POSTEXEC_KC="$(printf '%s\n' "$POSTEXEC_ROWS" | { grep -a 'attr/keycreate' || true; } | wc -l || true)"
   # 2. the poller's last observed attr state for the init processes
-  POLLER_INIT_ROWS="$(grep -ac 'comm=runc:\[2:INIT\]' "$EVIDENCE_DIR/p6a-lc-attr-poller.txt" 2>/dev/null || true)"
+  POLLER_INIT_ROWS="$(grep -acE 'comm=runc:\[|^X t=' "$EVIDENCE_DIR/p6a-lc-attr-poller.txt" 2>/dev/null || true)"
   POLLER_ASSIGNED_ROWS="$(grep -ac "keycreate=.*$WL_DOMAIN:s0" "$EVIDENCE_DIR/p6a-lc-attr-poller.txt" 2>/dev/null || true)"
+  POLLER_META="$(grep -a 'poller-meta' "$EVIDENCE_DIR/p6a-lc-attr-poller.txt" 2>/dev/null | tail -2 || true)"
   LAST_KC_ROW="$(grep -a "keycreate=.*$WL_DOMAIN:s0" "$EVIDENCE_DIR/p6a-lc-attr-poller.txt" 2>/dev/null | tail -1 || true)"
   {
     echo "poller-init-rows=$POLLER_INIT_ROWS"
     echo "poller-assigned-rows=$POLLER_ASSIGNED_ROWS"
     echo "last-assigned-row=$LAST_KC_ROW"
+    echo "$POLLER_META"
   } > "$EVIDENCE_DIR/p6a-lc-poller-summary.txt"
   # 3. classification
   LIFECYCLE_SHAPE=unobserved
@@ -749,6 +767,8 @@ phase_s4() {
   # verdict table, the verdict line.
   # ---------------------------------------------------------------
   say 'S4: closure'
+  ev s4-policy-sha "$(policy_sha)"
+  expect_eq 's4-policy-sha' "$(cat "$STATE_DIR/policy-sha-base")" "$(cat "$EVIDENCE_DIR/s4-policy-sha")"
   local MANDATORY_MISSING=""
   for mg in p0.no-permanent-key-authority-toward-workload \
             effdelta.forward-delta-exactly-setattr \
