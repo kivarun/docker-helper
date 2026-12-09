@@ -304,7 +304,24 @@ case "$R7_MODE" in
   # restoration and a two-product-module store at closure; no
   # permanent policy integration, no Release-GO UAT.
   f12p6) GUEST_SCRIPT='release-2.4-f12p6-guest.sh' ;;
-  *) fail "unknown R7_MODE '$R7_MODE' (diag | mcs-audit | exeseal | bprime | p21a | p21b | p21c | p21d | p21e | p21e3 | p21e3probe | p21e3proc-sys | p21e3proc-file | p21e3proc-keys | p21e3diag-keys | mnb30 | mnb32 | mnb33 | mnb36 | mnb38 | mnb39 | mnb40a | mnb40b | mnb41 | f12p1 | f12p2 | f12p3 | f12p4 | f12p5 | f12p6)" ;;
+  # f12p6a = the R7-F12-P6a keycreate lifecycle observation: the
+  # accepted F12-P6 completion composition is reconstituted as the
+  # measured envelope (NO new allow row; the setattr row is again a
+  # separately removable diagnostic module); a dedicated 2ms attr
+  # poller and a patient strace window observe the runc:[*:INIT]
+  # processes' /proc/attr {current,keycreate,exec} lifecycle across
+  # the real flow, classifying the eventual keycreate attr state on
+  # the failed-final-exec path fail-closed (restored-before-exit /
+  # persisted-until-exit / unobserved => the round verdict FAILS and
+  # the round re-measures). The effective-authority delta and the
+  # envelope renders are re-anchored in this round's loaded state; the
+  # next boundary is recorded verbatim WITHOUT being assumed;
+  # preserving enforcing mode, both wrapper gates and the FIFO
+  # constraint with byte-exact sha restoration and a two-product-
+  # module store at closure; no permanent policy integration, no
+  # Release-GO UAT.
+  f12p6a) GUEST_SCRIPT='release-2.4-f12p6a-guest.sh' ;;
+  *) fail "unknown R7_MODE '$R7_MODE' (diag | mcs-audit | exeseal | bprime | p21a | p21b | p21c | p21d | p21e | p21e3 | p21e3probe | p21e3proc-sys | p21e3proc-file | p21e3proc-keys | p21e3diag-keys | mnb30 | mnb32 | mnb33 | mnb36 | mnb38 | mnb39 | mnb40a | mnb40b | mnb41 | f12p1 | f12p2 | f12p3 | f12p4 | f12p5 | f12p6 | f12p6a)" ;;
 esac
 
 log()  { printf '%s %s\n' "$PREFIX" "$*"; }
@@ -381,7 +398,7 @@ if [ "$R7_MODE" = "mnb39" ]; then
   # inside docker_helper_buildkitd_t.
   vm_scp "$SCRIPT_DIR/mnb39-probe.c" opc@127.0.0.1:/tmp/r7-diag/mnb39-probe.c
 fi
-if [ "$R7_MODE" = "f12p4" ] || [ "$R7_MODE" = "f12p5" ] || [ "$R7_MODE" = "f12p6" ]; then
+if [ "$R7_MODE" = "f12p4" ] || [ "$R7_MODE" = "f12p5" ] || [ "$R7_MODE" = "f12p6" ] || [ "$R7_MODE" = "f12p6a" ]; then
   # The same guest-compiled binary-policy reader rides along for the
   # F12-P4/P5/P6 key-class isolation renders and the controlled keyctl
   # matrix.
@@ -465,6 +482,12 @@ if [ "$R7_MODE" = "f12p6" ]; then
   # re-entry budget.
   ATTEMPTS=8
 fi
+if [ "$R7_MODE" = "f12p6a" ]; then
+  # The lifecycle-observation round is four phases behind one
+  # provisioning install; the observed boot-length interruption gets
+  # the same re-entry budget.
+  ATTEMPTS=8
+fi
 VERDICT=""
 for attempt in $(seq 1 "$ATTEMPTS"); do
   if [ "$attempt" -gt 1 ]; then
@@ -513,6 +536,7 @@ export F12P6_EXPECTED_PP_SHA256="${F12P6_EXPECTED_PP_SHA256:-${F12P1_EXPECTED_PP
 # the F12P6 controlled setperm/mask-readback legs compile from the
 # auditable MNB43 source (transferred next to the MNB39 reader)
 export F12P6_KEYPROBE3_SRC='/tmp/r7-diag/mnb43-keyprobe.c'
+export F12P6A_EXPECTED_PP_SHA256="${F12P6A_EXPECTED_PP_SHA256:-${F12P1_EXPECTED_PP_SHA256:-${MNB41_EXPECTED_PP_SHA256:-}}}
 bash /tmp/r7-diag/release-2.4-r7-diag-guest.sh
 RMT
   GUEST_RC=$?
@@ -849,19 +873,19 @@ RMT
         log "attempt $attempt produced no verdict (guest exit $GUEST_RC); retrying"
         ;;
     esac
-  elif [ "$R7_MODE" = "f12p6" ]; then
-    # The F12P6 verdict on the composed expectation ledger (the same
-    # refusal-legitimate semantics; a FAILED verdict retried within
-    # the attempt budget because the observed first-boot rot has
-    # repeatedly consumed whole runs).
-    VERDICT="$(grep -aoE 'R7-F12P6-VERDICT=(PASS|FAILED.*)' "$RUNNER_TEMP/r7-diag-guest.log" | tail -1 || true)"
+  elif [ "$R7_MODE" = "f12p6" ] || [ "$R7_MODE" = "f12p6a" ]; then
+    # The F12P6/F12P6A verdict on the composed expectation ledger (the
+    # same refusal-legitimate semantics; a FAILED verdict retried
+    # within the attempt budget because the observed first-boot rot
+    # has repeatedly consumed whole runs).
+    VERDICT="$(grep -aoE "R7-F12P6A?-VERDICT=(PASS|FAILED.*)" "$RUNNER_TEMP/r7-diag-guest.log" | tail -1 || true)"
     case "$VERDICT" in
-      R7-F12P6-VERDICT=PASS)
-        log "F12P6 closure verdict: $VERDICT"
+      R7-F12P6A?-VERDICT=PASS)
+        log "F12P6/A closure verdict: $VERDICT"
         break
         ;;
-      R7-F12P6-VERDICT=FAILED*)
-        log "F12P6 closure verdict: $VERDICT"
+      R7-F12P6A?-VERDICT=FAILED*)
+        log "F12P6/A closure verdict: $VERDICT"
         if [ "$attempt" -eq "$ATTEMPTS" ]; then
           break
         fi
@@ -869,7 +893,7 @@ RMT
         ;;
       *)
         if [ "$attempt" -eq "$ATTEMPTS" ]; then
-          fail "the F12P6 initialization-closure round produced no verdict (guest exit $GUEST_RC)"
+          fail "the F12P6/A round produced no verdict (guest exit $GUEST_RC)"
         fi
         log "attempt $attempt produced no verdict (guest exit $GUEST_RC); retrying"
         ;;
