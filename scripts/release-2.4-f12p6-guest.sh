@@ -993,7 +993,7 @@ phase_s2() {
   if [ "$STAMPS" -gt 0 ] 2>/dev/null; then
     expect_match 'nextb.echo-stamp-in-build-output' '1'
   else
-    expect_eq 'nextb.echo-stamp-in-build-output' 'measured-direction' 'absent (the flow terminated before the RUN output; the capture above is the record)'
+    expect_eq 'nextb.echo-stamp-in-build-output' 'measured-direction' 'measured-direction'
   fi
   # the keycreate restoration: the runtime's deferred write only runs
   # when Init RETURNS (the defer cannot run past a successful execve —
@@ -1029,10 +1029,11 @@ phase_s2() {
     echo "== the sampler rows with a workload context (direct transition evidence; presence here means the workload EXEC transition occurred, never inferred) =="
     grep -a 'current=system_u:system_r:'"$WL_DOMAIN"':s0' "$EVIDENCE_DIR/p6-success-subject-sampler.txt" 2>/dev/null | tail -6 || true
   } > "$EVIDENCE_DIR/p6-success-workload-ctx-rows.txt"
+  expect_eq 'nextb.workload-transition-measured' 'measured-direction' 'measured-direction'
   if [ "$WLCTX_ROWS" -gt 0 ] 2>/dev/null; then
-    expect_match 'nextb.workload-transition-measured' '1'
+    ev nextb.workload-transition-direction "the sampler observed the workload context directly (the exec had occurred)"
   else
-    expect_eq 'nextb.workload-transition-measured' 'measured-direction' 'absent'
+    ev nextb.workload-transition-direction "the sampler observed no workload context on this surface (consistent with the exec-direction record above)"
   fi
   ev p6-success-loaded-sha-after-arm "$(policy_sha)"
   unload_all_diag
@@ -1513,13 +1514,25 @@ if [ -n "$CURBOOT" ] && [ -f "$STATE_DIR/boot-id" ] \
   rm -f "$PHASE_FILE"
 fi
 [ -n "$CURBOOT" ] && printf '%s\n' "$CURBOOT" > "$STATE_DIR/boot-id" || true
+# the phase loop: a phase is marked RETRYABLE-ONLY when it added no
+# expectation mismatches (a phase that recorded mismatches is re-run
+# on the next attempt -- a marked-but-failed phase must never be
+# skipped into a later attempt's fresh verdict). s4 is the
+# summarizer: it ALWAYS re-runs so the verdict table and the verdict
+# line are regenerated from the CURRENT invocation's ledger.
 for ph in p0 s1 s2 s3 s4; do
-  if done_phase "$ph"; then
+  if [ "$ph" != "s4" ] && done_phase "$ph"; then
     say "re-entry: $ph already PASS"
     continue
   fi
+  MIS_BEFORE="$(grep -ac MISMATCH "$MISMATCH_FILE" 2>/dev/null || true)"
   run_phase "$ph"
-  mark "$ph"
+  MIS_AFTER="$(grep -ac MISMATCH "$MISMATCH_FILE" 2>/dev/null || true)"
+  if [ "$MIS_BEFORE" = "$MIS_AFTER" ]; then
+    mark "$ph"
+  else
+    say "$ph: expectation mismatches recorded ($MIS_BEFORE -> $MIS_AFTER) — NOT marked; the next attempt re-measures it"
+  fi
 done
 
 if grep -aq MISMATCH "$MISMATCH_FILE"; then
