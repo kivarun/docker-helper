@@ -1,19 +1,21 @@
 #!/bin/bash
-# release-2.4-f12p6a-harness-regression.sh — the R7-F12-P6a harness
+# release-2.4-f12p6a-harness-regression.sh — the R7-F12 harness
 # false-pass regression driver.
 #
-# Exercised here is the ACTUAL shipped guest implementation
-# (scripts/release-2.4-f12p6-guest.sh): the phase loop, the
-# self-validating marks, the mandatory-evidence completeness gate, the
-# verdict-table regeneration and the final verdict composition all run
-# exactly as in production. Only the PER-PHASE BEHAVIOR is overridden —
-# through the script's documented test seam (F12P6_PHASE_HOOK), which
-# the script sources itself and which stays inactive unless this
-# driver sets it. No production behavior is modeled; the driver is a
-# prosecutor that stages evidence states and lets the real machinery
-# reach a verdict.
+# Exercised here are the ACTUAL shipped guest implementations (the
+# F12-P6 and F12-P7 guest scripts): the phase loop, the self-validating
+# marks, the mandatory-evidence completeness gate, the verdict-table
+# regeneration and the final verdict composition all run exactly as in
+# production. Only the PER-PHASE BEHAVIOR is overridden — through the
+# scripts' documented test seams (F12P6_PHASE_HOOK / F12P7_PHASE_HOOK),
+# which the scripts source themselves and which stay inactive unless
+# this driver sets them. No production behavior is modeled; the driver
+# is a prosecutor that stages evidence states and lets the real
+# machinery reach a verdict.
 #
-# Cases (each against a fresh scratch evidence/state pair):
+# The same six cases run against EACH suite (the F12-P6 machinery and
+# the F12-P7 machinery share the shape but carry their own gate
+# families and mandatory lists, so each is exercised explicitly):
 #   C1 a failed phase must not be marked; the next attempt re-measures it
 #   C2 a stale verdict table from an earlier invocation cannot stand in
 #      for the fresh one (s4 always re-runs and regenerates)
@@ -34,11 +36,10 @@ set -u
 export R7_ARTIFACT=/dev/null
 export R7_ARTIFACT_SHA256=n/a
 export F12P6_EXPECTED_PP_SHA256=n/a
+export F12P7_EXPECTED_PP_SHA256=n/a
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-REAL_SCRIPT="$SCRIPT_DIR/release-2.4-f12p6-guest.sh"
-[ -f "$REAL_SCRIPT" ] || { echo "the guest script $REAL_SCRIPT is missing" >&2; exit 2; }
-WORK="$(mktemp -d /tmp/f12p6a-harness-regression.XXXXXX)"
-if [ -n "${F12P6_KEEP_WORK:-}" ]; then
+WORK="$(mktemp -d /tmp/f12-harness-regression.XXXXXX)"
+if [ -n "${F12_KEEP_WORK:-}" ]; then
   echo "KEEP-WORK=$WORK" >&2
 else
   trap 'rm -rf "$WORK"' EXIT
@@ -58,29 +59,24 @@ run_case() { # $1=case-tag $2+=the probe function
 }
 
 make_hook() { # $1=hookfile; the hook redefines run_phase only (the
-  # loop, marks, completeness gate and verdict composition are real)
-  cat > "$1"
+  # loop, marks, completeness gate and verdict composition are real).
+  # The staged-closure helper is emitted INTO the hook because the hook
+  # runs inside the guest bash, not the driver process.
+  { printf 'stage_and_summarize() {\n  %s\n  phase_s4_summarize\n}\n' "$SUITE_STAGE4"; cat; } > "$1"
 }
 
-seed_ledger_clean() { # $1=evid: a ledger with every mandatory gate
-  # measured MATCH (the state of a legitimately completed invocation)
+# ------------------------------------------------------------- suite
+# per-suite state: the guest script, its env prefix, its verdict tag,
+# its verdict-table file, its mandatory-gate seed list and the closure
+# gates the hook must stage before the REAL summarizer runs
+SUITE_SCRIPT="" SUITE_PREFIX="" SUITE_TAG="" SUITE_TABLE="" SUITE_STAGE4=""
+SUITE_C3_GATE="" SUITE_C3_PHASE="" SUITE_C3_DEMOTE=""
+SUITE_C6_S1_GATE="" SUITE_C6_S2_GATE="" SUITE_C6_S3_GATE=""
+
+seed_ledger_clean() { # $1=evid; the suite's mandatory-gate seed list
   local E="$1"
   {
-    for g in p0.no-permanent-key-authority-toward-workload \
-             s1baseline.key-rows-create-search-view \
-             setperm-loc.setperm-refused-verbatim \
-             setperm-loc.refusal-names-setattr \
-             initclosure.describe-succeeded \
-             setperm-comp.setperm-succeeded \
-             maskc.setperm-arg-matches-contract \
-             isopres.key-constraint-permset-and-expression-match \
-             isopres.r2.distinct-category-describe-refused \
-             effdelta.forward-delta-exactly-setattr \
-             kcrestore.context-restored-or-exec-replaced \
-             nextb.exec-direction-recorded \
-             policyr.deny-again-gate1-refusal \
-             s4-policy-sha \
-             completeness.mandatory-gates-all-present; do
+    for g in $SUITE_SEEDLIST completeness.mandatory-gates-all-present; do
       printf '%s: expected=ok measured=ok MATCH\n' "$g"
     done
   } > "$E/expectation-mismatches.txt"
@@ -88,14 +84,14 @@ seed_ledger_clean() { # $1=evid: a ledger with every mandatory gate
 guest_run() { # $1=evid $2=state $3=hook $4=outfile (stdout capture)
   local evid="$1" state="$2" hook="$3" out="$4"
   mkdir -p "$evid" "$state" "$WORK"
-  env F12P6_PHASE_HOOK="$hook" R7_EVIDENCE_DIR="$evid" \
-      F12P6_STATE_DIR="$state" \
-      bash "$REAL_SCRIPT" > "$out" 2>>"$evid/stderr.txt"
+  env "${SUITE_PREFIX}PHASE_HOOK=$hook" R7_EVIDENCE_DIR="$evid" \
+      "${SUITE_PREFIX}STATE_DIR=$state" \
+      bash "$SUITE_SCRIPT" > "$out" 2>>"$evid/stderr.txt"
 }
 
 # ---------------------------------------------------------------- C1
 c1_probe() {
-  local E="$WORK/c1-ev" S="$WORK/c1-st" H="$WORK/c1-hook.sh"
+  local E="$WORK/${SUITE_TAG}-c1-ev" S="$WORK/${SUITE_TAG}-c1-st" H="$WORK/c1-hook.sh"
   make_hook "$H" <<'HOOK'
 run_phase() {
   case "$1" in
@@ -112,7 +108,7 @@ HOOK
   # second attempt: p0 must re-run and stay unmarked while failing
   guest_run "$E" "$S" "$H" "$E/attempt2.txt"
   grep -q '^p0$' "$S/phase-done" && { echo "C1: the failed phase WAS marked after re-entry"; return 1; }
-  grep -aq 'R7-F12P6-VERDICT=FAILED' "$E/attempt2.txt" \
+  grep -aq "$SUITE_TAG-VERDICT=FAILED" "$E/attempt2.txt" \
     || { echo "C1: the verdict did not read FAILED with a live mismatch"; return 1; }
   # the phase then behaves: the real loop marks it; the verdict turns
   # PASS
@@ -128,90 +124,80 @@ run_phase() {
 HOOK
   guest_run "$E" "$S" "$H" "$E/attempt3.txt"
   grep -q '^p0$' "$S/phase-done" || { echo "C1: the clean phase was not marked"; return 1; }
-  grep -aq 'R7-F12P6-VERDICT=PASS' "$E/attempt3.txt" \
+  grep -aq "$SUITE_TAG-VERDICT=PASS" "$E/attempt3.txt" \
     || { echo "C1: the legit completion did not read PASS"; return 1; }
   return 0
 }
 
 # ---------------------------------------------------------------- C2
 c2_probe() {
-  local E="$WORK/c2-ev" S="$WORK/c2-st" H="$WORK/c2-hook.sh"
+  local E="$WORK/${SUITE_TAG}-c2-ev" S="$WORK/${SUITE_TAG}-c2-st" H="$WORK/c2-hook.sh"
   mkdir -p "$E" "$S"
   seed_ledger_clean "$E"
-  printf '%s\n' "P5-RECORD-RECONCILIATION=MISMATCH (stale)" > "$E/f12p6-verdict-table.txt"
+  printf '%s\n' "STALE-TABLE-MARKER=MISMATCH (stale)" > "$E/$SUITE_TABLE"
+  local ph
   for ph in p0 s1 s2 s3; do printf '%s\n' "$ph" >> "$S/phase-done"; done
   make_hook "$H" <<'HOOK'
 run_phase() {
   case "$1" in
-    s4)
-      expect_eq 'policyr.deny-again-gate1-refusal' 'refused' 'refused'
-      expect_eq 's4-policy-sha' 'ok' 'ok'
-      phase_s4_summarize
-      ;;
+    s4) stage_and_summarize ;;
     *) return 0 ;;
   esac
 }
 HOOK
   guest_run "$E" "$S" "$H" "$E/run.txt"
-  grep -aq 'stale' "$E/f12p6-verdict-table.txt" \
+  grep -aq 'stale' "$E/$SUITE_TABLE" \
     && { echo "C2: the stale verdict table survived the s4 regeneration"; return 1; }
-  grep -aq 'R7-F12P6-VERDICT=PASS' "$E/run.txt" \
+  grep -aq "$SUITE_TAG-VERDICT=PASS" "$E/run.txt" \
     || { echo "C2: the legit fresh run did not read PASS"; return 1; }
   return 0
 }
 
 # ---------------------------------------------------------------- C3
 c3_probe() {
-  local E="$WORK/c3-ev" S="$WORK/c3-st" H="$WORK/c3-hook.sh"
+  local E="$WORK/${SUITE_TAG}-c3-ev" S="$WORK/${SUITE_TAG}-c3-st" H="$WORK/c3-hook.sh"
   mkdir -p "$E" "$S"
   seed_ledger_clean "$E"
-  # the residue of the defective invocation: a LIVE mismatch in the s2
-  # gate family beside an s2 completion mark
-  printf '%s\n' 'initclosure.describe-succeeded: expected=present measured=absent MISMATCH' "$E/expectation-mismatches.txt" >/dev/null
-  printf '%s\n' 'initclosure.describe-succeeded: expected=present measured=absent MISMATCH' >> "$E/expectation-mismatches.txt"
+  # the residue of the defective invocation: a LIVE mismatch in the
+  # failing family beside a completion mark for its phase
+  printf '%s\n' "$SUITE_C3_GATE: expected=present measured=absent MISMATCH" >> "$E/expectation-mismatches.txt"
+  local ph
   for ph in p0 s1 s2 s3 s4; do printf '%s\n' "$ph" >> "$S/phase-done"; done
   make_hook "$H" <<'HOOK'
-# the re-measurement of s2 keeps failing (the honest live state)
+# the re-measurement of the failing phase keeps failing (the honest
+# live state)
 run_phase() {
   case "$1" in
-    s2) expect_eq 'initclosure.describe-succeeded' 'present' 'absent' ;;
-    s4)
-      expect_eq 'policyr.deny-again-gate1-refusal' 'refused' 'refused'
-      expect_eq 's4-policy-sha' 'ok' 'ok'
-      phase_s4_summarize
-      ;;
+    "$SUITE_C3_PHASE") expect_eq "$SUITE_C3_GATE" 'present' 'absent' ;;
+    s4) stage_and_summarize ;;
     *) return 0 ;;
   esac
 }
 HOOK
   guest_run "$E" "$S" "$H" "$E/run.txt"
   grep -aq 'completion mark withdrawn' "$E/run.txt" \
-    || { echo "C3: the stale s2 mark was not healed"; return 1; }
-  grep -aq 'R7-F12P6-VERDICT=PASS' "$E/run.txt" \
+    || { echo "C3: the stale mark was not healed"; return 1; }
+  grep -aq "$SUITE_TAG-VERDICT=PASS" "$E/run.txt" \
     && { echo "C3: a stale-marked round with a live mismatch printed PASS (the P6 false pass)"; return 1; }
-  grep -aq 'R7-F12P6-VERDICT=FAILED' "$E/run.txt" \
+  grep -aq "$SUITE_TAG-VERDICT=FAILED" "$E/run.txt" \
     || { echo "C3: no FAILED verdict over the live mismatch"; return 1; }
   # the s4 table regeneration must reflect the demotion of the failing
   # family from the CURRENT ledger
-  grep -aq 'KEYRING-INITIALIZATION-CLOSURE=MISMATCH' "$E/f12p6-verdict-table.txt" \
+  grep -aq "$SUITE_C3_DEMOTE" "$E/$SUITE_TABLE" \
     || { echo "C3: the regenerated table did not demote the failing family"; return 1; }
   return 0
 }
 
 # ---------------------------------------------------------------- C4
 c4_probe() {
-  local E="$WORK/c4-ev" S="$WORK/c4-st" H="$WORK/c4-hook.sh"
+  local E="$WORK/${SUITE_TAG}-c4-ev" S="$WORK/${SUITE_TAG}-c4-st" H="$WORK/c4-hook.sh"
   make_hook "$H" <<'HOOK'
 # every phase behaves; p0 emits NOTHING at all (its mandatory gate
 # evidence is missing entirely); s4 runs the REAL summarizer
 run_phase() {
   case "$1" in
     p0) return 0 ;;
-    s4)
-      expect_eq 'policyr.deny-again-gate1-refusal' 'refused' 'refused'
-      expect_eq 's4-policy-sha' 'ok' 'ok'
-      phase_s4_summarize
-      ;;
+    s4) stage_and_summarize ;;
     *) return 0 ;;
   esac
 }
@@ -219,14 +205,14 @@ HOOK
   guest_run "$E" "$S" "$H" "$E/run.txt"
   grep -aq 'completeness.mandatory-gates-all-present: .* MISMATCH' "$E/expectation-mismatches.txt" \
     || { echo "C4: the completeness gate did not fire on missing evidence"; return 1; }
-  grep -aq 'R7-F12P6-VERDICT=FAILED' "$E/run.txt" \
+  grep -aq "$SUITE_TAG-VERDICT=FAILED" "$E/run.txt" \
     || { echo "C4: missing mandatory evidence did not fail the round closed"; return 1; }
   return 0
 }
 
 # ---------------------------------------------------------------- C5
 c5_probe() {
-  local E="$WORK/c5-ev" S="$WORK/c5-st" H="$WORK/c5-hook.sh"
+  local E="$WORK/${SUITE_TAG}-c5-ev" S="$WORK/${SUITE_TAG}-c5-st" H="$WORK/c5-hook.sh"
   make_hook "$H" <<'HOOK'
 run_phase() {
   case "$1" in
@@ -241,8 +227,8 @@ run_phase() {
 }
 HOOK
   mkdir -p "$E" "$S"
-  env F12P6_PHASE_HOOK="$H" R7_EVIDENCE_DIR="$E" F12P6_STATE_DIR="$S" \
-      bash "$REAL_SCRIPT" > "$E/txt" 2>>"$E/stderr.txt" &
+  env "${SUITE_PREFIX}PHASE_HOOK=$H" R7_EVIDENCE_DIR="$E" "${SUITE_PREFIX}STATE_DIR=$S" \
+      bash "$SUITE_SCRIPT" > "$E/txt" 2>>"$E/stderr.txt" &
   local BGPID=$!
   sleep 3
   kill -9 "$BGPID" 2>/dev/null
@@ -260,23 +246,23 @@ run_phase() {
 }
 HOOK
   guest_run "$E" "$S" "$H" "$E/run2.txt"
-  grep -aq 'R7-F12P6-VERDICT=FAILED' "$E/run2.txt" \
+  grep -aq "$SUITE_TAG-VERDICT=FAILED" "$E/run2.txt" \
     && { echo "C5: the resumed verdict stayed FAILED after a clean completion"; return 1; }
-  grep -aq 'R7-F12P6-VERDICT=PASS' "$E/run2.txt" \
+  grep -aq "$SUITE_TAG-VERDICT=PASS" "$E/run2.txt" \
     || { echo "C5: the resumed invocation did not complete"; return 1; }
   return 0
 }
 
 # ---------------------------------------------------------------- C6
 c6_probe() {
-  local E="$WORK/c6-ev" S="$WORK/c6-st" H="$WORK/c6-hook.sh"
+  local E="$WORK/${SUITE_TAG}-c6-ev" S="$WORK/${SUITE_TAG}-c6-st" H="$WORK/c6-hook.sh"
   make_hook "$H" <<'HOOK'
 run_phase() {
   case "$1" in
     p0) expect_eq 'p0.no-permanent-key-authority-toward-workload' '0' '0' ;;
-    s1) expect_eq 'setperm-loc.setperm-refused-verbatim' 'success' 'success' ;;
-    s2) expect_eq 'setperm-comp.setperm-succeeded' 'present' 'present' ;;
-    s3) expect_eq 'isopres.r2.distinct-category-describe-refused' 'ok' 'ok' ;;
+    s1) expect_eq "$SUITE_C6_S1_GATE" 'ok' 'ok' ;;
+    s2) expect_eq "$SUITE_C6_S2_GATE" 'ok' 'ok' ;;
+    s3) expect_eq "$SUITE_C6_S3_GATE" 'ok' 'ok' ;;
     s4) expect_eq 'policyr.deny-again-gate1-refusal' 'refused' 'refused' ;;
   esac
 }
@@ -285,17 +271,85 @@ HOOK
   guest_run "$E" "$S" "$H" "$E/run2.txt"
   grep -ac 'already PASS' "$E/run2.txt" | grep -q '^4$' \
     || { echo "C6: the four completed phases were not reported as re-entered"; return 1; }
-  grep -aq 'R7-F12P6-VERDICT=PASS' "$E/run2.txt" \
+  grep -aq "$SUITE_TAG-VERDICT=PASS" "$E/run2.txt" \
     || { echo "C6: the resumed legitimate invocation did not read PASS"; return 1; }
   return 0
 }
 
-run_case "C1-failed-phase-not-marked-and-remeasured" c1_probe
-run_case "C2-stale-verdict-table-regenerated" c2_probe
-run_case "C3-stale-marked-ledger-mismatch-prints-FAILED" c3_probe
-run_case "C4-missing-mandatory-evidence-fails-closed" c4_probe
-run_case "C5-interrupted-final-attempt-regenerates" c5_probe
-run_case "C6-legitimate-reentry" c6_probe
+run_suite() { # $1=script $2=prefix $3=tag $4=table $5=seedlist $6=stage4 $7..=fixtures
+  SUITE_SCRIPT="$SCRIPT_DIR/$1"; SUITE_PREFIX="$2"; SUITE_TAG="$3"
+  SUITE_TABLE="$4"; SUITE_SEEDLIST="$5"; SUITE_STAGE4="$6"
+  SUITE_C3_GATE="$7"; SUITE_C3_PHASE="$8"; SUITE_C3_DEMOTE="${9}"
+  SUITE_C6_S1_GATE="${10}"; SUITE_C6_S2_GATE="${11}"; SUITE_C6_S3_GATE="${12}"
+  export SUITE_C3_GATE SUITE_C3_PHASE SUITE_C3_DEMOTE \
+         SUITE_C6_S1_GATE SUITE_C6_S2_GATE SUITE_C6_S3_GATE
+  [ -f "$SUITE_SCRIPT" ] || { echo "the guest script $SUITE_SCRIPT is missing" >&2; exit 2; }
+  run_case "C1[$3]-failed-phase-not-marked-and-remeasured" c1_probe
+  run_case "C2[$3]-stale-verdict-table-regenerated" c2_probe
+  run_case "C3[$3]-stale-marked-ledger-mismatch-prints-FAILED" c3_probe
+  run_case "C4[$3]-missing-mandatory-evidence-fails-closed" c4_probe
+  run_case "C5[$3]-interrupted-final-attempt-regenerates" c5_probe
+  run_case "C6[$3]-legitimate-reentry" c6_probe
+}
+
+# the C3/C6 per-suite fixtures: the failing gate, its owning phase, the
+# demoted verdict row and the re-entry gates
+run_suite release-2.4-f12p6-guest.sh F12P6_ R7-F12P6 f12p6-verdict-table.txt \
+  'p0.no-permanent-key-authority-toward-workload
+   s1baseline.key-rows-create-search-view
+   setperm-loc.setperm-refused-verbatim
+   setperm-loc.refusal-names-setattr
+   isopres.r2.distinct-category-describe-refused
+   initclosure.describe-succeeded
+   setperm-comp.setperm-succeeded
+   maskc.setperm-arg-matches-contract
+   isopres.key-constraint-permset-and-expression-match
+   effdelta.forward-delta-exactly-setattr
+   kcrestore.context-restored-or-exec-replaced
+   nextb.exec-direction-recorded
+   policyr.deny-again-gate1-refusal
+   s4-policy-sha' \
+  "expect_eq 'policyr.deny-again-gate1-refusal' 'refused' 'refused'; expect_eq 's4-policy-sha' 'ok' 'ok'" \
+  'initclosure.describe-succeeded' 's2' 'KEYRING-INITIALIZATION-CLOSURE=MISMATCH' \
+  'setperm-loc.setperm-refused-verbatim' 'setperm-comp.setperm-succeeded' \
+  'isopres.r2.distinct-category-describe-refused'
+
+run_suite release-2.4-f12p7-guest.sh F12P7_ R7-F12P7 f12p7-verdict-table.txt \
+  'p0.no-permanent-key-authority-toward-workload
+   effdelta.comp-forward-delta-exactly-setattr
+   effdelta.exec-forward-delta-exactly-entrypoint
+   isopres.key-constraint-permset-and-expression-match
+   initclosure.describe-succeeded
+   setperm-comp.setperm-succeeded
+   maskc.setperm-arg-matches-contract
+   execloc.entrypoint-denial-avc
+   execloc.attr-exec-write-succeeded
+   execloc.exec-refused-recorded
+   execloc.executable-object-recorded
+   execloc.current-vs-prospective-recorded
+   authrev.entrypoint-constraint-recorded
+   isopres.file-constraint-render-captured
+   isopres.membership.subject-type-listed
+   isopres.membership.workload-type-listed
+   initclosure.keycreate-assignment-row
+   initclosure.session-keyring-join-row
+   effdelta.exec-no-workload-securityt-authority
+   transition.exec-succeeded
+   transition.committed-domain-workload-t
+   workload-exec.execution-evidence-recorded
+   workload-exec.build-outcome-recorded
+   lifecycle.post-exec-state-recorded
+   lifecycle.committed-current-is-workload
+   secboundary.workload-not-in-domain-attribute
+   ctxid.committed-context-matches-requested
+   authrev.workload-source-rows-exactly-one
+   policyr.deny-again-gate1-refusal
+   cleanup.diagnostic-modules-unloaded
+   s4-policy-sha' \
+  "expect_eq 'policyr.deny-again-gate1-refusal' 'refused' 'refused'; expect_eq 's4-policy-sha' 'ok' 'ok'; expect_eq 'cleanup.diagnostic-modules-unloaded' 'ok' 'ok'" \
+  'initclosure.describe-succeeded' 's1' 'BASELINE-REPRODUCTION=MISMATCH' \
+  'execloc.entrypoint-denial-avc' 'transition.exec-succeeded' \
+  'policyr.deny-again-gate1-refusal'
 
 if [ -n "$FAILED_CASES" ]; then
   echo "FAIL:$FAILED_CASES"
