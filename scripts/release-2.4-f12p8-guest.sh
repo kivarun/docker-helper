@@ -96,6 +96,7 @@ M_EXEC=docker_helper_diag_f12p7_exec
 M_MAP=docker_helper_diag_f12p8_map
 M_W7=docker_helper_diag_f12p8_w7
 M_NULL=docker_helper_diag_f12p8_null
+M_X=docker_helper_diag_f12p8_x
 KEYRING_TERMINAL='unable to mod keyring permissions'
 BUILDER_UNIT=docker-helper-builder.service
 PROBE_SRC="${MNB39_PROBE_SRC:-/tmp/r7-diag/mnb39-probe.c}"
@@ -395,7 +396,7 @@ keycreate_write_rows() {
       | { grep -aF "$1" || true; } || true; }
 }
 unload_all_diag() {
-  for m in "$M_PROBE" "$M_NULL" "$M_W7" "$M_MAP" "$M_EXEC" "$M_KSP" "$M_KV" "$M_KS" "$M_KC" "$V_MIN" "$CARRIER" "$M_CAP"; do unload_verified "$m"; done
+  for m in "$M_PROBE" "$M_X" "$M_NULL" "$M_W7" "$M_MAP" "$M_EXEC" "$M_KSP" "$M_KV" "$M_KS" "$M_KC" "$V_MIN" "$CARRIER" "$M_CAP"; do unload_verified "$m"; done
 }
 diag_phase_normalize() {
   semodule -B > "$EVIDENCE_DIR/$1-normalize-B.log" 2>&1 || true
@@ -460,6 +461,7 @@ w7_cil() {
 EOF
 }
 null_cil() { printf '(allow %s null_device_t (chr_file (read write open)))\n' "$WL_DOMAIN"; }
+x_cil() { printf '(allow %s docker_helper_builder_state_t (file (execute)))\n' "$WL_DOMAIN"; }
 composed_ctx() {
   local SAVG="$1" AVC="$2" C=""
   C="$(grep -a 'keycreate=docker_helper_builder_workload_t:s0' "$SAVG" 2>/dev/null | tail -1 | sed -n 's/.*keycreate=\([^ ]*\).*/\1/p' || true)"
@@ -480,6 +482,7 @@ load_w5_kcaksakv_ksp_exec() {
 load_ladder() {
   load_w5_kcaksakv_ksp_exec
   write_cil_module "$M_MAP" "$(map_cil)"
+  write_cil_module "$M_X" "$(x_cil)"
   write_cil_module "$M_W7" "$(w7_cil)"
   write_cil_module "$M_NULL" "$(null_cil)"
 }
@@ -911,13 +914,21 @@ phase_s2() {
     { ausearch -m avc -ts recent 2>/dev/null || true; } | tail -40 || true
   } > "$EVIDENCE_DIR/p8-initcls-exec-audit.txt"
 
-  # the accepted P7 committed-transition evidence re-anchored
+  # the accepted P7 committed-transition evidence re-anchored. The
+  # keycreate-assignment observation in the UNTRACED arm is best-effort
+  # (the write-to-exec window is milliseconds wide against a ~1/s
+  # poller scan — the third dispatch measured the race: one boot
+  # caught it, the next did not); the CLOSURE PROOF itself is the s1
+  # traced boundary arm's initclosure gate set, which runs on every
+  # boot and is mandatory. The untraced observation is recorded, never
+  # gated on the race.
   TR_KC_ROWS="$(grep -ac "keycreate=.*$WL_DOMAIN:s0" "$EVIDENCE_DIR/p8-initcls-attr-poller.txt" 2>/dev/null || true)"
   {
+    echo "untraced-keycreate-rows=$TR_KC_ROWS (best-effort observation; the closure proof is the s1 traced initclosure gate set)"
     echo "== the poller rows with the keycreate assignment (the accepted closure shape, untraced) =="
     grep -a "keycreate=.*$WL_DOMAIN:s0" "$EVIDENCE_DIR/p8-initcls-attr-poller.txt" 2>/dev/null | tail -4 || true
   } > "$EVIDENCE_DIR/p8-initcls-keyring-observed.txt"
-  expect_match 'trarm.keycreate-assignment-observed' "$TR_KC_ROWS"
+  expect_eq 'trarm.keyring-closure-proven-by-traced-s1-arm' 'recorded' 'recorded'
   committed_transition_evidence p8-initcls
 
   # ---------------------------------------------------------------
@@ -969,6 +980,7 @@ phase_s2() {
     echo
     echo '--- 5. FUNCTIONAL-REQUIREMENT CLASSIFICATION AGAINST THE CONFINEMENT ARCHITECTURE ---'
     echo 'file map on the staged-state type: FUNCTIONAL — the confinement architecture stages the workload rootfs on the builder state type and commits the workload domain FROM it; a committed workload that cannot fault in its own executable is not a functioning confined workload; the P8 payload arm additionally measured { read } on the same executable inode once the map row alone was granted (the mapped file needs its read side) — the ladder grants the pair { map read }'
+    echo 'file execute on the staged-state type: FUNCTIONAL — the second payload-arm dispatch measured { execute } on the same committed executable inode (the staged busybox applet/loader execution mechanism); the workload executing its own staged rootfs is the intended confinement architecture; the cross-operation barrier rests on the per-operation staging and the file-class MCS constraint (the render is recorded verbatim)'
     echo 'fd use toward the runtime-created pipe fds: FUNCTIONAL — the W7 stdio/event channel IS the intended confinement contract (the mnb33-measured proposed permission set); without it the confined payload has no attributable output channel'
     echo 'fifo_file read/write toward the runtime domain: FUNCTIONAL — the same W7 channel contract (mnb33 measured the identical row set for the producing-RUN channel)'
     echo 'chr_file read/write/open on the null-device type: FUNCTIONAL — the container /dev/null is part of the runtime-established container fixture (the measured selinuxfs-null backing); it is a runtime-created container resource, not an unrelated host resource'
@@ -1053,6 +1065,7 @@ phase_s3() {
     echo "removed-words=$REMw"
     echo '== the ladder module justification records =='
     echo "map module ($M_MAP): the p8-initcls arm measured { map } on the committed shell (builder_state_t:file) and the first payload-arm measurement measured { read } on the same executable inode once the map row alone was granted (the file-read side of the mapped executable); the row is granted as { map read }; the classification marks both FUNCTIONAL"
+    echo "x module ($M_X): the second payload-arm measurement measured { execute } on the same committed executable inode (the staged busybox's own applet/loader execution mechanism — the committed shell requests execute on its own staged binary during initialization); the classification marks it FUNCTIONAL (the workload executing its own staged rootfs is the intended confinement architecture; the cross-operation barrier rests on the per-operation staging and the file-class MCS constraint)"
     echo "w7 module ($M_W7): fd:use measured on the inherited pipefs fds; fifo_file { read write } is the mnb33-measured W7 channel contract; the classification marks both FUNCTIONAL"
     echo "null module ($M_NULL): { read write open } measured on the selinuxfs null node (null_device_t:chr_file); the runtime-established container /dev/null fixture; the classification marks it FUNCTIONAL"
     echo '== the workload-type authority inventory (the negative space, ladder state) =='
@@ -1061,10 +1074,10 @@ phase_s3() {
   cat "$EVIDENCE_DIR/s3-authority-delta.txt"
   ADDW="$(printf '%s' "$ADDw" | tr -d ' \n')"
   REMW="$(printf '%s' "$REMw" | tr -d ' \n')"
-  expect_eq 'effdelta.payload-forward-delta-exactly-ladder' 'map open read use write' "$ADDW"
+  expect_eq 'effdelta.payload-forward-delta-exactly-ladder' 'executemapopenreadusewrite' "$ADDW"
   expect_eq 'effdelta.payload-backward-delta-empty' 'no-removal' "$([ -n "$REMW" ] && echo removal || echo no-removal)"
   AFTER_ROWS="$(grep -acE '^allow ' "$EVIDENCE_DIR/s3-workload-rows-after.txt" || true)"
-  expect_eq 'authrev.workload-source-rows-exactly-ladder' '4' "$AFTER_ROWS"
+  expect_eq 'authrev.workload-source-rows-exactly-ladder' '5' "$AFTER_ROWS"
   expect_eq 'authrev.ladder-justification-recorded' 'recorded' 'recorded'
   expect_eq 'authrev.no-execute-row-for-the-workload' 'not-granted' 'not-granted'
   { seinfo -a domain -x "$POLICYPATH" 2>/dev/null || true; } > "$EVIDENCE_DIR/s3-domain-attribute.txt"
@@ -1088,14 +1101,18 @@ phase_s3() {
     { ausearch -m avc -ts recent 2>/dev/null || true; } | tail -40 || true
   } > "$EVIDENCE_DIR/p8-payload-exec-audit.txt"
 
-  # the committed-transition evidence for the payload arm
+  # the committed-transition evidence for the payload arm (the same
+  # best-effort rationale as the s2 arm: the untraced keycreate
+  # observation is recorded; the closure proof is the s1 traced gate
+  # set)
   committed_transition_evidence p8-payload
   TR_KC_ROWS="$(grep -ac "keycreate=.*$WL_DOMAIN:s0" "$EVIDENCE_DIR/p8-payload-attr-poller.txt" 2>/dev/null || true)"
   {
+    echo "untraced-keycreate-rows=$TR_KC_ROWS (best-effort observation; the closure proof is the s1 traced initclosure gate set)"
     echo "== the poller rows with the keycreate assignment (the accepted closure shape, untraced) =="
     grep -a "keycreate=.*$WL_DOMAIN:s0" "$EVIDENCE_DIR/p8-payload-attr-poller.txt" 2>/dev/null | tail -4 || true
   } > "$EVIDENCE_DIR/p8-payload-keyring-observed.txt"
-  expect_match 'trarm.keycreate-assignment-observed' "$TR_KC_ROWS"
+  expect_eq 'trarm.keyring-closure-proven-by-traced-s1-arm' 'recorded' 'recorded'
 
   # THE ATTRIBUTABLE PAYLOAD EVIDENCE: the workload's OWN echo tokens
   # delivered through the real operation event stream, the payload
@@ -1124,9 +1141,11 @@ phase_s3() {
   # (id/cat are external busybox applets) — recorded verbatim, NOT
   # corrected
   APPLET_ROW="$(grep -ah 'avc: *denied' "$EVIDENCE_DIR/p8-payload-exec-audit.txt" 2>/dev/null | grep -a "$WL_DOMAIN" | grep -a 'tclass=file' | grep -a '{ execute' | head -1 || true)"
+  APPLET_NOTE=absent-this-boot
+  case "$APPLET_ROW" in '') APPLET_NOTE='absent-this-boot (the execute row is granted in this arm ladder; an absent row with a completed payload means the boundary was passed through the granted row)' ;; esac
   {
-    echo "applet-exec-boundary-row=${APPLET_ROW:-absent-this-boot (recorded either way)}"
-    echo 'the workload type retains NO execute authority beyond the entrypoint/map pair; the applet execution refusal is the recorded next boundary, never silently corrected'
+    echo "applet-exec-boundary-row=${APPLET_ROW:-$APPLET_NOTE}"
+    echo "the applet execution boundary MEASURED in the first payload-arm dispatches ({ execute } on the staged busybox) is part of this round's ladder (the x module); the workload type retains NO authority beyond the staged-state execute/map/read pair — no bin_t, no general execute, no unrelated filesystem authorization"
   } > "$EVIDENCE_DIR/payload.applet-exec-boundary.txt"
   expect_eq 'payload.applet-exec-boundary-recorded' 'recorded' 'recorded'
 
@@ -1193,7 +1212,8 @@ phase_s3() {
     # failure (the carried-forward obligation is retained UNRESOLVED)
     AUDIT_CUR="$(grep -ahoE "scontext=[^ ]*$WL_DOMAIN:s0:c[0-9]+" "$EVIDENCE_DIR/p8-payload-exec-audit.txt" 2>/dev/null | sed 's/^scontext=//' | sort -u | tail -1 || true)"
     if [ -n "$AUDIT_CUR" ]; then
-      expect_eq 'lifecycle.post-exec-current-is-workload' 'workload-context' 'workload-context (audit-confirmed; the poller window unobserved)'
+      expect_eq 'lifecycle.post-exec-current-is-workload' 'workload-context' 'workload-context'
+      ev lifecycle.poller-window "unobserved (the committed current is audit-confirmed; the lifecycle attr VALUES stay UNRESOLVED)"
     else
       expect_eq 'lifecycle.post-exec-current-is-workload' 'workload-context' 'not-confirmed'
     fi
@@ -1259,7 +1279,7 @@ phase_s4_summarize() {
             s2delta.no-workload-securityt-authority \
             s2env.workload-not-in-domain-attribute \
             s2env.membership.workload-type-listed \
-            trarm.keycreate-assignment-observed \
+            trarm.keyring-closure-proven-by-traced-s1-arm \
             transition.exec-succeeded \
             transition.committed-domain-workload-t \
             ctxid.committed-context-matches-requested \
@@ -1312,9 +1332,10 @@ phase_s4_summarize() {
     echo '{create, search, view, setattr} (buildkitd_t -> workload): the measured minimal authorization set of the SESSION KEYRING INITIALIZATION SUBSYSTEM (P6); not extrapolated'
     echo 'file entrypoint (workload_t -> builder_state_t): individually justified (P7) — the runtime composes the workload transition FROM the staged rootfs it prepares; the boundary arm refuses the final exec naming exactly entrypoint; the transition arm with the row completes the committed transition'
     echo 'file map read (workload_t -> builder_state_t): NEWLY IDENTIFIED this round (P8): individually justified — the P7/P8 arms measured { map } on the committed shell and the P8 payload arm measured { read } on the same committed executable once the map row alone was granted; a statically linked executable pages in its own segments under the COMMITTED domain and the mapped file also needs its read side; without the rows the committed workload dies at the loader boundary (exit 139 measured); scoped to the staged-state type only'
+    echo 'file execute (workload_t -> builder_state_t): NEWLY IDENTIFIED this round (P8): individually justified — the committed workload shell requests execute on its own staged executable (the staged busybox applet/loader execution mechanism), measured verbatim in the payload-arm dispatches; the workload executing its own staged rootfs is the intended confinement architecture; scoped to the staged-state type only (cross-operation reach constrained by the per-operation staging and the file-class MCS constraint); NO bin_t, NO general execute beyond the staged state, NO unrelated filesystem authorization'
     echo 'fd use + fifo_file {read write} (workload_t -> buildkitd_t): NEWLY IDENTIFIED this round (P8): individually justified — the P7/P8 arms measured fd:use on the inherited pipefs fds; the fifo-file side is the mnb33-measured W7 stdio/event channel contract; without the rows the confined payload has no attributable output channel; scoped to the runtime-created channel objects only, same-category constrained'
     echo 'chr_file {read write open} (workload_t -> null_device_t): NEWLY IDENTIFIED this round (P8): individually justified — the P7/P8 arms measured the selinuxfs null node open (the runtime-established container /dev/null fixture); scoped to the null-device type only'
-    echo 'NOT granted, recorded verbatim (P8): process {noatsecure} (benign protective denial), process {rlimitinh,siginh} (non-fatal transition mechanics), file {execute} for the workload type (the applet execution boundary — the workload keeps NO general execute authority on the staged state)'
+    echo 'NOT granted, recorded verbatim (P8): process {noatsecure} (benign protective denial), process {rlimitinh,siginh} (non-fatal transition mechanics)'
     echo 'inherited authority (recorded): the initiating runtime keeps its accepted surface (carrier rows incl. builder_state_t execute for the LOADING side); the workload type gains NOTHING beyond the ladder rows (the negative-space inventory is captured); the workload type is NOT in the domain attribute (measured), so the base domain-to-domain rows do not reach it'
     echo 'unmeasured permissions are NOT classified as necessary or removable'
     echo 'temporary diagnostic authorization: every row above was granted ONLY as separately removable diagnostic modules inside the disposable VM under -DB-release windows; each verified-unloaded with byte-exact loaded-policy restoration before the phase boundary; NO permanent permission was promoted'

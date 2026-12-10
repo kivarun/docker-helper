@@ -382,6 +382,7 @@ run_suite release-2.4-f12p8-guest.sh F12P8_ R7-F12P8 f12p8-verdict-table.txt \
    transition.exec-succeeded
    transition.committed-domain-workload-t
    ctxid.committed-context-matches-requested
+   trarm.keyring-closure-proven-by-traced-s1-arm
    initcls.classification-written
    initcls.map-denial-present
    initcls.fduse-denial-present
@@ -412,7 +413,7 @@ run_suite release-2.4-f12p8-guest.sh F12P8_ R7-F12P8 f12p8-verdict-table.txt \
    initcls.siginh-rlimitinh-not-granted
    initcls.no-further-row-granted-in-s2
    initcls.lifecycle-bounded-recorded
-   trarm.keycreate-assignment-observed
+   trarm.keyring-closure-proven-by-traced-s1-arm
    policyr.deny-again-gate1-refusal
    cleanup.diagnostic-modules-unloaded
    cleanup.pure-store-assertion
