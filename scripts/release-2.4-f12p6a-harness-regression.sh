@@ -316,9 +316,9 @@ run_suite release-2.4-f12p6-guest.sh F12P6_ R7-F12P6 f12p6-verdict-table.txt \
 
 run_suite release-2.4-f12p7-guest.sh F12P7_ R7-F12P7 f12p7-verdict-table.txt \
   'p0.no-permanent-key-authority-toward-workload
-   effdelta.comp-forward-delta-exactly-setattr
+   s1delta.comp-forward-delta-exactly-setattr
    effdelta.exec-forward-delta-exactly-entrypoint
-   isopres.key-constraint-permset-and-expression-match
+   s1env.key-constraint-permset-and-expression-match
    initclosure.describe-succeeded
    setperm-comp.setperm-succeeded
    maskc.setperm-arg-matches-contract
@@ -328,9 +328,9 @@ run_suite release-2.4-f12p7-guest.sh F12P7_ R7-F12P7 f12p7-verdict-table.txt \
    execloc.executable-object-recorded
    execloc.current-vs-prospective-recorded
    authrev.entrypoint-constraint-recorded
-   isopres.file-constraint-render-captured
-   isopres.membership.subject-type-listed
-   isopres.membership.workload-type-listed
+   s1env.file-constraint-render-captured
+   s1env.membership.subject-type-listed
+   s2env.membership.workload-type-listed
    initclosure.keycreate-assignment-row
    initclosure.session-keyring-join-row
    effdelta.exec-no-workload-securityt-authority

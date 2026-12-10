@@ -111,8 +111,8 @@ done_phase() { [ -f "$PHASE_FILE" ] && grep -qx "$1" "$PHASE_FILE"; }
 phase_gate_pattern() {
   case "$1" in
     p0) printf '%s' 'p0[.-]' ;;
-    s1) printf '%s' 's1baseline[.-]|s1-[.-]|s1-[a-z]|initclosure[.-]|setperm-comp[.-]|maskc[.-]|effdelta[.-]|isopres[.-]|execloc[.-]' ;;
-    s2) printf '%s' 'authrev[.-]|transition[.-]|ctxid[.-]|workload-exec[.-]|lifecycle[.-]|effdelta[.-]|isopres[.-]|secboundary[.-]|trarm[.-]|s2-[a-z]' ;;
+    s1) printf '%s' 's1baseline[.-]|s1-[.-]|s1-[a-z]|s1delta[.-]|s1env[.-]|initclosure[.-]|setperm-comp[.-]|maskc[.-]|execloc[.-]' ;;
+    s2) printf '%s' 'authrev[.-]|transition[.-]|ctxid[.-]|workload-exec[.-]|lifecycle[.-]|effdelta[.-]|s2env[.-]|secboundary[.-]|trarm[.-]|s2-[a-z]' ;;
     s4) printf '%s' 's4[.-]|completeness[.-]' ;;
   esac
 }
@@ -578,7 +578,7 @@ phase_s1() {
     echo '== no allow row may exist from the workload type toward security_t =='
   } > "$EVIDENCE_DIR/s1-workload-securityt-rows.txt"
   WL_SEC_ROWS="$(grep -acE '^allow ' "$EVIDENCE_DIR/s1-workload-securityt-rows.txt" || true)"
-  expect_eq 'effdelta.comp-no-workload-securityt-authority' '0' "$WL_SEC_ROWS"
+  expect_eq 's1delta.comp-no-workload-securityt-authority' '0' "$WL_SEC_ROWS"
   row_words() {
     { cat "$1" 2>/dev/null || true; } \
       | { grep -aE '^allow ' || true; } \
@@ -591,9 +591,9 @@ phase_s1() {
   REMw="$(comm -23 <(printf '%s\n' $BEFORE_WORDS | sort) <(printf '%s\n' $AFTER_WORDS | sort) 2>/dev/null | tr '\n' ' ' || true)"
   ADDW="$(printf '%s' "$ADDw" | tr -d ' \n')"
   REMW="$(printf '%s' "$REMw" | tr -d ' \n')"
-  expect_eq 'effdelta.comp-forward-delta-exactly-setattr' 'setattr' "$ADDW"
-  expect_eq 'effdelta.comp-backward-delta-empty' 'no-removal' "$([ -n "$REMW" ] && echo removal || echo no-removal)"
-  expect_eq 'effdelta.comp-reverse-direction-empty' '0' "$(grep -acE '^allow ' "$EVIDENCE_DIR/s1-key-rows-reverse-after.txt" || true)"
+  expect_eq 's1delta.comp-forward-delta-exactly-setattr' 'setattr' "$ADDW"
+  expect_eq 's1delta.comp-backward-delta-empty' 'no-removal' "$([ -n "$REMW" ] && echo removal || echo no-removal)"
+  expect_eq 's1delta.comp-reverse-direction-empty' '0' "$(grep -acE '^allow ' "$EVIDENCE_DIR/s1-key-rows-reverse-after.txt" || true)"
   # the envelope renders in the loaded composition state (the key AND
   # the file class constraint; the file render is the record the exec
   # authority review reads entrypoint coverage from)
@@ -615,14 +615,14 @@ phase_s1() {
     perms="${perms% }"
     printf '%s (%s);' "$perms" "$expr"
   }
-  expect_eq 'isopres.key-constraint-permset-and-expression-match' "$(NORM "$CANON_KEY_CONSTRAINT")" "$(NORM "$RENDERED")"
+  expect_eq 's1env.key-constraint-permset-and-expression-match' "$(NORM "$CANON_KEY_CONSTRAINT")" "$(NORM "$RENDERED")"
   ev s1-rendered-file-constraints "$(grep -a 'mlsconstrain file' "$EVIDENCE_DIR/s1-file-constraint.txt" || true)"
-  expect_match 'isopres.file-constraint-render-captured' "$(wc -l < "$EVIDENCE_DIR/s1-rendered-file-constraints")"
+  expect_match 's1env.file-constraint-render-captured' "$(wc -l < "$EVIDENCE_DIR/s1-rendered-file-constraints")"
   { seinfo -a mcs_constrained_type -x "$POLICYPATH" 2>/dev/null || true; } > "$EVIDENCE_DIR/s1-members-attribute.txt"
   { seinfo -t docker_helper_buildkitd_t -x "$POLICYPATH" 2>/dev/null || true; } > "$EVIDENCE_DIR/s1-attrs-buildkitd.txt"
   { seinfo -t "$WL_DOMAIN" -x "$POLICYPATH" 2>/dev/null || true; } > "$EVIDENCE_DIR/s1-attrs-workload.txt"
-  expect_match 'isopres.membership.subject-type-listed' "$(count_grep 'docker_helper_buildkitd_t' "$EVIDENCE_DIR/s1-members-attribute.txt")"
-  expect_match 'isopres.membership.workload-type-listed' "$(count_grep "$WL_DOMAIN" "$EVIDENCE_DIR/s1-members-attribute.txt")"
+  expect_match 's1env.membership.subject-type-listed' "$(count_grep 'docker_helper_buildkitd_t' "$EVIDENCE_DIR/s1-members-attribute.txt")"
+  expect_match 's1env.membership.workload-type-listed' "$(count_grep "$WL_DOMAIN" "$EVIDENCE_DIR/s1-members-attribute.txt")"
 
   # THE BOUNDARY ARM: the accepted composition, no exec row
   POLLER_PID="$(start_attr_poller "$EVIDENCE_DIR/p7-boundary-attr-poller.txt" "$EVIDENCE_DIR/p7-boundary-attr-poller-diag.txt")"
@@ -807,7 +807,7 @@ phase_s2() {
   { seinfo -a domain -x "$POLICYPATH" 2>/dev/null || true; } > "$EVIDENCE_DIR/s2-domain-attribute.txt"
   expect_eq 'secboundary.workload-not-in-domain-attribute' '0' "$(count_grep "$WL_DOMAIN" "$EVIDENCE_DIR/s2-domain-attribute.txt")"
   { seinfo -a mcs_constrained_type -x "$POLICYPATH" 2>/dev/null || true; } > "$EVIDENCE_DIR/s2-members-attribute.txt"
-  expect_match 'isopres.membership.workload-type-listed' "$(count_grep "$WL_DOMAIN" "$EVIDENCE_DIR/s2-members-attribute.txt")"
+  expect_match 's2env.membership.workload-type-listed' "$(count_grep "$WL_DOMAIN" "$EVIDENCE_DIR/s2-members-attribute.txt")"
 
   # THE TRANSITION ARM — UNTRACED. The first VM round measured the
   # observer effect directly: with the builder tree traced (strace -f),
@@ -986,13 +986,13 @@ phase_s4() {
 phase_s4_summarize() {
   local MANDATORY_MISSING=""
   for mg in p0.no-permanent-key-authority-toward-workload \
-            effdelta.comp-forward-delta-exactly-setattr \
+            s1delta.comp-forward-delta-exactly-setattr \
             effdelta.exec-forward-delta-exactly-entrypoint \
             effdelta.exec-no-workload-securityt-authority \
-            isopres.key-constraint-permset-and-expression-match \
-            isopres.file-constraint-render-captured \
-            isopres.membership.subject-type-listed \
-            isopres.membership.workload-type-listed \
+            s1env.key-constraint-permset-and-expression-match \
+            s1env.file-constraint-render-captured \
+            s1env.membership.subject-type-listed \
+            s2env.membership.workload-type-listed \
             initclosure.keycreate-assignment-row \
             initclosure.session-keyring-join-row \
             initclosure.describe-succeeded \
@@ -1063,7 +1063,10 @@ phase_s4_summarize() {
     *lifecycle.*) V_LC=MISMATCH ;;
   esac
   case "$MIS_ALL" in
-    *isopres.*) V_ISO=MISMATCH; V_SEC=MISMATCH ;;
+    *s1env.*|*s2env.*) V_ISO=MISMATCH; V_SEC=MISMATCH; V_BASE=MISMATCH ;;
+  esac
+  case "$MIS_ALL" in
+    *s1delta.*) V_DELTA=MISMATCH; V_BASE=MISMATCH ;;
   esac
   case "$MIS_ALL" in
     *effdelta.*) V_DELTA=MISMATCH; V_SEC=MISMATCH ;;
