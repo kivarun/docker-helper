@@ -16,25 +16,63 @@
 #     guest kill) is a transient infrastructure interruption: retry
 #     within the budget, and fail closed when the budget is exhausted.
 #
+# A fourth distinction (observed cost: deterministic guest script
+# failures — a fail() refusal or a fatal ERR trap — consume the whole
+# attempt budget because they print no verdict and were classified as
+# transient infrastructure interruptions):
+#
+#   - a COMPLETED invocation whose console ends on the guest's own
+#     failure terminal (fail() or the ERR trap) is a deterministic
+#     script failure: re-running the same boot cannot change the
+#     outcome — terminate after evidence collection instead of
+#     retrying. The missing verdict then fails the post-loop verdict
+#     gate, so this is fail-closed, not a pass-through;
+#   - a console that ends mid-stream (a killed boot, an SSH loss,
+#     output without a failure terminal) stays a transient
+#     infrastructure interruption: retry within the budget.
+#
 # Fail-closed semantics are preserved: a FAILED verdict still surfaces
-# as a FAILED round (the caller breaks and reports the verdict); only
-# the pointless repetition is removed.
+# as a FAILED round (the caller breaks, and r7_diag_final_exit maps
+# the negative verdict to a failed job conclusion so the evidence
+# upload cannot mask it); only the pointless repetition is removed.
 
-r7_diag_retry_decision() { # $1=verdict-line $2=attempt $3=attempts
-  local verdict="$1" attempt="$2" attempts="$3"
+r7_diag_retry_decision() { # $1=verdict-line $2=attempt $3=attempts [$4=guest-console-log]
+  local verdict="$1" attempt="$2" attempts="$3" last=""
   case "$verdict" in
     *"-VERDICT=PASS"*)
       printf 'complete\n'
+      return
       ;;
     *"-VERDICT=FAILED"*)
       printf 'terminate\n'
+      return
+      ;;
+  esac
+  if [ $# -ge 4 ] && [ -f "$4" ]; then
+    # The guest's own failure terminals are the last console line; a
+    # killed boot ends mid-stream without one.
+    last="$(tail -c 2000 "$4" 2>/dev/null | grep -a . | tail -1 || true)"
+    case "$last" in
+      *"] FAILED: "*|*"] ERR rc="*)
+        printf 'terminate-script-failure\n'
+        return
+        ;;
+    esac
+  fi
+  if [ "$attempt" -ge "$attempts" ]; then
+    printf 'fail-no-verdict\n'
+  else
+    printf 'retry\n'
+  fi
+}
+
+r7_diag_final_exit() { # $1=verdict-line -> fail|ok (the job conclusion owner)
+  case "$1" in
+    *"-VERDICT=FAILED"*)
+      printf 'fail\n'
       ;;
     *)
-      if [ "$attempt" -ge "$attempts" ]; then
-        printf 'fail-no-verdict\n'
-      else
-        printf 'retry\n'
-      fi
+      printf 'ok\n'
       ;;
   esac
 }
