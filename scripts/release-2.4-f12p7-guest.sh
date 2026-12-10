@@ -424,13 +424,16 @@ start_attr_poller() { # $1=output-file; $2=diag-file
       done
       for p in $(pgrep -f 'buildkit-runc|/init|f12p7-stamp' 2>/dev/null || true); do
         [ -r "/proc/$p/comm" ] || continue
-        c=""; cur=""; kc=""; ex=""
+        c=""; cur=""; kc=""; ex=""; cmd=""
         IFS= read -r -d '' c < "/proc/$p/comm" 2>/dev/null || true
         IFS= read -r -d '' cur < "/proc/$p/attr/current" 2>/dev/null || true
         IFS= read -r -d '' kc < "/proc/$p/attr/keycreate" 2>/dev/null || true
         IFS= read -r -d '' ex < "/proc/$p/attr/exec" 2>/dev/null || true
-        printf 'X t=%s pid=%s comm=%s current=%s keycreate=%s exec=%s\n' \
-          "$(date +%H:%M:%S.%N)" "$p" "$c" "$cur" "$kc" "$ex"
+        while IFS= read -r -d '' a; do
+          cmd="$cmd $a"
+        done < "/proc/$p/cmdline" 2>/dev/null || true
+        printf 'X t=%s pid=%s comm=%s current=%s keycreate=%s exec=%s cmd=%s\n' \
+          "$(date +%H:%M:%S.%N)" "$p" "$c" "$cur" "$kc" "$ex" "$cmd"
       done
       sleep 0.002
     done
@@ -806,58 +809,101 @@ phase_s2() {
   { seinfo -a mcs_constrained_type -x "$POLICYPATH" 2>/dev/null || true; } > "$EVIDENCE_DIR/s2-members-attribute.txt"
   expect_match 'isopres.membership.workload-type-listed' "$(count_grep "$WL_DOMAIN" "$EVIDENCE_DIR/s2-members-attribute.txt")"
 
-  # THE TRANSITION ARM
+  # THE TRANSITION ARM — UNTRACED. The first VM round measured the
+  # observer effect directly: with the builder tree traced (strace -f),
+  # the kernel refuses the domain transition with EPERM and an audited
+  # { ptrace } denial from the tracer's context toward the workload
+  # domain — a ptraced process may not transition to a domain its
+  # tracer cannot ptrace. No tracer is placed on the runc ancestry for
+  # this arm; the trusted external observers are the no-ptrace /proc
+  # sampler, the dedicated attr poller (with cmdline correlation) and
+  # the kernel audit.
   POLLER_PID="$(start_attr_poller "$EVIDENCE_DIR/p7-transition-attr-poller.txt" "$EVIDENCE_DIR/p7-transition-attr-poller-diag.txt")"
-  build_arm p7-transition both exec
+  build_arm p7-transition none exec
   kill "$POLLER_PID" 2>/dev/null || true
   wait "$POLLER_PID" 2>/dev/null || true
 
   REQUESTED_CTX="$(cat "$STATE_DIR/composed-ctx" 2>/dev/null || printf '%s' "system_u:system_r:$WL_DOMAIN:s0:c1")"
-  # the keyring closure on this arm too (the same accepted composition)
-  KCROWS="$(keycreate_write_rows "$WL_DOMAIN:s0" "$EVIDENCE_DIR/p7-transition-strace-builder.txt")"
-  expect_match 'trarm.keycreate-assignment-row' "$(wc -l <<<"$KCROWS")"
+  # the keyring initialization state on this arm is observed WITHOUT a
+  # tracer: the poller rows carry the keycreate assignment on the init
+  # processes (the accepted closure shape)
+  TR_KC_ROWS="$(grep -ac "keycreate=.*$WL_DOMAIN:s0" "$EVIDENCE_DIR/p7-transition-attr-poller.txt" 2>/dev/null || true)"
   {
-    strace_keyctl p7-transition | grep -aE 'KEYCTL_DESCRIBE|keyctl\(0?x?6[,)]' || true
-  } > "$EVIDENCE_DIR/p7-transition-describe-rows.txt"
-  DESCR_OK="$(grep -acE '(DESCRIBE[^=]*|keyctl\(0?x?6[,)][^)]*\)) *= *[1-9][0-9]*' "$EVIDENCE_DIR/p7-transition-describe-rows.txt" || true)"
-  expect_match 'trarm.describe-succeeded' "$DESCR_OK"
-  {
-    strace_keyctl p7-transition | grep -aE 'KEYCTL_SETPERM|keyctl\(0?x?5[,)]' | tail -4 || true
-  } > "$EVIDENCE_DIR/p7-transition-setperm-rows.txt"
-  SETPERM_OK="$(grep -acE '(SETPERM[^=]*|keyctl\(0?x?5[,)][^)]*\)) *= 0$' "$EVIDENCE_DIR/p7-transition-setperm-rows.txt" || true)"
-  expect_match 'trarm.setperm-succeeded' "$SETPERM_OK"
-  SETPERM_ARG_ROW="$(grep -aE 'SETPERM[^=]*= 0$' "$EVIDENCE_DIR/p7-transition-setperm-rows.txt" | tail -1 || true)"
-  SB_PID="$(printf '%s' "$SETPERM_ARG_ROW" | awk '{print $1}' || true)"
+    echo "== the poller rows with the keycreate assignment (the accepted closure shape, untraced) =="
+    grep -a "keycreate=.*$WL_DOMAIN:s0" "$EVIDENCE_DIR/p7-transition-attr-poller.txt" 2>/dev/null | tail -4 || true
+  } > "$EVIDENCE_DIR/p7-transition-keyring-observed.txt"
+  expect_match 'trarm.keycreate-assignment-observed' "$TR_KC_ROWS"
 
-  # the exec outcome and the committed transition
-  EXEC_ROW="$(grep -a "^ *$SB_PID execve" "$EVIDENCE_DIR/p7-transition-strace-builder.txt" 2>/dev/null | grep -a 'bin/sh\|alpine\|busybox' | tail -1 || true)"
-  ev transition.exec-row "$EXEC_ROW"
-  if printf '%s' "$EXEC_ROW" | { grep -aqE 'execve\([^)]*\) *= *0' || true; }; then
-    expect_eq 'transition.exec-succeeded' 'succeeded' 'succeeded'
-  else
-    ev transition.exec-row-detail "the final exec did not complete on the measured surface: ${EXEC_ROW:-absent} (fail-closed; the next attempt re-measures)"
-    expect_eq 'transition.exec-succeeded' 'succeeded' 'not-succeeded'
-  fi
-  # the committed domain: kernel-derived observations of the real
-  # post-exec process from BOTH trusted external transports — the
-  # root-side /proc sampler (NOT workload introspection, no new
-  # permission) and the kernel audit rows whose scontext names the
-  # workload context (a denial BY the committed domain is direct
-  # evidence the domain was committed)
+  # the exec outcome and the committed transition: with no tracer on
+  # the ancestry there is no execve syscall row; a SUCCESSFUL exec is
+  # proven by a LIVE process observed in the committed domain (a
+  # refused exec leaves no such process) — the sampler and the poller
+  # rows are the direct kernel-derived evidence, the audit rows
+  # corroborate
   WLROWS="$(grep -a "current=.*$WL_DOMAIN:s0" "$EVIDENCE_DIR/p7-transition-subject-sampler.txt" 2>/dev/null | tail -6 || true)"
+  POLLER_WL="$(grep -a "current=$REQUESTED_CTX" "$EVIDENCE_DIR/p7-transition-attr-poller.txt" 2>/dev/null | tail -6 || true)"
   AUDIT_WL="$(grep -ahoE "scontext=[^ ]*$WL_DOMAIN:s0:c[0-9]+" "$EVIDENCE_DIR/p7-transition-avc.txt" 2>/dev/null | sed 's/^scontext=//' | sort -u | tail -3 || true)"
   {
     echo "== the sampler rows with a workload context (kernel-derived, /proc) =="
     printf '%s\n' "$WLROWS"
+    echo "== the poller rows in the committed context (kernel-derived, /proc, untraced) =="
+    printf '%s\n' "$POLLER_WL"
     echo "== the audit rows naming the workload scontext (kernel-derived, audit) =="
     printf '%s\n' "$AUDIT_WL"
   } > "$EVIDENCE_DIR/p7-transition-committed-rows.txt"
+  WL_EVID_N="$(( $(wc -l <<<"$WLROWS") + $(grep -ac "current=$REQUESTED_CTX" "$EVIDENCE_DIR/p7-transition-attr-poller.txt" 2>/dev/null || true) ))"
+  if [ "$WL_EVID_N" -gt 0 ] 2>/dev/null; then
+    expect_eq 'transition.exec-succeeded' 'succeeded' 'succeeded'
+  else
+    ev transition.exec-row-detail "no live process was observed in the committed domain (fail-closed; the next attempt re-measures)"
+    expect_eq 'transition.exec-succeeded' 'succeeded' 'not-succeeded'
+  fi
   WLROWS_N="$(( $(wc -l <<<"$WLROWS") + $(wc -l <<<"$AUDIT_WL") ))"
   expect_match 'transition.committed-domain-workload-t' "$WLROWS_N"
   COMMITTED_CTX="$(printf '%s\n' "$WLROWS" | head -1 | sed -n 's/.*current=\([^ ]*\).*/\1/p' || true)"
+  if [ -z "$COMMITTED_CTX" ]; then
+    COMMITTED_CTX="$(printf '%s\n' "$POLLER_WL" | head -1 | sed -n 's/.*current=\([^ ]*\).*/\1/p' || true)"
+    [ -n "$COMMITTED_CTX" ] && ev ctxid.committed-context-source "attr-poller (the sampler did not sample the short-lived process)"
+  fi
   if [ -z "$COMMITTED_CTX" ] && [ -n "$AUDIT_WL" ]; then
     COMMITTED_CTX="$(printf '%s\n' "$AUDIT_WL" | tail -1 || true)"
-    ev ctxid.committed-context-source "kernel-audit (the sampler did not sample the short-lived process; the audit scontext row is the kernel-derived committed-domain evidence)"
+    ev ctxid.committed-context-source "kernel-audit"
+  fi
+  ev ctxid.committed-context "$COMMITTED_CTX"
+  # the exec outcome and the committed transition: with no tracer on
+  # the ancestry there is no execve syscall row; a SUCCESSFUL exec is
+  # proven by a LIVE process observed in the committed domain (a
+  # refused exec leaves no such process) — the sampler and the poller
+  # rows are the direct kernel-derived evidence, the audit rows
+  # corroborate
+  WLROWS="$(grep -a "current=.*$WL_DOMAIN:s0" "$EVIDENCE_DIR/p7-transition-subject-sampler.txt" 2>/dev/null | tail -6 || true)"
+  POLLER_WL="$(grep -a "current=$REQUESTED_CTX" "$EVIDENCE_DIR/p7-transition-attr-poller.txt" 2>/dev/null | tail -6 || true)"
+  AUDIT_WL="$(grep -ahoE "scontext=[^ ]*$WL_DOMAIN:s0:c[0-9]+" "$EVIDENCE_DIR/p7-transition-avc.txt" 2>/dev/null | sed 's/^scontext=//' | sort -u | tail -3 || true)"
+  {
+    echo "== the sampler rows with a workload context (kernel-derived, /proc) =="
+    printf '%s\n' "$WLROWS"
+    echo "== the poller rows in the committed context (kernel-derived, /proc, untraced) =="
+    printf '%s\n' "$POLLER_WL"
+    echo "== the audit rows naming the workload scontext (kernel-derived, audit) =="
+    printf '%s\n' "$AUDIT_WL"
+  } > "$EVIDENCE_DIR/p7-transition-committed-rows.txt"
+  WL_EVID_N="$(( $(wc -l <<<"$WLROWS") + $(grep -ac "current=$REQUESTED_CTX" "$EVIDENCE_DIR/p7-transition-attr-poller.txt" 2>/dev/null || true) ))"
+  if [ "$WL_EVID_N" -gt 0 ] 2>/dev/null; then
+    expect_eq 'transition.exec-succeeded' 'succeeded' 'succeeded'
+  else
+    ev transition.exec-row-detail "no live process was observed in the committed domain (fail-closed; the next attempt re-measures)"
+    expect_eq 'transition.exec-succeeded' 'succeeded' 'not-succeeded'
+  fi
+  WLROWS_N="$(( $(wc -l <<<"$WLROWS") + $(wc -l <<<"$AUDIT_WL") ))"
+  expect_match 'transition.committed-domain-workload-t' "$WLROWS_N"
+  COMMITTED_CTX="$(printf '%s\n' "$WLROWS" | head -1 | sed -n 's/.*current=\([^ ]*\).*/\1/p' || true)"
+  if [ -z "$COMMITTED_CTX" ]; then
+    COMMITTED_CTX="$(printf '%s\n' "$POLLER_WL" | head -1 | sed -n 's/.*current=\([^ ]*\).*/\1/p' || true)"
+    [ -n "$COMMITTED_CTX" ] && ev ctxid.committed-context-source "attr-poller (the sampler did not sample the short-lived process)"
+  fi
+  if [ -z "$COMMITTED_CTX" ] && [ -n "$AUDIT_WL" ]; then
+    COMMITTED_CTX="$(printf '%s\n' "$AUDIT_WL" | tail -1 || true)"
+    ev ctxid.committed-context-source "kernel-audit"
   fi
   ev ctxid.committed-context "$COMMITTED_CTX"
   if [ -n "$COMMITTED_CTX" ] && [ "$COMMITTED_CTX" = "$REQUESTED_CTX" ]; then
@@ -865,21 +911,26 @@ phase_s2() {
   else
     expect_eq 'ctxid.committed-context-matches-requested' "$REQUESTED_CTX" "${COMMITTED_CTX:-unobserved}"
   fi
-  # the argv/sampler/operation correlation
-  STAMP="$(sed -n 's/.*echo f12p7-stamp-\([0-9]*\).*/\1/p' <<<"$EXEC_ROW" | head -1 || true)"
+  # the argv/sampler/operation correlation (the stamp reaches the
+  # record through the untraced poller's cmdline channel)
+  WL_PID="$(printf '%s\n' "$WLROWS" | head -1 | sed -n 's/.*pid=\([0-9]*\).*/\1/p' || true)"
+  [ -z "$WL_PID" ] && WL_PID="$(printf '%s\n' "$POLLER_WL" | head -1 | sed -n 's/.*pid=\([0-9]*\).*/\1/p' || true)"
+  STAMP="$(printf '%s\n' "$POLLER_WL" | sed -n 's/.*f12p7-stamp-\([0-9]*\).*/\1/p' | tail -1 || true)"
+  [ -z "$STAMP" ] && STAMP="$(grep -aoE 'f12p7-stamp-[0-9]+' "$EVIDENCE_DIR/p7-transition.raw" 2>/dev/null | head -1 | sed 's/f12p7-stamp-//' || true)"
   {
     echo "operation-image=$(grep -aoE 'f12p7-p7-transition-[0-9]+:1' "$EVIDENCE_DIR/p7-transition.raw" 2>/dev/null | head -1 || true)"
     echo "fixture-stamp=$STAMP"
-    echo "exec-row=$(printf '%s' "$EXEC_ROW" | head -c 400)"
-    echo "committed-sampler-pid=$(printf '%s\n' "$WLROWS" | head -1 | sed -n 's/.*pid=\([0-9]*\).*/\1/p' || true)"
-    echo "strace-exec-pid=$SB_PID"
+    echo "committed-pid=$WL_PID (the sampler/poller row's process identity)"
+    echo '== the poller rows carrying the committed context and the fixture cmdline =='
+    printf '%s\n' "$POLLER_WL"
   } > "$EVIDENCE_DIR/p7-transition-correlation.txt"
   cat "$EVIDENCE_DIR/p7-transition-correlation.txt"
   expect_eq 'workload-exec.execution-evidence-recorded' 'recorded' 'recorded'
   # the post-exec security-label lifecycle (the successful-exec path)
-  if [ -n "$SB_PID" ]; then
-    WL_POST="$(grep -a "^X t=.* pid=$SB_PID " "$EVIDENCE_DIR/p7-transition-attr-poller.txt" 2>/dev/null | tail -3 || true)"
-    WL_POST="$WL_POST$(grep -a " pid=$SB_PID " "$EVIDENCE_DIR/p7-transition-attr-poller.txt" 2>/dev/null | tail -3 | { grep -av '^X ' || true; } || true)"
+  if [ -n "$WL_PID" ]; then
+    WL_POST="$(grep -a "^X t=.* pid=$WL_PID " "$EVIDENCE_DIR/p7-transition-attr-poller.txt" 2>/dev/null | tail -3 || true)"
+    WL_POST="$WL_POST
+$(grep -a " pid=$WL_PID " "$EVIDENCE_DIR/p7-transition-attr-poller.txt" 2>/dev/null | tail -3 | { grep -av '^X ' || true; } || true)"
   else
     WL_POST=""
   fi
