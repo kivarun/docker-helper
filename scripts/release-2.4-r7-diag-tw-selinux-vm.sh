@@ -965,6 +965,9 @@ RMT
         log "F12P6/A/P7/P8 deterministic negative verdict; terminating after evidence collection: $VERDICT"
         break
         ;;
+      retry-infra)
+        log "F12P6/A/P7/P8 FAILED verdict with a recorded transient-infrastructure signature; retrying within the budget (attempt $attempt of $ATTEMPTS)"
+        ;;
       terminate-script-failure)
         log "F12P6/A/P7/P8 deterministic guest script failure (no verdict); terminating after evidence collection"
         break

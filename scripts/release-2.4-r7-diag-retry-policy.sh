@@ -36,6 +36,23 @@
 # the negative verdict to a failed job conclusion so the evidence
 # upload cannot mask it); only the pointless repetition is removed.
 
+# A fifth distinction (measured cost: a transient registry failure
+# inside the guest — the build's source-metadata resolve over the
+# network — fails the arm, the round ledger mismatched and the guest
+# still composed a FAILED verdict; the terminate rule above treated
+# that as deterministic and burned the dispatch):
+#
+#   - a COMPLETED invocation whose FAILED verdict coincides with a
+#     RECORDED transient-infrastructure signature in the console is
+#     NOT a deterministic negative diagnostic: the narrow signature
+#     list below covers the measured infrastructure failure shapes
+#     (the registry source-metadata resolve failure). Retry within
+#     the budget; fail closed at budget end.
+#
+# The signature list is deliberately narrow: a completed FAILED
+# verdict WITHOUT one stays a deterministic negative diagnostic that
+# terminates.
+
 r7_diag_retry_decision() { # $1=verdict-line $2=attempt $3=attempts [$4=guest-console-log]
   local verdict="$1" attempt="$2" attempts="$3" last=""
   case "$verdict" in
@@ -44,6 +61,11 @@ r7_diag_retry_decision() { # $1=verdict-line $2=attempt $3=attempts [$4=guest-co
       return
       ;;
     *"-VERDICT=FAILED"*)
+      if [ $# -ge 4 ] && [ -f "$4" ] \
+        && grep -aq 'failed to resolve source metadata for docker.io/' "$4" 2>/dev/null; then
+        printf 'retry-infra\n'
+        return
+      fi
       printf 'terminate\n'
       return
       ;;
