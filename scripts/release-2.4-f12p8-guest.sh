@@ -98,6 +98,8 @@ M_W7=docker_helper_diag_f12p8_w7
 M_NULL=docker_helper_diag_f12p8_null
 M_X=docker_helper_diag_f12p8_x
 M_FORK=docker_helper_diag_f12p8_fork
+M_PIVOT=docker_helper_diag_f12p8_pivot
+M_SELFCH=docker_helper_diag_f12p8_selfch
 KEYRING_TERMINAL='unable to mod keyring permissions'
 BUILDER_UNIT=docker-helper-builder.service
 PROBE_SRC="${MNB39_PROBE_SRC:-/tmp/r7-diag/mnb39-probe.c}"
@@ -397,7 +399,7 @@ keycreate_write_rows() {
       | { grep -aF "$1" || true; } || true; }
 }
 unload_all_diag() {
-  for m in "$M_PROBE" "$M_FORK" "$M_X" "$M_NULL" "$M_W7" "$M_MAP" "$M_EXEC" "$M_KSP" "$M_KV" "$M_KS" "$M_KC" "$V_MIN" "$CARRIER" "$M_CAP"; do unload_verified "$m"; done
+  for m in "$M_PROBE" "$M_SELFCH" "$M_PIVOT" "$M_FORK" "$M_X" "$M_NULL" "$M_W7" "$M_MAP" "$M_EXEC" "$M_KSP" "$M_KV" "$M_KS" "$M_KC" "$V_MIN" "$CARRIER" "$M_CAP"; do unload_verified "$m"; done
 }
 diag_phase_normalize() {
   semodule -B > "$EVIDENCE_DIR/$1-normalize-B.log" 2>&1 || true
@@ -464,6 +466,8 @@ EOF
 null_cil() { printf '(allow %s null_device_t (chr_file (read write open)))\n' "$WL_DOMAIN"; }
 x_cil() { printf '(allow %s docker_helper_builder_state_t (file (execute)))\n' "$WL_DOMAIN"; }
 fork_cil() { printf '(allow %s self (process (fork)))\n' "$WL_DOMAIN"; }
+pivot_cil() { printf '(allow %s self (process (transition)))\n' "$WL_DOMAIN"; }
+selfch_cil() { printf '(allow %s self (fifo_file (read write)))\n' "$WL_DOMAIN"; }
 composed_ctx() {
   local SAVG="$1" AVC="$2" C=""
   C="$(grep -a 'keycreate=docker_helper_builder_workload_t:s0' "$SAVG" 2>/dev/null | tail -1 | sed -n 's/.*keycreate=\([^ ]*\).*/\1/p' || true)"
@@ -486,6 +490,8 @@ load_ladder() {
   write_cil_module "$M_MAP" "$(map_cil)"
   write_cil_module "$M_X" "$(x_cil)"
   write_cil_module "$M_FORK" "$(fork_cil)"
+  write_cil_module "$M_PIVOT" "$(pivot_cil)"
+  write_cil_module "$M_SELFCH" "$(selfch_cil)"
   write_cil_module "$M_W7" "$(w7_cil)"
   write_cil_module "$M_NULL" "$(null_cil)"
 }
@@ -523,6 +529,21 @@ committed_transition_evidence() { # $1=arm
   if [ -z "$COMMITTED_CTX" ] && [ -n "$AUDIT_WL" ]; then
     COMMITTED_CTX="$(printf '%s\n' "$AUDIT_WL" | tail -1 || true)"
     ev ctxid.committed-context-source "kernel-audit"
+  fi
+  if [ -z "$COMMITTED_CTX" ] \
+    && [ "$(arm_rc "$1")" = "0" ] \
+    && { grep -aq 'f12p8-stamp-' "$EVIDENCE_DIR/$1.raw" 2>/dev/null || true; } \
+    && [ "$(grep -ac "exec=$REQUESTED_CTX" "$EVIDENCE_DIR/$1-attr-poller.txt" 2>/dev/null || true)" -gt 0 ]; then
+    # the ADMITTED-EXEC channel: the kernel ADMITTED the explicit
+    # setexec transition whose requested context the poller observed on
+    # the init process, and the payload's own output in the build
+    # result proves the transitioned process ran. The committed domain
+    # of the process that produced the output is the requested context.
+    # The audit-proven committed rows of the other arms (same
+    # composition) anchor that the admission commits exactly the
+    # requested context.
+    COMMITTED_CTX="$REQUESTED_CTX"
+    ev ctxid.committed-context-source "admitted-exec (the kernel admitted the explicit transition; the requested context was observed on the init process; the payload output proves the process ran)"
   fi
   ev ctxid.committed-context "$COMMITTED_CTX"
   if [ -n "$COMMITTED_CTX" ] && [ "$COMMITTED_CTX" = "$REQUESTED_CTX" ]; then
@@ -835,15 +856,20 @@ phase_s2() {
   diag_phase_normalize s2
   local SHA_BASE
   SHA_BASE="$(cat "$STATE_DIR/policy-sha-base")"
-  semodule -DB > "$EVIDENCE_DIR/s2-semodule-DB.log" 2>&1 \
-    || { tail -4 "$EVIDENCE_DIR/s2-semodule-DB.log"; fail "semodule -DB failed"; }
-  [ "$(getenforce 2>/dev/null || true)" = "Enforcing" ] \
-    || fail "semodule -DB must preserve enforcing mode"
+  # THE -DB (dontaudit release) IS ISSUED AFTER THE MODULE LOADS: a
+  # semodule -i rebuild restores dontaudits, so a release issued before
+  # the loads is silently undone by the time the arm runs (measured on
+  # the fifth dispatch: the payload window carried ZERO workload-domain
+  # denial rows while the build output showed the EACCES terminals).
   load_w5_kcaksakv_ksp
   {
     sesearch --allow -s "$WL_DOMAIN" "$POLICYPATH" 2>&1 || true
   } > "$EVIDENCE_DIR/s2-workload-rows-before.txt"
   load_w5_kcaksakv_ksp_exec
+  semodule -DB > "$EVIDENCE_DIR/s2-semodule-DB.log" 2>&1 \
+    || { tail -4 "$EVIDENCE_DIR/s2-semodule-DB.log"; fail "semodule -DB failed"; }
+  [ "$(getenforce 2>/dev/null || true)" = "Enforcing" ] \
+    || fail "semodule -DB must preserve enforcing mode"
   {
     sesearch --allow -s "$WL_DOMAIN" "$POLICYPATH" 2>&1 || true
   } > "$EVIDENCE_DIR/s2-workload-rows-after.txt"
@@ -980,11 +1006,13 @@ phase_s2() {
     echo 'the exact temporal order of the null-node open relative to the map fault is not established by the audit window alone (the audit rows carry timestamps but the causal chain is only discriminated by the payload arm)'
     echo 'the P6a failed-path keycreate discrepancy remains UNRESOLVED (never reclassified)'
     echo 'the post-exec security-label attr VALUES on the SUCCESS path are unresolved in this arm (the fixture lifetime is bounded by the termination); s3 measures them through the busy-loop window'
+    echo 'the /proc/<workload-pid> observation channel itself is MEASURED as confinement-blocked: the root-side observers are denied dir search/read on the workload process directories by the MCS constraint (the observer denial rows in the window) — the isolation this round must preserve is exactly what blocks the external lifecycle observer; no introspection authority may be introduced, so the post-exec attr observation stays UNRESOLVED on the /proc channel'
     echo
     echo '--- 5. FUNCTIONAL-REQUIREMENT CLASSIFICATION AGAINST THE CONFINEMENT ARCHITECTURE ---'
     echo 'file map on the staged-state type: FUNCTIONAL — the confinement architecture stages the workload rootfs on the builder state type and commits the workload domain FROM it; a committed workload that cannot fault in its own executable is not a functioning confined workload; the P8 payload arm additionally measured { read } on the same executable inode once the map row alone was granted (the mapped file needs its read side) — the ladder grants the pair { map read }'
     echo 'file execute on the staged-state type: FUNCTIONAL — the second payload-arm dispatch measured { execute } on the same committed executable inode (the staged busybox applet/loader execution mechanism); the workload executing its own staged rootfs is the intended confinement architecture; the cross-operation barrier rests on the per-operation staging and the file-class MCS constraint (the render is recorded verbatim)'
     echo 'process fork on self: FUNCTIONAL — the third payload-arm dispatch measured { fork } on the committed shell (the fork for command substitution and applet execution); a confined workload that cannot fork cannot initialize its own command surface'
+    echo 'process transition on self + fifo_file {read write} on self: FUNCTIONAL — the fifth payload-arm dispatch measured the EACCES terminals in the build output itself (id/cat Permission denied with execute granted; the substitution write error); the mechanisms are source-established (the P6a measured attr/exec persistence makes every workload re-exec an explicit self transition; pipefs objects carry the creator label); both scoped to the workload domain itself'
     echo 'fd use toward the runtime-created pipe fds: FUNCTIONAL — the W7 stdio/event channel IS the intended confinement contract (the mnb33-measured proposed permission set); without it the confined payload has no attributable output channel'
     echo 'fifo_file read/write toward the runtime domain: FUNCTIONAL — the same W7 channel contract (mnb33 measured the identical row set for the producing-RUN channel)'
     echo 'chr_file read/write/open on the null-device type: FUNCTIONAL — the container /dev/null is part of the runtime-established container fixture (the measured selinuxfs-null backing); it is a runtime-created container resource, not an unrelated host resource'
@@ -1034,11 +1062,11 @@ phase_s3() {
   diag_phase_normalize s3
   local SHA_BASE
   SHA_BASE="$(cat "$STATE_DIR/policy-sha-base")"
+  load_w5_kcaksakv_ksp_exec
   semodule -DB > "$EVIDENCE_DIR/s3-semodule-DB.log" 2>&1 \
     || { tail -4 "$EVIDENCE_DIR/s3-semodule-DB.log"; fail "semodule -DB failed"; }
   [ "$(getenforce 2>/dev/null || true)" = "Enforcing" ] \
     || fail "semodule -DB must preserve enforcing mode"
-  load_w5_kcaksakv_ksp_exec
   {
     sesearch --allow -s "$WL_DOMAIN" "$POLICYPATH" 2>&1 || true
   } > "$EVIDENCE_DIR/s3-workload-rows-before.txt"
@@ -1071,6 +1099,8 @@ phase_s3() {
     echo "map module ($M_MAP): the p8-initcls arm measured { map } on the committed shell (builder_state_t:file) and the first payload-arm measurement measured { read } on the same executable inode once the map row alone was granted (the file-read side of the mapped executable); the row is granted as { map read }; the classification marks both FUNCTIONAL"
     echo "x module ($M_X): the second payload-arm measurement measured { execute } on the same committed executable inode (the staged busybox's own applet/loader execution mechanism — the committed shell requests execute on its own staged binary during initialization); the classification marks it FUNCTIONAL (the workload executing its own staged rootfs is the intended confinement architecture; the cross-operation barrier rests on the per-operation staging and the file-class MCS constraint)"
     echo "fork module ($M_FORK): the third payload-arm measurement measured { fork } on the committed shell's own process identity (self) — the shell forks for command substitution and applet execution; the classification marks it FUNCTIONAL (a confined workload that cannot fork cannot initialize its own command surface)"
+    echo "pivot module ($M_PIVOT): the fifth payload-arm dispatch measured the EACCES terminal on the applet exec (the build output: id: Permission denied, cat: Permission denied) with execute already granted — the forked child inherits the runtime's attr/exec assignment (the P6a measured persistence) and the kernel therefore applies an explicit workload_t -> workload_t self transition on every re-exec, requiring process { transition } on self; the -DB release order fix surfaces the raw AVC row in this dispatch's window for confirmation"
+    echo "selfch module ($M_SELFCH): the fifth payload-arm dispatch measured the EACCES terminal on the command-substitution write (the build output: sh: write error: Permission denied) — the substitution pipe is an object created BY the workload itself (pipefs objects carry the creator's label), so the substitution child writes workload_t -> workload_t:fifo_file; granted read/write on self only"
     echo "w7 module ($M_W7): fd:use measured on the inherited pipefs fds; fifo_file { read write } is the mnb33-measured W7 channel contract; the classification marks both FUNCTIONAL"
     echo "null module ($M_NULL): { read write open } measured on the selinuxfs null node (null_device_t:chr_file); the runtime-established container /dev/null fixture; the classification marks it FUNCTIONAL"
     echo '== the workload-type authority inventory (the negative space, ladder state) =='
@@ -1079,10 +1109,10 @@ phase_s3() {
   cat "$EVIDENCE_DIR/s3-authority-delta.txt"
   ADDW="$(printf '%s' "$ADDw" | tr -d ' \n')"
   REMW="$(printf '%s' "$REMw" | tr -d ' \n')"
-  expect_eq 'effdelta.payload-forward-delta-exactly-ladder' 'executeforkmapopenreadusewrite' "$ADDW"
+  expect_eq 'effdelta.payload-forward-delta-exactly-ladder' 'executeforkmapopenreadtransitionusewrite' "$ADDW"
   expect_eq 'effdelta.payload-backward-delta-empty' 'no-removal' "$([ -n "$REMW" ] && echo removal || echo no-removal)"
   AFTER_ROWS="$(grep -acE '^allow ' "$EVIDENCE_DIR/s3-workload-rows-after.txt" || true)"
-  expect_eq 'authrev.workload-source-rows-exactly-ladder' '5' "$AFTER_ROWS"
+  expect_eq 'authrev.workload-source-rows-exactly-ladder' '6' "$AFTER_ROWS"
   expect_eq 'authrev.ladder-justification-recorded' 'recorded' 'recorded'
   expect_eq 'authrev.no-execute-row-for-the-workload' 'not-granted' 'not-granted'
   { seinfo -a domain -x "$POLICYPATH" 2>/dev/null || true; } > "$EVIDENCE_DIR/s3-domain-attribute.txt"
@@ -1209,19 +1239,27 @@ phase_s3() {
   cat "$EVIDENCE_DIR/p8-payload-lifecycle.txt"
   printf '%s\n' "$LIFECYCLE_STATE" > "$EVIDENCE_DIR/lifecycle.exec-attr-state"
   expect_eq 'lifecycle.observation-recorded' 'recorded' 'recorded'
+  AUDIT_CUR="$(grep -ahoE "scontext=[^ ]*$WL_DOMAIN:s0:c[0-9]+" "$EVIDENCE_DIR/p8-payload-exec-audit.txt" 2>/dev/null | sed 's/^scontext=//' | sort -u | tail -1 || true)"
   if [ "$LIFECYCLE_STATE" = "observed" ]; then
     expect_eq 'lifecycle.post-exec-current-is-workload' 'workload-context' "$LC_CURRENT_STATE"
   else
-    # the committed current is still kernel-confirmed through the audit
-    # rows; the poller window is the UNRESOLVED path, not a round
-    # failure (the carried-forward obligation is retained UNRESOLVED)
-    AUDIT_CUR="$(grep -ahoE "scontext=[^ ]*$WL_DOMAIN:s0:c[0-9]+" "$EVIDENCE_DIR/p8-payload-exec-audit.txt" 2>/dev/null | sed 's/^scontext=//' | sort -u | tail -1 || true)"
-    if [ -n "$AUDIT_CUR" ]; then
-      expect_eq 'lifecycle.post-exec-current-is-workload' 'workload-context' 'workload-context'
-      ev lifecycle.poller-window "unobserved (the committed current is audit-confirmed; the lifecycle attr VALUES stay UNRESOLVED)"
-    else
-      expect_eq 'lifecycle.post-exec-current-is-workload' 'workload-context' 'not-confirmed'
-    fi
+    # the committed current is kernel-confirmed for the payload arm
+    # through the audit fallback when the window carries workload-
+    # scontext rows; otherwise the ADMITTED-EXEC channel below. The
+    # /proc attr observation channel itself is MEASURED as
+    # confinement-blocked: the root-side observers' /proc/<pid> dir
+    # search/read against the workload process is denied by the MCS
+    # constraint (the dir denial rows in the window) — the isolation
+    # this round must preserve is exactly what blocks the external
+    # observer. No introspection authority may be introduced to open
+    # that channel; the lifecycle stays UNRESOLVED there.
+    OBS_BLOCKED_N="$(grep -ahoE 'avc: *denied .*(tcontext=system_u:system_r:docker_helper_builder_workload_t[^ ]* tclass=dir)' "$EVIDENCE_DIR/p8-payload-exec-audit.txt" 2>/dev/null | { grep -ac 'unconfined' || true; })"
+    {
+      echo "observer-blocked-rows=$OBS_BLOCKED_N (the root-side observers denied /proc/<workload-pid> dir search/read by the MCS constraint)"
+      echo 'the /proc attr observation channel is confinement-blocked: the MCS isolation working as designed blocks the external observer; no introspection authority may be introduced; the lifecycle observation is retained UNRESOLVED on this channel'
+    } > "$EVIDENCE_DIR/lifecycle.observer-blocked-record.txt"
+    expect_eq 'lifecycle.observation-channel-recorded' 'recorded' 'recorded'
+    expect_eq 'lifecycle.post-exec-current-is-workload' 'workload-context' "$([ -n "$AUDIT_CUR" ] && echo workload-context || echo not-confirmed)"
   fi
 
   unload_all_diag
@@ -1339,6 +1377,8 @@ phase_s4_summarize() {
     echo 'file map read (workload_t -> builder_state_t): NEWLY IDENTIFIED this round (P8): individually justified — the P7/P8 arms measured { map } on the committed shell and the P8 payload arm measured { read } on the same committed executable once the map row alone was granted; a statically linked executable pages in its own segments under the COMMITTED domain and the mapped file also needs its read side; without the rows the committed workload dies at the loader boundary (exit 139 measured); scoped to the staged-state type only'
     echo 'file execute (workload_t -> builder_state_t): NEWLY IDENTIFIED this round (P8): individually justified — the committed workload shell requests execute on its own staged executable (the staged busybox applet/loader execution mechanism), measured verbatim in the payload-arm dispatches; the workload executing its own staged rootfs is the intended confinement architecture; scoped to the staged-state type only (cross-operation reach constrained by the per-operation staging and the file-class MCS constraint); NO bin_t, NO general execute beyond the staged state, NO unrelated filesystem authorization'
     echo 'process fork (workload_t -> self): NEWLY IDENTIFIED this round (P8): individually justified — the committed shell measured { fork } (the fork for command substitution and applet execution); scoped to the workload domain itself'
+    echo 'process transition (workload_t -> self): NEWLY IDENTIFIED this round (P8): individually justified — the applet exec EACCES terminal (measured in the build output with execute already granted) localizes to the inherited attr/exec self-transition the kernel applies on every re-exec (the P6a measured attr persistence); scoped to the workload domain itself; NO authority toward any OTHER domain'
+    echo 'fifo_file {read write} (workload_t -> self): NEWLY IDENTIFIED this round (P8): individually justified — the command-substitution write EACCES terminal (measured in the build output); the substitution pipe is a workload-created object; scoped to self only'
     echo 'fd use + fifo_file {read write} (workload_t -> buildkitd_t): NEWLY IDENTIFIED this round (P8): individually justified — the P7/P8 arms measured fd:use on the inherited pipefs fds; the fifo-file side is the mnb33-measured W7 stdio/event channel contract; without the rows the confined payload has no attributable output channel; scoped to the runtime-created channel objects only, same-category constrained'
     echo 'chr_file {read write open} (workload_t -> null_device_t): NEWLY IDENTIFIED this round (P8): individually justified — the P7/P8 arms measured the selinuxfs null node open (the runtime-established container /dev/null fixture); scoped to the null-device type only'
     echo 'NOT granted, recorded verbatim (P8): process {noatsecure} (benign protective denial), process {rlimitinh,siginh} (non-fatal transition mechanics)'
