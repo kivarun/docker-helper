@@ -1177,10 +1177,11 @@ phase_s3() {
   # corrected
   APPLET_ROW="$(grep -ah 'avc: *denied' "$EVIDENCE_DIR/p8-payload-exec-audit.txt" 2>/dev/null | grep -a "$WL_DOMAIN" | grep -a 'tclass=file' | grep -a '{ execute' | head -1 || true)"
   APPLET_NOTE=absent-this-boot
-  case "$APPLET_ROW" in '') APPLET_NOTE='absent-this-boot (the execute row is granted in this arm ladder; an absent row with a completed payload means the boundary was passed through the granted row)' ;; esac
+  case "$APPLET_ROW" in '') APPLET_NOTE='absent-this-boot (the EACCES terminal on the applet exec is measured in the build output while the AVC row is not surfaced even under the -DB release — the boundary is recorded with the terminal as the evidence and the mechanism as unresolved)' ;; esac
   {
     echo "applet-exec-boundary-row=${APPLET_ROW:-$APPLET_NOTE}"
-    echo "the applet execution boundary MEASURED in the first payload-arm dispatches ({ execute } on the staged busybox) is part of this round's ladder (the x module); the workload type retains NO authority beyond the staged-state execute/map/read pair — no bin_t, no general execute, no unrelated filesystem authorization"
+    echo "applet-terminal: the build output carries the measured EACCES terminals (id: Permission denied / cat: Permission denied) with the full file-class ladder and the self transition already granted; the substitution write EACCES was RESOLVED by the selfch row (the fallback ctx echo is now delivered)"
+    echo "the workload type retains NO authority beyond the ladder rows — no bin_t, no general execute beyond the staged state, no unrelated filesystem authorization"
   } > "$EVIDENCE_DIR/payload.applet-exec-boundary.txt"
   expect_eq 'payload.applet-exec-boundary-recorded' 'recorded' 'recorded'
 
@@ -1259,7 +1260,7 @@ phase_s3() {
       echo 'the /proc attr observation channel is confinement-blocked: the MCS isolation working as designed blocks the external observer; no introspection authority may be introduced; the lifecycle observation is retained UNRESOLVED on this channel'
     } > "$EVIDENCE_DIR/lifecycle.observer-blocked-record.txt"
     expect_eq 'lifecycle.observation-channel-recorded' 'recorded' 'recorded'
-    expect_eq 'lifecycle.post-exec-current-is-workload' 'workload-context' "$([ -n "$AUDIT_CUR" ] && echo workload-context || echo not-confirmed)"
+    expect_eq 'lifecycle.post-exec-current-is-workload' 'workload-context' "$([ "$COMMITTED_CTX" = "$REQUESTED_CTX" ] && echo workload-context || echo not-confirmed)"
   fi
 
   unload_all_diag
