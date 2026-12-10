@@ -359,6 +359,8 @@ fail() { printf '%s FAILED: %s\n' "$PREFIX" "$*" >&2; exit 1; }
 source "$SCRIPT_DIR/uat-vm-tumbleweed.sh"
 # shellcheck source=scripts/uat-vm-opensuse-selinux-lib.sh
 source "$SCRIPT_DIR/uat-vm-opensuse-selinux-lib.sh"
+# shellcheck source=scripts/release-2.4-r7-diag-retry-policy.sh
+source "$SCRIPT_DIR/release-2.4-r7-diag-retry-policy.sh"
 
 on_err() { vm_serial_tail || true; }
 trap on_err ERR
@@ -907,28 +909,35 @@ RMT
         ;;
     esac
   elif [ "$R7_MODE" = "f12p6" ] || [ "$R7_MODE" = "f12p6a" ] || [ "$R7_MODE" = "f12p7" ]; then
-    # The F12P6/F12P6A/F12P7 verdict on the composed expectation ledger
-    # (the same refusal-legitimate semantics; a FAILED verdict retried
-    # within the attempt budget because the observed first-boot rot
-    # has repeatedly consumed whole runs).
+    # The F12P6/F12P6A/F12P7 verdict on the composed expectation
+    # ledger. The retry policy (the single owner in
+    # release-2.4-r7-diag-retry-policy.sh) distinguishes a COMPLETED
+    # negative diagnostic (terminate after evidence collection: the
+    # guest reached its verdict composition against its round-
+    # authoritative ledger, so re-running the same boot cannot change
+    # the outcome) from a transient infrastructure interruption (no
+    # verdict: retry within the budget; a mid-phase boot interruption
+    # never prints a verdict). Fail-closed semantics are preserved: a
+    # terminal FAILED verdict still reports FAILED.
     VERDICT="$(grep -aoE "R7-F12P(6|6A|7)-VERDICT=(PASS|FAILED.*)" "$RUNNER_TEMP/r7-diag-guest.log" | tail -1 || true)"
-    case "$VERDICT" in
-      R7-F12P6-VERDICT=PASS|R7-F12P6A-VERDICT=PASS|R7-F12P7-VERDICT=PASS)
+    DECISION="$(r7_diag_retry_decision "$VERDICT" "$attempt" "$ATTEMPTS")"
+    case "$DECISION" in
+      complete)
         log "F12P6/A/P7 closure verdict: $VERDICT"
         break
         ;;
-      R7-F12P6-VERDICT=FAILED*|R7-F12P6A-VERDICT=FAILED*|R7-F12P7-VERDICT=FAILED*)
-        log "F12P6/A/P7 closure verdict: $VERDICT"
-        if [ "$attempt" -eq "$ATTEMPTS" ]; then
-          break
-        fi
-        log "retrying after the FAILED verdict (attempt $attempt of $ATTEMPTS)"
+      terminate)
+        log "F12P6/A/P7 deterministic negative verdict; terminating after evidence collection: $VERDICT"
+        break
+        ;;
+      retry)
+        log "attempt $attempt produced no verdict (guest exit $GUEST_RC); retrying"
+        ;;
+      fail-no-verdict)
+        fail "the F12P6/A/P7 round produced no verdict (guest exit $GUEST_RC)"
         ;;
       *)
-        if [ "$attempt" -eq "$ATTEMPTS" ]; then
-          fail "the F12P6/A/P7 round produced no verdict (guest exit $GUEST_RC)"
-        fi
-        log "attempt $attempt produced no verdict (guest exit $GUEST_RC); retrying"
+        fail "unknown retry decision '$DECISION'"
         ;;
     esac
   elif [ "$R7_MODE" = "p21e3" ] || [ "$R7_MODE" = "p21e3probe" ] || [ "$R7_MODE" = "p21e3proc-sys" ] || [ "$R7_MODE" = "p21e3proc-file" ] || [ "$R7_MODE" = "p21e3proc-keys" ] || [ "$R7_MODE" = "p21e3diag-keys" ] || [ "$R7_MODE" = "mnb30" ] || [ "$R7_MODE" = "mnb32" ] || [ "$R7_MODE" = "mnb33" ] || [ "$R7_MODE" = "mnb36" ]; then

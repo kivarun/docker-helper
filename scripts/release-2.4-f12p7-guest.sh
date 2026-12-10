@@ -878,42 +878,6 @@ phase_s2() {
     ev ctxid.committed-context-source "kernel-audit"
   fi
   ev ctxid.committed-context "$COMMITTED_CTX"
-  # the exec outcome and the committed transition: with no tracer on
-  # the ancestry there is no execve syscall row; a SUCCESSFUL exec is
-  # proven by a LIVE process observed in the committed domain (a
-  # refused exec leaves no such process) — the sampler and the poller
-  # rows are the direct kernel-derived evidence, the audit rows
-  # corroborate
-  WLROWS="$(grep -a "current=.*$WL_DOMAIN:s0" "$EVIDENCE_DIR/p7-transition-subject-sampler.txt" 2>/dev/null | tail -6 || true)"
-  POLLER_WL="$(grep -a "current=$REQUESTED_CTX" "$EVIDENCE_DIR/p7-transition-attr-poller.txt" 2>/dev/null | tail -6 || true)"
-  AUDIT_WL="$(grep -ahoE "scontext=[^ ]*$WL_DOMAIN:s0:c[0-9]+" "$EVIDENCE_DIR/p7-transition-avc.txt" 2>/dev/null | sed 's/^scontext=//' | sort -u | tail -3 || true)"
-  {
-    echo "== the sampler rows with a workload context (kernel-derived, /proc) =="
-    printf '%s\n' "$WLROWS"
-    echo "== the poller rows in the committed context (kernel-derived, /proc, untraced) =="
-    printf '%s\n' "$POLLER_WL"
-    echo "== the audit rows naming the workload scontext (kernel-derived, audit) =="
-    printf '%s\n' "$AUDIT_WL"
-  } > "$EVIDENCE_DIR/p7-transition-committed-rows.txt"
-  WL_EVID_N="$(( $(wc -l <<<"$WLROWS") + $(grep -ac "current=$REQUESTED_CTX" "$EVIDENCE_DIR/p7-transition-attr-poller.txt" 2>/dev/null || true) ))"
-  if [ "$WL_EVID_N" -gt 0 ] 2>/dev/null; then
-    expect_eq 'transition.exec-succeeded' 'succeeded' 'succeeded'
-  else
-    ev transition.exec-row-detail "no live process was observed in the committed domain (fail-closed; the next attempt re-measures)"
-    expect_eq 'transition.exec-succeeded' 'succeeded' 'not-succeeded'
-  fi
-  WLROWS_N="$(( $(wc -l <<<"$WLROWS") + $(wc -l <<<"$AUDIT_WL") ))"
-  expect_match 'transition.committed-domain-workload-t' "$WLROWS_N"
-  COMMITTED_CTX="$(printf '%s\n' "$WLROWS" | head -1 | sed -n 's/.*current=\([^ ]*\).*/\1/p' || true)"
-  if [ -z "$COMMITTED_CTX" ]; then
-    COMMITTED_CTX="$(printf '%s\n' "$POLLER_WL" | head -1 | sed -n 's/.*current=\([^ ]*\).*/\1/p' || true)"
-    [ -n "$COMMITTED_CTX" ] && ev ctxid.committed-context-source "attr-poller (the sampler did not sample the short-lived process)"
-  fi
-  if [ -z "$COMMITTED_CTX" ] && [ -n "$AUDIT_WL" ]; then
-    COMMITTED_CTX="$(printf '%s\n' "$AUDIT_WL" | tail -1 || true)"
-    ev ctxid.committed-context-source "kernel-audit"
-  fi
-  ev ctxid.committed-context "$COMMITTED_CTX"
   if [ -n "$COMMITTED_CTX" ] && [ "$COMMITTED_CTX" = "$REQUESTED_CTX" ]; then
     expect_eq 'ctxid.committed-context-matches-requested' "$REQUESTED_CTX" "$COMMITTED_CTX"
   else
