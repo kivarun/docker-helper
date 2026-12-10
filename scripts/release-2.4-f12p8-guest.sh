@@ -452,7 +452,7 @@ start_attr_poller() { # $1=output-file; $2=diag-file
 }
 
 exec_cil() { printf '(allow %s docker_helper_builder_state_t (file (entrypoint)))\n' "$WL_DOMAIN"; }
-map_cil() { printf '(allow %s docker_helper_builder_state_t (file (map)))\n' "$WL_DOMAIN"; }
+map_cil() { printf '(allow %s docker_helper_builder_state_t (file (map read)))\n' "$WL_DOMAIN"; }
 w7_cil() {
   cat <<EOF
 (allow $WL_DOMAIN docker_helper_buildkitd_t (fd (use)))
@@ -851,7 +851,7 @@ phase_s2() {
     { cat "$1" 2>/dev/null || true; } \
       | { grep -aE '^allow ' || true; } \
       | { sed -E 's/^allow [^ ]+ [^ ]+:[a-z_0-9]+ *//; s/;//g; s/[{}]//g' || true; } \
-      | { tr ' ' '\n' || true; } | { grep -a . || true; } | sort | tr '\n' ' '
+      | { tr ' ' '\n' || true; } | { grep -a . || true; } | sort -u | tr '\n' ' '
   }
   BEFORE_WORDS="$(row_words "$EVIDENCE_DIR/s2-workload-rows-before.txt")"
   AFTER_WORDS="$(row_words "$EVIDENCE_DIR/s2-workload-rows-after.txt")"
@@ -968,7 +968,7 @@ phase_s2() {
     echo 'the post-exec security-label attr VALUES on the SUCCESS path are unresolved in this arm (the fixture lifetime is bounded by the termination); s3 measures them through the busy-loop window'
     echo
     echo '--- 5. FUNCTIONAL-REQUIREMENT CLASSIFICATION AGAINST THE CONFINEMENT ARCHITECTURE ---'
-    echo 'file map on the staged-state type: FUNCTIONAL — the confinement architecture stages the workload rootfs on the builder state type and commits the workload domain FROM it; a committed workload that cannot fault in its own executable is not a functioning confined workload'
+    echo 'file map on the staged-state type: FUNCTIONAL — the confinement architecture stages the workload rootfs on the builder state type and commits the workload domain FROM it; a committed workload that cannot fault in its own executable is not a functioning confined workload; the P8 payload arm additionally measured { read } on the same executable inode once the map row alone was granted (the mapped file needs its read side) — the ladder grants the pair { map read }'
     echo 'fd use toward the runtime-created pipe fds: FUNCTIONAL — the W7 stdio/event channel IS the intended confinement contract (the mnb33-measured proposed permission set); without it the confined payload has no attributable output channel'
     echo 'fifo_file read/write toward the runtime domain: FUNCTIONAL — the same W7 channel contract (mnb33 measured the identical row set for the producing-RUN channel)'
     echo 'chr_file read/write/open on the null-device type: FUNCTIONAL — the container /dev/null is part of the runtime-established container fixture (the measured selinuxfs-null backing); it is a runtime-created container resource, not an unrelated host resource'
@@ -986,7 +986,7 @@ phase_s2() {
   expect_match 'initcls.build-exit-code-recorded' "$([ -n "$BUILD_EXITCODE" ] && echo 1 || echo 0)"
   expect_eq 'initcls.noatsecure-not-granted' 'not-granted' 'not-granted'
   expect_eq 'initcls.siginh-rlimitinh-not-granted' 'not-granted' 'not-granted'
-  expect_eq 'initcls.no-further-row-granted-in-s2' 'exactly-entrypoint' "$ADDW"
+  expect_eq 'initcls.no-further-row-granted-in-s2' 'entrypoint' "$ADDW"
   # the P7-shape lifecycle observation stays bounded (recorded, never
   # inferred): on this arm the fixture lifetime is bounded by the
   # termination, so the attr VALUES remain unresolved HERE; s3 measures
@@ -1040,7 +1040,7 @@ phase_s3() {
     { cat "$1" 2>/dev/null || true; } \
       | { grep -aE '^allow ' || true; } \
       | { sed -E 's/^allow [^ ]+ [^ ]+:[a-z_0-9]+ *//; s/;//g; s/[{}]//g' || true; } \
-      | { tr ' ' '\n' || true; } | { grep -a . || true; } | sort | tr '\n' ' '
+      | { tr ' ' '\n' || true; } | { grep -a . || true; } | sort -u | tr '\n' ' '
   }
   BEFORE_WORDS="$(row_words "$EVIDENCE_DIR/s3-workload-rows-before.txt")"
   AFTER_WORDS="$(row_words "$EVIDENCE_DIR/s3-workload-rows-after.txt")"
@@ -1052,7 +1052,7 @@ phase_s3() {
     echo "added-words=$ADDw"
     echo "removed-words=$REMw"
     echo '== the ladder module justification records =='
-    echo "map module ($M_MAP): the p8-initcls arm measured { map } on the committed shell (builder_state_t:file); the classification marks it FUNCTIONAL"
+    echo "map module ($M_MAP): the p8-initcls arm measured { map } on the committed shell (builder_state_t:file) and the first payload-arm measurement measured { read } on the same executable inode once the map row alone was granted (the file-read side of the mapped executable); the row is granted as { map read }; the classification marks both FUNCTIONAL"
     echo "w7 module ($M_W7): fd:use measured on the inherited pipefs fds; fifo_file { read write } is the mnb33-measured W7 channel contract; the classification marks both FUNCTIONAL"
     echo "null module ($M_NULL): { read write open } measured on the selinuxfs null node (null_device_t:chr_file); the runtime-established container /dev/null fixture; the classification marks it FUNCTIONAL"
     echo '== the workload-type authority inventory (the negative space, ladder state) =='
@@ -1311,7 +1311,7 @@ phase_s4_summarize() {
     echo 'key:setattr (buildkitd_t -> workload): individually proven necessary for the runtime setperm (P6); the accepted F12-P6 diagnostic composition carries it'
     echo '{create, search, view, setattr} (buildkitd_t -> workload): the measured minimal authorization set of the SESSION KEYRING INITIALIZATION SUBSYSTEM (P6); not extrapolated'
     echo 'file entrypoint (workload_t -> builder_state_t): individually justified (P7) — the runtime composes the workload transition FROM the staged rootfs it prepares; the boundary arm refuses the final exec naming exactly entrypoint; the transition arm with the row completes the committed transition'
-    echo 'file map (workload_t -> builder_state_t): NEWLY IDENTIFIED this round (P8): individually justified — the P7/P8 arms measured { map } on the committed shell; a statically linked executable pages in its own segments under the COMMITTED domain; without the row the committed workload dies at the loader boundary (exit 139 measured); scoped to ONE class/permission on the staged-state type only'
+    echo 'file map read (workload_t -> builder_state_t): NEWLY IDENTIFIED this round (P8): individually justified — the P7/P8 arms measured { map } on the committed shell and the P8 payload arm measured { read } on the same committed executable once the map row alone was granted; a statically linked executable pages in its own segments under the COMMITTED domain and the mapped file also needs its read side; without the rows the committed workload dies at the loader boundary (exit 139 measured); scoped to the staged-state type only'
     echo 'fd use + fifo_file {read write} (workload_t -> buildkitd_t): NEWLY IDENTIFIED this round (P8): individually justified — the P7/P8 arms measured fd:use on the inherited pipefs fds; the fifo-file side is the mnb33-measured W7 stdio/event channel contract; without the rows the confined payload has no attributable output channel; scoped to the runtime-created channel objects only, same-category constrained'
     echo 'chr_file {read write open} (workload_t -> null_device_t): NEWLY IDENTIFIED this round (P8): individually justified — the P7/P8 arms measured the selinuxfs null node open (the runtime-established container /dev/null fixture); scoped to the null-device type only'
     echo 'NOT granted, recorded verbatim (P8): process {noatsecure} (benign protective denial), process {rlimitinh,siginh} (non-fatal transition mechanics), file {execute} for the workload type (the applet execution boundary — the workload keeps NO general execute authority on the staged state)'

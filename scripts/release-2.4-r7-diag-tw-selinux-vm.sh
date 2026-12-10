@@ -358,7 +358,7 @@ case "$R7_MODE" in
   # judged against the intended confinement architecture before any
   # corrective scope); the payload arm loads ONLY the individually-
   # justified minimal initialization ladder as separately removable
-  # modules (the measured loader map row and the mnb33-measured W7
+  # modules (the measured loader map-read rows and the mnb33-measured W7
   # stdio channel rows) and requires ATTRIBUTABLE payload evidence
   # (the workload's own context/identity echo in the build output, the
   # committed-context audit rows, the payload exit outcome; never
@@ -943,7 +943,7 @@ RMT
         log "attempt $attempt produced no verdict (guest exit $GUEST_RC); retrying"
         ;;
     esac
-  elif [ "$R7_MODE" = "f12p6" ] || [ "$R7_MODE" = "f12p6a" ] || [ "$R7_MODE" = "f12p7" ]; then
+  elif [ "$R7_MODE" = "f12p6" ] || [ "$R7_MODE" = "f12p6a" ] || [ "$R7_MODE" = "f12p7" ] || [ "$R7_MODE" = "f12p8" ]; then
     # The F12P6/F12P6A/F12P7 verdict on the composed expectation
     # ledger. The retry policy (the single owner in
     # release-2.4-r7-diag-retry-policy.sh) distinguishes a COMPLETED
