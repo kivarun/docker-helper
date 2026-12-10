@@ -346,7 +346,34 @@ case "$R7_MODE" in
   # byte-exact sha restoration and a two-product-module store at
   # closure; no permanent policy integration, no Release-GO UAT.
   f12p7) GUEST_SCRIPT='release-2.4-f12p7-guest.sh' ;;
-  *) fail "unknown R7_MODE '$R7_MODE' (diag | mcs-audit | exeseal | bprime | p21a | p21b | p21c | p21d | p21e | p21e3 | p21e3probe | p21e3proc-sys | p21e3proc-file | p21e3proc-keys | p21e3diag-keys | mnb30 | mnb32 | mnb33 | mnb36 | mnb38 | mnb39 | mnb40a | mnb40b | mnb41 | f12p1 | f12p2 | f12p3 | f12p4 | f12p5 | f12p6 | f12p6a | f12p7)" ;;
+  # f12p8 = the R7-F12-P8 workload initialization and security-label
+  # lifecycle closure: the accepted F12-P7 record is corrected WITHOUT
+  # re-running its experiment (the committed domain transition is
+  # distinguished from payload execution; the unobserved post-exec
+  # attributes and the missing mandatory payload evidence are
+  # reclassified UNRESOLVED with the original records preserved); the
+  # initialization boundary is investigated as a coherent subsystem
+  # (the reproduced P7 denial window classified kernel-confirmed vs
+  # source-established vs hypothesis vs unresolved, with each AVC
+  # judged against the intended confinement architecture before any
+  # corrective scope); the payload arm loads ONLY the individually-
+  # justified minimal initialization ladder as separately removable
+  # modules (the measured loader map row and the mnb33-measured W7
+  # stdio channel rows) and requires ATTRIBUTABLE payload evidence
+  # (the workload's own context/identity echo in the build output, the
+  # committed-context audit rows, the payload exit outcome; never
+  # image export, bare context assignment or an empty AVC window); a
+  # pure-builtin busy loop gives the 2ms attr poller a multi-second
+  # window on the untraced workload process for the carried-forward
+  # successful-exec security-label lifecycle observation (UNRESOLVED
+  # stays a legitimate outcome); preserving enforcing mode, both
+  # wrapper gates, the FIFO constraint and the full negative space
+  # with byte-exact sha restoration and a two-product-module store at
+  # closure; the retry-policy and CI-verdict integrity obligations
+  # close with focused regression tests, not additional VM dispatches;
+  # no permanent policy integration, no Release-GO UAT.
+  f12p8) GUEST_SCRIPT='release-2.4-f12p8-guest.sh' ;;
+  *) fail "unknown R7_MODE '$R7_MODE' (diag | mcs-audit | exeseal | bprime | p21a | p21b | p21c | p21d | p21e | p21e3 | p21e3probe | p21e3proc-sys | p21e3proc-file | p21e3proc-keys | p21e3diag-keys | mnb30 | mnb32 | mnb33 | mnb36 | mnb38 | mnb39 | mnb40a | mnb40b | mnb41 | f12p1 | f12p2 | f12p3 | f12p4 | f12p5 | f12p6 | f12p6a | f12p7 | f12p8)" ;;
 esac
 
 log()  { printf '%s %s\n' "$PREFIX" "$*"; }
@@ -425,7 +452,7 @@ if [ "$R7_MODE" = "mnb39" ]; then
   # inside docker_helper_buildkitd_t.
   vm_scp "$SCRIPT_DIR/mnb39-probe.c" opc@127.0.0.1:/tmp/r7-diag/mnb39-probe.c
 fi
-if [ "$R7_MODE" = "f12p4" ] || [ "$R7_MODE" = "f12p5" ] || [ "$R7_MODE" = "f12p6" ] || [ "$R7_MODE" = "f12p6a" ] || [ "$R7_MODE" = "f12p7" ]; then
+if [ "$R7_MODE" = "f12p4" ] || [ "$R7_MODE" = "f12p5" ] || [ "$R7_MODE" = "f12p6" ] || [ "$R7_MODE" = "f12p6a" ] || [ "$R7_MODE" = "f12p7" ] || [ "$R7_MODE" = "f12p8" ]; then
   # The same guest-compiled binary-policy reader rides along for the
   # F12-P4/P5/P6 key-class isolation renders and the controlled keyctl
   # matrix.
@@ -522,6 +549,13 @@ if [ "$R7_MODE" = "f12p7" ]; then
   # the same re-entry budget.
   ATTEMPTS=8
 fi
+if [ "$R7_MODE" = "f12p8" ]; then
+  # The initialization-closure round is five phases (the P7 baseline
+  # re-anchor with the denial-window classification, the payload arm,
+  # deny-again closure) behind one provisioning install; the observed
+  # boot-length interruption gets the same re-entry budget.
+  ATTEMPTS=8
+fi
 VERDICT=""
 for attempt in $(seq 1 "$ATTEMPTS"); do
   if [ "$attempt" -gt 1 ]; then
@@ -572,6 +606,7 @@ export F12P6_EXPECTED_PP_SHA256="${F12P6_EXPECTED_PP_SHA256:-${F12P1_EXPECTED_PP
 export F12P6_KEYPROBE3_SRC='/tmp/r7-diag/mnb43-keyprobe.c'
 export F12P6A_EXPECTED_PP_SHA256="${F12P6A_EXPECTED_PP_SHA256:-${F12P1_EXPECTED_PP_SHA256:-${MNB41_EXPECTED_PP_SHA256:-}}}"
 export F12P7_EXPECTED_PP_SHA256="${F12P7_EXPECTED_PP_SHA256:-${F12P1_EXPECTED_PP_SHA256:-${MNB41_EXPECTED_PP_SHA256:-}}}"
+export F12P8_EXPECTED_PP_SHA256="${F12P8_EXPECTED_PP_SHA256:-${F12P1_EXPECTED_PP_SHA256:-${MNB41_EXPECTED_PP_SHA256:-}}}"
 bash /tmp/r7-diag/release-2.4-r7-diag-guest.sh
 RMT
   GUEST_RC=$?
@@ -919,22 +954,26 @@ RMT
     # verdict: retry within the budget; a mid-phase boot interruption
     # never prints a verdict). Fail-closed semantics are preserved: a
     # terminal FAILED verdict still reports FAILED.
-    VERDICT="$(grep -aoE "R7-F12P(6|6A|7)-VERDICT=(PASS|FAILED.*)" "$RUNNER_TEMP/r7-diag-guest.log" | tail -1 || true)"
-    DECISION="$(r7_diag_retry_decision "$VERDICT" "$attempt" "$ATTEMPTS")"
+    VERDICT="$(grep -aoE "R7-F12P(6|6A|7|8)-VERDICT=(PASS|FAILED.*)" "$RUNNER_TEMP/r7-diag-guest.log" | tail -1 || true)"
+    DECISION="$(r7_diag_retry_decision "$VERDICT" "$attempt" "$ATTEMPTS" "$RUNNER_TEMP/r7-diag-guest.log")"
     case "$DECISION" in
       complete)
-        log "F12P6/A/P7 closure verdict: $VERDICT"
+        log "F12P6/A/P7/P8 closure verdict: $VERDICT"
         break
         ;;
       terminate)
-        log "F12P6/A/P7 deterministic negative verdict; terminating after evidence collection: $VERDICT"
+        log "F12P6/A/P7/P8 deterministic negative verdict; terminating after evidence collection: $VERDICT"
+        break
+        ;;
+      terminate-script-failure)
+        log "F12P6/A/P7/P8 deterministic guest script failure (no verdict); terminating after evidence collection"
         break
         ;;
       retry)
         log "attempt $attempt produced no verdict (guest exit $GUEST_RC); retrying"
         ;;
       fail-no-verdict)
-        fail "the F12P6/A/P7 round produced no verdict (guest exit $GUEST_RC)"
+        fail "the F12P6/A/P7/P8 round produced no verdict (guest exit $GUEST_RC)"
         ;;
       *)
         fail "unknown retry decision '$DECISION'"
@@ -982,6 +1021,28 @@ RMT
   fi
 done
 set -e
+
+# The F12 job conclusion must REFLECT the machine verdict: a FAILED
+# (or absent) verdict is a failed gate. The evidence artifacts still
+# upload; the workflow-level upload step runs under `if: always()`.
+# (Observed cost: the F12 loop terminated on a FAILED verdict but the
+# script fell through to exit 0, so the evidence upload masked the
+# negative diagnostic in a green job conclusion.)
+if [ "$R7_MODE" = "f12p6" ] || [ "$R7_MODE" = "f12p6a" ] || [ "$R7_MODE" = "f12p7" ] || [ "$R7_MODE" = "f12p8" ]; then
+  FINAL_VERDICT="$(grep -aoE 'R7-F12P(6|6A|7|8)-VERDICT=.*' "$RUNNER_TEMP/r7-diag-guest.log" | tail -1 || true)"
+  case "$(r7_diag_final_exit "$FINAL_VERDICT")" in
+    fail)
+      log "F12 round verdict is a negative diagnostic; failing the job conclusion: $FINAL_VERDICT"
+      exit 1
+      ;;
+    ok)
+      if [ -z "$FINAL_VERDICT" ]; then
+        fail "the F12 round produced no machine verdict"
+      fi
+      log "F12 round verdict: $FINAL_VERDICT"
+      ;;
+  esac
+fi
 
 # The B′/P21-B job conclusion must REFLECT the machine verdict: a BLOCKED
 # or FAIL result is a failed gate (the evidence artifacts still upload; the

@@ -37,6 +37,7 @@ export R7_ARTIFACT=/dev/null
 export R7_ARTIFACT_SHA256=n/a
 export F12P6_EXPECTED_PP_SHA256=n/a
 export F12P7_EXPECTED_PP_SHA256=n/a
+export F12P8_EXPECTED_PP_SHA256=n/a
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 WORK="$(mktemp -d /tmp/f12-harness-regression.XXXXXX)"
 if [ -n "${F12_KEEP_WORK:-}" ]; then
@@ -350,6 +351,76 @@ run_suite release-2.4-f12p7-guest.sh F12P7_ R7-F12P7 f12p7-verdict-table.txt \
   'initclosure.describe-succeeded' 's1' 'BASELINE-REPRODUCTION=MISMATCH' \
   'execloc.entrypoint-denial-avc' 'transition.exec-succeeded' \
   'policyr.deny-again-gate1-refusal'
+
+run_suite release-2.4-f12p8-guest.sh F12P8_ R7-F12P8 f12p8-verdict-table.txt \
+  'p0.no-permanent-key-authority-toward-workload
+   p0.candidate-sha-matches
+   p0.pp-digest-matches-accepted
+   p0.product-and-constraint-modules-present
+   p0.enforcing
+   s1delta.comp-forward-delta-exactly-setattr
+   s1delta.comp-no-workload-securityt-authority
+   s2delta.forward-delta-exactly-entrypoint
+   s1env.key-constraint-permset-and-expression-match
+   initclosure.describe-succeeded
+   setperm-comp.setperm-succeeded
+   maskc.setperm-arg-matches-contract
+   execloc.entrypoint-denial-avc
+   execloc.attr-exec-write-succeeded
+   execloc.exec-refused-recorded
+   execloc.executable-object-recorded
+   execloc.current-vs-prospective-recorded
+   s2delta.entrypoint-constraint-recorded
+   s1env.file-constraint-render-captured
+   s1env.membership.subject-type-listed
+   s1env.membership.workload-type-listed
+   s2env.membership.workload-type-listed
+   s2env.workload-not-in-domain-attribute
+   initclosure.keycreate-assignment-row
+   initclosure.session-keyring-join-row
+   s2delta.no-workload-securityt-authority
+   transition.exec-succeeded
+   transition.committed-domain-workload-t
+   ctxid.committed-context-matches-requested
+   initcls.classification-written
+   initcls.map-denial-present
+   initcls.fduse-denial-present
+   initcls.null-denial-present
+   initcls.noatsecure-row-present
+   initcls.siginh-rlimitinh-rows-present
+   initcls.build-exit-code-recorded
+   effdelta.payload-forward-delta-exactly-ladder
+   authrev.workload-source-rows-exactly-ladder
+   payload.build-completed-successfully
+   payload.stamp-token-in-build-output
+   payload.uid-token-in-build-output
+   payload.ctx-token-in-build-output
+   payload.loop-completed-token-in-build-output
+   payload.evidence-not-image-export-inference
+   payload.applet-exec-boundary-recorded
+   lifecycle.observation-recorded
+   lifecycle.post-exec-current-is-workload
+   secboundary.workload-not-in-domain-attribute
+   s3env.membership.workload-type-listed
+   authrev.ladder-justification-recorded
+   authrev.no-execute-row-for-the-workload
+   effdelta.payload-backward-delta-empty
+   effdelta.no-workload-securityt-authority
+   s2delta.backward-delta-empty
+   s2delta.workload-source-rows-exactly-one
+   initcls.noatsecure-not-granted
+   initcls.siginh-rlimitinh-not-granted
+   initcls.no-further-row-granted-in-s2
+   initcls.lifecycle-bounded-recorded
+   trarm.keycreate-assignment-observed
+   policyr.deny-again-gate1-refusal
+   cleanup.diagnostic-modules-unloaded
+   cleanup.pure-store-assertion
+   s4-policy-sha' \
+  "expect_eq 'policyr.deny-again-gate1-refusal' 'refused' 'refused'; expect_eq 's4-policy-sha' 'ok' 'ok'; expect_eq 'cleanup.diagnostic-modules-unloaded' 'ok' 'ok'; expect_eq 'cleanup.pure-store-assertion' 'ok' 'ok'; printf 'observed\n' > \"\$EVIDENCE_DIR/lifecycle.exec-attr-state\"" \
+  'payload.build-completed-successfully' 's3' 'WORKLOAD-PAYLOAD-EXECUTION=MISMATCH' \
+  'execloc.entrypoint-denial-avc' 'transition.exec-succeeded' \
+  'payload.build-completed-successfully'
 
 if [ -n "$FAILED_CASES" ]; then
   echo "FAIL:$FAILED_CASES"
