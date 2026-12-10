@@ -97,6 +97,7 @@ M_MAP=docker_helper_diag_f12p8_map
 M_W7=docker_helper_diag_f12p8_w7
 M_NULL=docker_helper_diag_f12p8_null
 M_X=docker_helper_diag_f12p8_x
+M_FORK=docker_helper_diag_f12p8_fork
 KEYRING_TERMINAL='unable to mod keyring permissions'
 BUILDER_UNIT=docker-helper-builder.service
 PROBE_SRC="${MNB39_PROBE_SRC:-/tmp/r7-diag/mnb39-probe.c}"
@@ -396,7 +397,7 @@ keycreate_write_rows() {
       | { grep -aF "$1" || true; } || true; }
 }
 unload_all_diag() {
-  for m in "$M_PROBE" "$M_X" "$M_NULL" "$M_W7" "$M_MAP" "$M_EXEC" "$M_KSP" "$M_KV" "$M_KS" "$M_KC" "$V_MIN" "$CARRIER" "$M_CAP"; do unload_verified "$m"; done
+  for m in "$M_PROBE" "$M_FORK" "$M_X" "$M_NULL" "$M_W7" "$M_MAP" "$M_EXEC" "$M_KSP" "$M_KV" "$M_KS" "$M_KC" "$V_MIN" "$CARRIER" "$M_CAP"; do unload_verified "$m"; done
 }
 diag_phase_normalize() {
   semodule -B > "$EVIDENCE_DIR/$1-normalize-B.log" 2>&1 || true
@@ -462,6 +463,7 @@ EOF
 }
 null_cil() { printf '(allow %s null_device_t (chr_file (read write open)))\n' "$WL_DOMAIN"; }
 x_cil() { printf '(allow %s docker_helper_builder_state_t (file (execute)))\n' "$WL_DOMAIN"; }
+fork_cil() { printf '(allow %s self (process (fork)))\n' "$WL_DOMAIN"; }
 composed_ctx() {
   local SAVG="$1" AVC="$2" C=""
   C="$(grep -a 'keycreate=docker_helper_builder_workload_t:s0' "$SAVG" 2>/dev/null | tail -1 | sed -n 's/.*keycreate=\([^ ]*\).*/\1/p' || true)"
@@ -483,6 +485,7 @@ load_ladder() {
   load_w5_kcaksakv_ksp_exec
   write_cil_module "$M_MAP" "$(map_cil)"
   write_cil_module "$M_X" "$(x_cil)"
+  write_cil_module "$M_FORK" "$(fork_cil)"
   write_cil_module "$M_W7" "$(w7_cil)"
   write_cil_module "$M_NULL" "$(null_cil)"
 }
@@ -981,6 +984,7 @@ phase_s2() {
     echo '--- 5. FUNCTIONAL-REQUIREMENT CLASSIFICATION AGAINST THE CONFINEMENT ARCHITECTURE ---'
     echo 'file map on the staged-state type: FUNCTIONAL — the confinement architecture stages the workload rootfs on the builder state type and commits the workload domain FROM it; a committed workload that cannot fault in its own executable is not a functioning confined workload; the P8 payload arm additionally measured { read } on the same executable inode once the map row alone was granted (the mapped file needs its read side) — the ladder grants the pair { map read }'
     echo 'file execute on the staged-state type: FUNCTIONAL — the second payload-arm dispatch measured { execute } on the same committed executable inode (the staged busybox applet/loader execution mechanism); the workload executing its own staged rootfs is the intended confinement architecture; the cross-operation barrier rests on the per-operation staging and the file-class MCS constraint (the render is recorded verbatim)'
+    echo 'process fork on self: FUNCTIONAL — the third payload-arm dispatch measured { fork } on the committed shell (the fork for command substitution and applet execution); a confined workload that cannot fork cannot initialize its own command surface'
     echo 'fd use toward the runtime-created pipe fds: FUNCTIONAL — the W7 stdio/event channel IS the intended confinement contract (the mnb33-measured proposed permission set); without it the confined payload has no attributable output channel'
     echo 'fifo_file read/write toward the runtime domain: FUNCTIONAL — the same W7 channel contract (mnb33 measured the identical row set for the producing-RUN channel)'
     echo 'chr_file read/write/open on the null-device type: FUNCTIONAL — the container /dev/null is part of the runtime-established container fixture (the measured selinuxfs-null backing); it is a runtime-created container resource, not an unrelated host resource'
@@ -1066,6 +1070,7 @@ phase_s3() {
     echo '== the ladder module justification records =='
     echo "map module ($M_MAP): the p8-initcls arm measured { map } on the committed shell (builder_state_t:file) and the first payload-arm measurement measured { read } on the same executable inode once the map row alone was granted (the file-read side of the mapped executable); the row is granted as { map read }; the classification marks both FUNCTIONAL"
     echo "x module ($M_X): the second payload-arm measurement measured { execute } on the same committed executable inode (the staged busybox's own applet/loader execution mechanism — the committed shell requests execute on its own staged binary during initialization); the classification marks it FUNCTIONAL (the workload executing its own staged rootfs is the intended confinement architecture; the cross-operation barrier rests on the per-operation staging and the file-class MCS constraint)"
+    echo "fork module ($M_FORK): the third payload-arm measurement measured { fork } on the committed shell's own process identity (self) — the shell forks for command substitution and applet execution; the classification marks it FUNCTIONAL (a confined workload that cannot fork cannot initialize its own command surface)"
     echo "w7 module ($M_W7): fd:use measured on the inherited pipefs fds; fifo_file { read write } is the mnb33-measured W7 channel contract; the classification marks both FUNCTIONAL"
     echo "null module ($M_NULL): { read write open } measured on the selinuxfs null node (null_device_t:chr_file); the runtime-established container /dev/null fixture; the classification marks it FUNCTIONAL"
     echo '== the workload-type authority inventory (the negative space, ladder state) =='
@@ -1074,7 +1079,7 @@ phase_s3() {
   cat "$EVIDENCE_DIR/s3-authority-delta.txt"
   ADDW="$(printf '%s' "$ADDw" | tr -d ' \n')"
   REMW="$(printf '%s' "$REMw" | tr -d ' \n')"
-  expect_eq 'effdelta.payload-forward-delta-exactly-ladder' 'executemapopenreadusewrite' "$ADDW"
+  expect_eq 'effdelta.payload-forward-delta-exactly-ladder' 'executeforkmapopenreadusewrite' "$ADDW"
   expect_eq 'effdelta.payload-backward-delta-empty' 'no-removal' "$([ -n "$REMW" ] && echo removal || echo no-removal)"
   AFTER_ROWS="$(grep -acE '^allow ' "$EVIDENCE_DIR/s3-workload-rows-after.txt" || true)"
   expect_eq 'authrev.workload-source-rows-exactly-ladder' '5' "$AFTER_ROWS"
@@ -1333,6 +1338,7 @@ phase_s4_summarize() {
     echo 'file entrypoint (workload_t -> builder_state_t): individually justified (P7) — the runtime composes the workload transition FROM the staged rootfs it prepares; the boundary arm refuses the final exec naming exactly entrypoint; the transition arm with the row completes the committed transition'
     echo 'file map read (workload_t -> builder_state_t): NEWLY IDENTIFIED this round (P8): individually justified — the P7/P8 arms measured { map } on the committed shell and the P8 payload arm measured { read } on the same committed executable once the map row alone was granted; a statically linked executable pages in its own segments under the COMMITTED domain and the mapped file also needs its read side; without the rows the committed workload dies at the loader boundary (exit 139 measured); scoped to the staged-state type only'
     echo 'file execute (workload_t -> builder_state_t): NEWLY IDENTIFIED this round (P8): individually justified — the committed workload shell requests execute on its own staged executable (the staged busybox applet/loader execution mechanism), measured verbatim in the payload-arm dispatches; the workload executing its own staged rootfs is the intended confinement architecture; scoped to the staged-state type only (cross-operation reach constrained by the per-operation staging and the file-class MCS constraint); NO bin_t, NO general execute beyond the staged state, NO unrelated filesystem authorization'
+    echo 'process fork (workload_t -> self): NEWLY IDENTIFIED this round (P8): individually justified — the committed shell measured { fork } (the fork for command substitution and applet execution); scoped to the workload domain itself'
     echo 'fd use + fifo_file {read write} (workload_t -> buildkitd_t): NEWLY IDENTIFIED this round (P8): individually justified — the P7/P8 arms measured fd:use on the inherited pipefs fds; the fifo-file side is the mnb33-measured W7 stdio/event channel contract; without the rows the confined payload has no attributable output channel; scoped to the runtime-created channel objects only, same-category constrained'
     echo 'chr_file {read write open} (workload_t -> null_device_t): NEWLY IDENTIFIED this round (P8): individually justified — the P7/P8 arms measured the selinuxfs null node open (the runtime-established container /dev/null fixture); scoped to the null-device type only'
     echo 'NOT granted, recorded verbatim (P8): process {noatsecure} (benign protective denial), process {rlimitinh,siginh} (non-fatal transition mechanics)'
