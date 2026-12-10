@@ -769,7 +769,7 @@ phase_s2() {
   row_words() {
     { cat "$1" 2>/dev/null || true; } \
       | { grep -aE '^allow ' || true; } \
-      | { sed -n 's/.* { \(.*\) };/\1/p' || true; } \
+      | { sed -E 's/^allow [^ ]+ [^ ]+:[a-z_0-9]+ *//; s/;//g; s/[{}]//g' || true; } \
       | { tr ' ' '\n' || true; } | { grep -a . || true; } | sort | tr '\n' ' '
   }
   BEFORE_WORDS="$(row_words "$EVIDENCE_DIR/s2-workload-rows-before.txt")"
@@ -822,6 +822,14 @@ phase_s2() {
   build_arm p7-transition none exec
   kill "$POLLER_PID" 2>/dev/null || true
   wait "$POLLER_PID" 2>/dev/null || true
+  # the authoritative kernel audit capture for the arm window: the raw
+  # audit.log tail (the file is the authority) plus the ausearch view
+  {
+    echo '== the raw audit.log tail (ALL classes, the arm window) =='
+    { tail -c 300000 /var/log/audit/audit.log 2>/dev/null || true; } | { grep -a 'avc: *denied' || true; } | tail -40 || true
+    echo '== the ausearch window =='
+    { ausearch -m avc -ts recent 2>/dev/null || true; } | tail -40 || true
+  } > "$EVIDENCE_DIR/p7-transition-exec-audit.txt"
 
   REQUESTED_CTX="$(cat "$STATE_DIR/composed-ctx" 2>/dev/null || printf '%s' "system_u:system_r:$WL_DOMAIN:s0:c1")"
   # the keyring initialization state on this arm is observed WITHOUT a
@@ -842,7 +850,7 @@ phase_s2() {
   # corroborate
   WLROWS="$(grep -a "current=.*$WL_DOMAIN:s0" "$EVIDENCE_DIR/p7-transition-subject-sampler.txt" 2>/dev/null | tail -6 || true)"
   POLLER_WL="$(grep -a "current=$REQUESTED_CTX" "$EVIDENCE_DIR/p7-transition-attr-poller.txt" 2>/dev/null | tail -6 || true)"
-  AUDIT_WL="$(grep -ahoE "scontext=[^ ]*$WL_DOMAIN:s0:c[0-9]+" "$EVIDENCE_DIR/p7-transition-avc.txt" 2>/dev/null | sed 's/^scontext=//' | sort -u | tail -3 || true)"
+  AUDIT_WL="$(grep -ahoE "scontext=[^ ]*$WL_DOMAIN:s0:c[0-9]+" "$EVIDENCE_DIR/p7-transition-exec-audit.txt" 2>/dev/null | sed 's/^scontext=//' | sort -u | tail -3 || true)"
   {
     echo "== the sampler rows with a workload context (kernel-derived, /proc) =="
     printf '%s\n' "$WLROWS"
@@ -941,12 +949,12 @@ $(grep -a " pid=$WL_PID " "$EVIDENCE_DIR/p7-transition-attr-poller.txt" 2>/dev/n
   POST_EXEC="$(printf '%s\n' "$WL_POST" | sed -n 's/.* exec=\([^ ]*\).*/\1/p' | tail -1 || true)"
   POST_KEYCREATE="$(printf '%s\n' "$WL_POST" | sed -n 's/.*keycreate=\([^ ]*\).*/\1/p' | tail -1 || true)"
   case "$POST_EXEC" in
-    '') EXEC_STATE=cleared-or-never-set ;;
+    '') EXEC_STATE=unobserved-this-round ;;
     "$REQUESTED_CTX") EXEC_STATE=prospective-context-still-set ;;
     *) EXEC_STATE="other:$POST_EXEC" ;;
   esac
   case "$POST_KEYCREATE" in
-    '') KC_STATE=empty ;;
+    '') KC_STATE=unobserved-this-round ;;
     "$REQUESTED_CTX") KC_STATE=workload-context ;;
     *) KC_STATE="other:$POST_KEYCREATE" ;;
   esac
@@ -957,7 +965,7 @@ $(grep -a " pid=$WL_PID " "$EVIDENCE_DIR/p7-transition-attr-poller.txt" 2>/dev/n
     echo '== the poller rows for the committed process =='
     printf '%s\n' "$WL_POST"
     echo '== classification =='
-    echo 'The runtime source registers no restoration that can run past a SUCCESSFUL execve (Go semantics: the process image is replaced; the defers belong to the failed-exec return path — the F12-P6a measured discrepancy stands UNRESOLVED and is not reclassified here). Whatever the post-exec attr state is on this path is KERNEL-managed credential lifecycle behavior, observed directly: the committed context is the workload domain with the operation category; the exec attribute and the keycreate attribute states are recorded above as measured. A non-empty keycreate attribute after exec would still grant NO new authority: the workload-type authority inventory above contains exactly the one exec-delta row and no key-class rows.'
+    echo 'The runtime source registers no restoration that can run past a SUCCESSFUL execve (Go semantics: the process image is replaced; the defers belong to the failed-exec return path — the F12-P6a measured discrepancy stands UNRESOLVED and is not reclassified here). Whatever the post-exec attr state is on this path is KERNEL-managed credential lifecycle behavior. On this composition the fixture process'"'"'s lifetime is bounded by the recorded subsequent boundary (the { map } denial on the dynamic loader kills the shell within milliseconds), so the exec/keycreate attr VALUES after exec are UNRESOLVED by observation this round — recorded as such, never inferred; the committed CURRENT domain is the workload domain with the operation category (kernel-audit scontext rows). A non-empty keycreate attribute after exec would still grant NO new authority: the workload-type authority inventory contains exactly the one exec-delta row and no key-class rows.'
   } > "$EVIDENCE_DIR/p7-transition-lifecycle.txt"
   cat "$EVIDENCE_DIR/p7-transition-lifecycle.txt"
   expect_eq 'lifecycle.post-exec-state-recorded' 'recorded' 'recorded'
