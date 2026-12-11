@@ -373,7 +373,39 @@ case "$R7_MODE" in
   # close with focused regression tests, not additional VM dispatches;
   # no permanent policy integration, no Release-GO UAT.
   f12p8) GUEST_SCRIPT='release-2.4-f12p8-guest.sh' ;;
-  *) fail "unknown R7_MODE '$R7_MODE' (diag | mcs-audit | exeseal | bprime | p21a | p21b | p21c | p21d | p21e | p21e3 | p21e3probe | p21e3proc-sys | p21e3proc-file | p21e3proc-keys | p21e3diag-keys | mnb30 | mnb32 | mnb33 | mnb36 | mnb38 | mnb39 | mnb40a | mnb40b | mnb41 | f12p1 | f12p2 | f12p3 | f12p4 | f12p5 | f12p6 | f12p6a | f12p7 | f12p8)" ;;
+  # f12p9 = the R7-F12-P9 external command execution and workload
+  # re-exec contract: the accepted F12-P8 functional baseline is
+  # reproduced EXACTLY (the accepted six-row ladder with the builtin-only
+  # payload fixture) and the P8 record is reconciled WITHOUT re-running
+  # the P8 experiment (the six workload-source rows are a functionally
+  # sufficient set for the measured fixture, NOT an experimentally
+  # established global minimum; the self-transition explanation is
+  # reclassified; the lifecycle obligation stays UNRESOLVED; the original
+  # P8 evidence is preserved and corrections published separately); the
+  # applet/external-command EACCES boundary is localized with the -DB
+  # dontaudit release issued AFTER all module loads (the P8 order undid
+  # the release with every subsequent semodule -i) on the ESTABLISHED
+  # five-row ladder (the accepted P8 ladder WITHOUT the self-transition
+  # row, which the kernel source establishes is consumed at the committed
+  # transition and is therefore not on the fork-child re-exec path); the
+  # execution model is classified (builtins vs shell-managed applet
+  # dispatch vs separate-executable execution vs process creation vs
+  # in-domain re-exec) against the upstream kernel source contract
+  # (selinux_bprm_creds_for_exec consumes the exec SID; selinux_cred_prepare
+  # copies the whole task security struct; the no-transition path checks
+  # FILE__EXECUTE_NO_TRANS); the intended controlled external command is
+  # executed with attributable evidence (a COPY-staged static probe's own
+  # output and its ACTUAL exit status in the build result, the
+  # shell-managed external dispatch outcome, and the continued correctness
+  # of the accepted builtin-only fixture); the successful-exec security
+  # label lifecycle is a SOURCE-CONTRACT review (no repeat of the
+  # confinement-blocked /proc observation experiment); preserving
+  # enforcing mode, both wrapper gates, the FIFO constraint and the full
+  # negative space with byte-exact sha restoration and a
+  # two-product-module store at closure; no permanent policy integration,
+  # no Release-GO UAT.
+  f12p9) GUEST_SCRIPT='release-2.4-f12p9-guest.sh' ;;
+  *) fail "unknown R7_MODE '$R7_MODE' (diag | mcs-audit | exeseal | bprime | p21a | p21b | p21c | p21d | p21e | p21e3 | p21e3probe | p21e3proc-sys | p21e3proc-file | p21e3proc-keys | p21e3diag-keys | mnb30 | mnb32 | mnb33 | mnb36 | mnb38 | mnb39 | mnb40a | mnb40b | mnb41 | f12p1 | f12p2 | f12p3 | f12p4 | f12p5 | f12p6 | f12p6a | f12p7 | f12p8 | f12p9)" ;;
 esac
 
 log()  { printf '%s %s\n' "$PREFIX" "$*"; }
@@ -452,10 +484,10 @@ if [ "$R7_MODE" = "mnb39" ]; then
   # inside docker_helper_buildkitd_t.
   vm_scp "$SCRIPT_DIR/mnb39-probe.c" opc@127.0.0.1:/tmp/r7-diag/mnb39-probe.c
 fi
-if [ "$R7_MODE" = "f12p4" ] || [ "$R7_MODE" = "f12p5" ] || [ "$R7_MODE" = "f12p6" ] || [ "$R7_MODE" = "f12p6a" ] || [ "$R7_MODE" = "f12p7" ] || [ "$R7_MODE" = "f12p8" ]; then
+if [ "$R7_MODE" = "f12p4" ] || [ "$R7_MODE" = "f12p5" ] || [ "$R7_MODE" = "f12p6" ] || [ "$R7_MODE" = "f12p6a" ] || [ "$R7_MODE" = "f12p7" ] || [ "$R7_MODE" = "f12p8" ] || [ "$R7_MODE" = "f12p9" ]; then
   # The same guest-compiled binary-policy reader rides along for the
   # F12-P4/P5/P6 key-class isolation renders and the controlled keyctl
-  # matrix.
+  # matrix (and the F12-P9 envelope renders).
   vm_scp "$SCRIPT_DIR/mnb39-probe.c" opc@127.0.0.1:/tmp/r7-diag/mnb39-probe.c
 fi
 if [ "$R7_MODE" = "f12p5" ]; then
@@ -549,11 +581,10 @@ if [ "$R7_MODE" = "f12p7" ]; then
   # the same re-entry budget.
   ATTEMPTS=8
 fi
-if [ "$R7_MODE" = "f12p8" ]; then
-  # The initialization-closure round is five phases (the P7 baseline
-  # re-anchor with the denial-window classification, the payload arm,
-  # deny-again closure) behind one provisioning install; the observed
-  # boot-length interruption gets the same re-entry budget.
+if [ "$R7_MODE" = "f12p8" ] || [ "$R7_MODE" = "f12p9" ]; then
+  # The initialization-closure / external-command round is five phases
+  # behind one provisioning install; the observed boot-length
+  # interruption gets the same re-entry budget.
   ATTEMPTS=8
 fi
 VERDICT=""
@@ -607,6 +638,7 @@ export F12P6_KEYPROBE3_SRC='/tmp/r7-diag/mnb43-keyprobe.c'
 export F12P6A_EXPECTED_PP_SHA256="${F12P6A_EXPECTED_PP_SHA256:-${F12P1_EXPECTED_PP_SHA256:-${MNB41_EXPECTED_PP_SHA256:-}}}"
 export F12P7_EXPECTED_PP_SHA256="${F12P7_EXPECTED_PP_SHA256:-${F12P1_EXPECTED_PP_SHA256:-${MNB41_EXPECTED_PP_SHA256:-}}}"
 export F12P8_EXPECTED_PP_SHA256="${F12P8_EXPECTED_PP_SHA256:-${F12P1_EXPECTED_PP_SHA256:-${MNB41_EXPECTED_PP_SHA256:-}}}"
+export F12P9_EXPECTED_PP_SHA256="${F12P9_EXPECTED_PP_SHA256:-${F12P1_EXPECTED_PP_SHA256:-${MNB41_EXPECTED_PP_SHA256:-}}}"
 bash /tmp/r7-diag/release-2.4-r7-diag-guest.sh
 RMT
   GUEST_RC=$?
@@ -943,7 +975,7 @@ RMT
         log "attempt $attempt produced no verdict (guest exit $GUEST_RC); retrying"
         ;;
     esac
-  elif [ "$R7_MODE" = "f12p6" ] || [ "$R7_MODE" = "f12p6a" ] || [ "$R7_MODE" = "f12p7" ] || [ "$R7_MODE" = "f12p8" ]; then
+  elif [ "$R7_MODE" = "f12p6" ] || [ "$R7_MODE" = "f12p6a" ] || [ "$R7_MODE" = "f12p7" ] || [ "$R7_MODE" = "f12p8" ] || [ "$R7_MODE" = "f12p9" ]; then
     # The F12P6/F12P6A/F12P7 verdict on the composed expectation
     # ledger. The retry policy (the single owner in
     # release-2.4-r7-diag-retry-policy.sh) distinguishes a COMPLETED
@@ -954,7 +986,7 @@ RMT
     # verdict: retry within the budget; a mid-phase boot interruption
     # never prints a verdict). Fail-closed semantics are preserved: a
     # terminal FAILED verdict still reports FAILED.
-    VERDICT="$(grep -aoE "R7-F12P(6|6A|7|8)-VERDICT=(PASS|FAILED.*)" "$RUNNER_TEMP/r7-diag-guest.log" | tail -1 || true)"
+    VERDICT="$(grep -aoE "R7-F12P(6|6A|7|8|9)-VERDICT=(PASS|FAILED.*)" "$RUNNER_TEMP/r7-diag-guest.log" | tail -1 || true)"
     DECISION="$(r7_diag_retry_decision "$VERDICT" "$attempt" "$ATTEMPTS" "$RUNNER_TEMP/r7-diag-guest.log")"
     case "$DECISION" in
       complete)
@@ -1031,8 +1063,8 @@ set -e
 # (Observed cost: the F12 loop terminated on a FAILED verdict but the
 # script fell through to exit 0, so the evidence upload masked the
 # negative diagnostic in a green job conclusion.)
-if [ "$R7_MODE" = "f12p6" ] || [ "$R7_MODE" = "f12p6a" ] || [ "$R7_MODE" = "f12p7" ] || [ "$R7_MODE" = "f12p8" ]; then
-  FINAL_VERDICT="$(grep -aoE 'R7-F12P(6|6A|7|8)-VERDICT=.*' "$RUNNER_TEMP/r7-diag-guest.log" | tail -1 || true)"
+if [ "$R7_MODE" = "f12p6" ] || [ "$R7_MODE" = "f12p6a" ] || [ "$R7_MODE" = "f12p7" ] || [ "$R7_MODE" = "f12p8" ] || [ "$R7_MODE" = "f12p9" ]; then
+  FINAL_VERDICT="$(grep -aoE 'R7-F12P(6|6A|7|8|9)-VERDICT=.*' "$RUNNER_TEMP/r7-diag-guest.log" | tail -1 || true)"
   case "$(r7_diag_final_exit "$FINAL_VERDICT")" in
     fail)
       log "F12 round verdict is a negative diagnostic; failing the job conclusion: $FINAL_VERDICT"

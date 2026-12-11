@@ -38,6 +38,7 @@ export R7_ARTIFACT_SHA256=n/a
 export F12P6_EXPECTED_PP_SHA256=n/a
 export F12P7_EXPECTED_PP_SHA256=n/a
 export F12P8_EXPECTED_PP_SHA256=n/a
+export F12P9_EXPECTED_PP_SHA256=n/a
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 WORK="$(mktemp -d /tmp/f12-harness-regression.XXXXXX)"
 if [ -n "${F12_KEEP_WORK:-}" ]; then
@@ -422,6 +423,50 @@ run_suite release-2.4-f12p8-guest.sh F12P8_ R7-F12P8 f12p8-verdict-table.txt \
   'payload.build-completed-successfully' 's3' 'WORKLOAD-PAYLOAD-EXECUTION=MISMATCH' \
   'execloc.entrypoint-denial-avc' 'transition.exec-succeeded' \
   'payload.build-completed-successfully'
+
+run_suite release-2.4-f12p9-guest.sh F12P9_ R7-F12P9 f12p9-verdict-table.txt \
+  'p0.candidate-sha-matches
+   p0.pp-digest-matches-accepted
+   p0.product-and-constraint-modules-present
+   p0.enforcing
+   p0.no-permanent-key-authority-toward-workload
+   s1delta.no-workload-securityt-authority
+   s1env.key-constraint-permset-and-expression-match
+   s1env.file-constraint-render-captured
+   s1env.membership.workload-type-listed
+   s1env.workload-not-in-domain-attribute
+   baseline.build-completed
+   baseline.stamp-token-in-build-output
+   baseline.loop-completed-token-in-build-output
+   baseline.builtin-only-fixture-correct
+   transition.exec-succeeded
+   transition.committed-domain-workload-t
+   ctxid.committed-context-matches-requested
+   execmodel.classification-written
+   execmodel.applet-terminal-in-build-output
+   execmodel.applet-token-in-build-output
+   s2delta.no-self-transition-row
+   s2delta.pivot-module-withdrawn
+   effdelta.no-workload-securityt-authority
+   secboundary.workload-not-in-domain-attribute
+   s3env.membership.workload-type-listed
+   external.build-completed
+   external.probe-executed-token-in-build-output
+   external.probe-uid-in-build-output
+   external.probe-exit-status-in-build-output
+   external.shell-dispatch-true-token-in-build-output
+   external.builtin-stamp-still-correct
+   external.builtin-loop-still-correct
+   external.probe-context-report-recorded
+   lifecycle.source-review-recorded
+   policyr.deny-again-gate1-refusal
+   cleanup.diagnostic-modules-unloaded
+   cleanup.pure-store-assertion
+   s4-policy-sha' \
+  "expect_eq 'policyr.deny-again-gate1-refusal' 'refused' 'refused'; expect_eq 's4-policy-sha' 'ok' 'ok'; expect_eq 'cleanup.diagnostic-modules-unloaded' 'ok' 'ok'; expect_eq 'cleanup.pure-store-assertion' 'ok' 'ok'; printf 'unobserved\n' > \"\$EVIDENCE_DIR/lifecycle.exec-attr-state\"" \
+  'external.build-completed' 's3' 'EXTERNAL-COMMAND-EXECUTION=MISMATCH' \
+  'baseline.build-completed' 'execmodel.classification-written' \
+  'external.build-completed'
 
 if [ -n "$FAILED_CASES" ]; then
   echo "FAIL:$FAILED_CASES"
