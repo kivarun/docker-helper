@@ -450,6 +450,9 @@ run_suite release-2.4-f12p9-guest.sh F12P9_ R7-F12P9 f12p9-verdict-table.txt \
    effdelta.no-workload-securityt-authority
    secboundary.workload-not-in-domain-attribute
    s3env.membership.workload-type-listed
+   external.s2-support-classification-present
+   external.walk-derivation-recorded
+   external.command-executed-with-attributable-evidence
    external.build-completed
    external.probe-executed-token-in-build-output
    external.probe-uid-in-build-output

@@ -186,7 +186,10 @@ jobs:
 
       - name: Install QEMU and cloud-image tools
         run: |
-          sudo apt-get update -y
+          # the third-party mirror list occasionally 403s transiently;
+          # qemu/cloud-image come from the Ubuntu archives, so a failed
+          # third-party index refresh must not fail the step
+          sudo apt-get update -y || sudo apt-get update -y
           sudo apt-get install -y qemu-system-x86 qemu-utils cloud-image-utils genisoimage
 
       - name: Download the exact candidate set from the failed run
@@ -279,7 +282,10 @@ jobs:
 
       - name: Install QEMU and cloud-image tools
         run: |
-          sudo apt-get update -y
+          # the third-party mirror list occasionally 403s transiently;
+          # qemu/cloud-image come from the Ubuntu archives, so a failed
+          # third-party index refresh must not fail the step
+          sudo apt-get update -y || sudo apt-get update -y
           sudo apt-get install -y qemu-system-x86 qemu-utils cloud-image-utils genisoimage
 
       - name: Download the exact candidate set from the failed run
