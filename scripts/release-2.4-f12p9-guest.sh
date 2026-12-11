@@ -176,6 +176,20 @@ count_grep() { { grep -aF -- "$1" "$2" 2>/dev/null || true; } | wc -l; }
 policy_sha() { sha256sum "$POLICYPATH" | awk '{print $1}'; }
 arm_rc() { sed 's/^rc=//' "$EVIDENCE_DIR/$1.rc" 2>/dev/null || echo unknown; }
 
+  # the audit rows produced SINCE an epoch: the raw tail is dominated by
+  # the builder's relabel storm once dontaudits are released, so the
+  # arm's own rows must be selected by time, not by position
+  extract_since() { # $1=audit-log $2=epoch $3=outfile (avc rows)
+    { cat "$1" 2>/dev/null || true; } \
+      | awk -v t0="$2" '{
+          if (match($0, /msg=audit\([0-9]+\./)) {
+            ep = substr($0, RSTART + 10, RLENGTH - 11) + 0
+            if (ep >= t0 + 0) print
+          }
+        }' > "$3"
+    return 0
+  }
+
 avc_window() {
   local a b
   a="$( { ausearch -m avc -ts "$2" 2>/dev/null || true; } | tail -60)"
@@ -437,6 +451,7 @@ build_arm() {
   local STAMP OUT start RC
   STAMP="$(date +%s%N)"
   start="$(date +'%H:%M:%S')"
+  date +%s > "$EVIDENCE_DIR/$ARM.t0"
   local pid_daemon pid_builder
   pid_daemon="$( { systemctl show -p MainPID --value "$MAIN_UNIT" 2>/dev/null || true; } | tr -d '[:space:]')"
   pid_builder="$( { systemctl show -p MainPID --value "$BUILDER_UNIT" 2>/dev/null || true; } | tr -d '[:space:]')"
@@ -851,10 +866,10 @@ phase_s1() {
   kill "$POLLER_PID" 2>/dev/null || true
   wait "$POLLER_PID" 2>/dev/null || true
   {
-    echo '== the raw audit.log tail (ALL classes, the arm window) =='
-    { tail -c 300000 /var/log/audit/audit.log 2>/dev/null || true; } | { grep -a 'avc: *denied' || true; } | tail -40 || true
-    echo '== the ausearch window =='
-    { ausearch -m avc -ts recent 2>/dev/null || true; } | tail -40 || true
+    echo '== the audit rows produced since the arm started (epoch-scoped) =='
+    BL_T0="$(cat "$EVIDENCE_DIR/p9-baseline.t0" 2>/dev/null || date +%s)"
+    extract_since /var/log/audit/audit.log "$((BL_T0 - 2))" "$EVIDENCE_DIR/p9-baseline-audit-since.txt"
+    cat "$EVIDENCE_DIR/p9-baseline-audit-since.txt" 2>/dev/null || true
   } > "$EVIDENCE_DIR/p9-baseline-exec-audit.txt"
   # the committed-context transition/ctxid identity gates are NOT emitted
   # here: the baseline arm's verdict is functional reproduction (build
@@ -929,10 +944,12 @@ phase_s2() {
   kill "$POLLER_PID" 2>/dev/null || true
   wait "$POLLER_PID" 2>/dev/null || true
   {
-    echo '== the raw audit.log tail (ALL classes, the arm window) =='
-    { tail -c 3000000 /var/log/audit/audit.log 2>/dev/null || true; } | { grep -a 'avc: *denied' || true; } | tail -400 || true
-    echo '== the ausearch window =='
-    { ausearch -m avc -ts recent 2>/dev/null || true; } | tail -400 || true
+    echo '== the audit rows produced since the arm started (epoch-scoped) =='
+    ARM_T0="$(cat "$EVIDENCE_DIR/p9-applet.t0" 2>/dev/null || date +%s)"
+    extract_since /var/log/audit/audit.log "$((ARM_T0 - 2))" "$EVIDENCE_DIR/p9-applet-audit-since.txt"
+    cat "$EVIDENCE_DIR/p9-applet-audit-since.txt" 2>/dev/null || true
+    echo '== the raw audit.log tail (ALL classes, context only) =='
+    { tail -c 3000000 /var/log/audit/audit.log 2>/dev/null || true; } | { grep -a 'avc: *denied' || true; } | tail -200 || true
   } > "$EVIDENCE_DIR/p9-applet-exec-audit.txt"
   # the terminal evidence (the build output itself). The committed-context
   # transition/ctxid gates are NOT emitted here: the applet arm is a
@@ -952,8 +969,8 @@ phase_s2() {
   expect_match 'execmodel.applet-token-in-build-output' "$APPLET_TOKEN_N"
   # the localized denial row(s): the workload-domain rows in the window
   {
-    echo '== the workload-domain denial rows in the arm window =='
-    grep -ahoE 'avc: *denied .*' "$EVIDENCE_DIR/p9-applet-exec-audit.txt" 2>/dev/null \
+    echo '== the workload-domain denial rows produced since the arm started =='
+    grep -ahoE 'avc: *denied .*' "$EVIDENCE_DIR/p9-applet-audit-since.txt" 2>/dev/null \
       | grep -a "scontext=system_u:system_r:$WL_DOMAIN" | sort | uniq -c | head -12 || true
   } > "$EVIDENCE_DIR/p9-applet-localized-rows.txt"
   cat "$EVIDENCE_DIR/p9-applet-localized-rows.txt"
@@ -1199,13 +1216,14 @@ phase_s3() {
       ev "s3-walk-arm$WALK_N" "the external command executed with attributable evidence (the probe output and its actual exit status 7 in the build result)"
       break
     fi
-    # parse the measured boundary of this arm
+    # parse the measured boundary of this arm: the rows produced SINCE
+    # the arm started (epoch-scoped), workload-subject only
+    ARM_T0="$(cat "$EVIDENCE_DIR/p9-walk$WALK_N.t0" 2>/dev/null || date +%s)"
+    extract_since /var/log/audit/audit.log "$((ARM_T0 - 2))" "$EVIDENCE_DIR/p9-walk$WALK_N-exec-audit.txt"
     {
-      echo '== the raw audit.log tail (ALL classes, the walk arm window) =='
-      { tail -c 3000000 /var/log/audit/audit.log 2>/dev/null || true; } | { grep -a 'avc: *denied' || true; } | tail -400 || true
-      echo '== the ausearch window =='
-      { ausearch -m avc -ts recent 2>/dev/null || true; } | tail -400 || true
-    } > "$EVIDENCE_DIR/p9-walk$WALK_N-exec-audit.txt"
+      echo '== the raw audit.log tail (ALL classes, context only) =='
+      { tail -c 3000000 /var/log/audit/audit.log 2>/dev/null || true; } | { grep -a 'avc: *denied' || true; } | tail -200 || true
+    } > "$EVIDENCE_DIR/p9-walk$WALK_N-audit-context.txt"
     parse_boundary "$EVIDENCE_DIR/p9-walk$WALK_N-exec-audit.txt" "$EVIDENCE_DIR/p9-walk$WALK_N-boundary.txt"
     if [ ! -s "$EVIDENCE_DIR/p9-walk$WALK_N-boundary.txt" ]; then
       WALK_STATE=no-localized-boundary
@@ -1265,10 +1283,12 @@ phase_s3() {
     kill "$POLLER_PID" 2>/dev/null || true
     wait "$POLLER_PID" 2>/dev/null || true
     {
-      echo '== the raw audit.log tail (ALL classes, the arm window) =='
-      { tail -c 300000 /var/log/audit/audit.log 2>/dev/null || true; } | { grep -a 'avc: *denied' || true; } | tail -60 || true
-      echo '== the ausearch window =='
-      { ausearch -m avc -ts recent 2>/dev/null || true; } | tail -60 || true
+      echo '== the audit rows produced since the arm started (epoch-scoped) =='
+      EXT_T0="$(cat "$EVIDENCE_DIR/p9-external.t0" 2>/dev/null || date +%s)"
+      extract_since /var/log/audit/audit.log "$((EXT_T0 - 2))" "$EVIDENCE_DIR/p9-external-audit-since.txt"
+      cat "$EVIDENCE_DIR/p9-external-audit-since.txt" 2>/dev/null || true
+      echo '== the raw audit.log tail (ALL classes, context only) =='
+      { tail -c 3000000 /var/log/audit/audit.log 2>/dev/null || true; } | { grep -a 'avc: *denied' || true; } | tail -200 || true
     } > "$EVIDENCE_DIR/p9-external-exec-audit.txt"
     committed_transition_evidence p9-external
     EXT_RC="$(arm_rc p9-external)"
