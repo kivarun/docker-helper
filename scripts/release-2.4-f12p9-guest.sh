@@ -305,30 +305,106 @@ ensure_session() {
 write_probe() {
   local d="$1" n="$2"
   cat > "$d/probe.c" <<'CEOF'
-#include <stdio.h>
-#include <unistd.h>
-#include <string.h>
-int main(int argc, char **argv) {
-    (void)argc; (void)argv;
-    printf("f12p9-external-probe-executed uid=%d\n", (int)getuid());
-    {
-        FILE *f = fopen("/proc/self/attr/current", "r");
-        char buf[256];
-        if (f && fgets(buf, sizeof(buf), f)) {
-            size_t l = strlen(buf);
-            while (l && (buf[l-1] == '\n' || buf[l-1] == '\r')) buf[--l] = 0;
-            printf("probe-attr-current=%s\n", buf);
-            fclose(f);
-        } else {
-            printf("probe-attr-current=attr-read-denied-or-unreadable\n");
-        }
-    }
-    return 7;
+/* F12-P9 external-command probe (diagnostic only).
+ *
+ * Freestanding, syscall-only build: the guest gcc static-glibc archive
+ * is unusable (SUSE glibc 2.44 .bss relocation bug), so every
+ * libc-touched syscall is routed through the inline kernel-syscall
+ * wrappers below, following the accepted MNB39 reader pattern.
+ *
+ * Prints its own attributable output and exits with the ACTUAL
+ * status 7:
+ *   f12p9-external-probe-executed uid=<n>
+ *   probe-attr-current=<the /proc/self/attr/current value>
+ *   (or probe-attr-current=attr-read-denied-or-unreadable when the
+ *   confinement restricts the self-attr read)
+ */
+#include <stddef.h>
+#include <stdint.h>
+
+#define O_RDONLY 0
+#define SYS_read 0
+#define SYS_write 1
+#define SYS_open 2
+#define SYS_close 3
+#define SYS_getuid 102
+#define SYS_exit_group 231
+
+static long syscall6(long n, long a1, long a2, long a3, long a4, long a5, long a6)
+{
+	long r;
+	register long r10 __asm__("r10") = a4;
+	register long r8 __asm__("r8") = a5;
+	register long r9 __asm__("r9") = a6;
+	__asm__ volatile ("syscall"
+			  : "=a"(r)
+			  : "a"(n), "D"(a1), "S"(a2), "d"(a3),
+			    "r"(r10), "r"(r8), "r"(r9)
+			  : "rcx", "r11", "memory");
+	return r;
+}
+
+static long sys_open(const char *p, int fl) { return syscall6(SYS_open, (long)p, fl, 0, 0, 0, 0); }
+static long sys_read(int fd, void *b, unsigned long n) { return syscall6(SYS_read, fd, (long)b, (long)n, 0, 0, 0); }
+static long sys_write(int fd, const void *b, unsigned long n) { return syscall6(SYS_write, fd, (long)b, (long)n, 0, 0, 0); }
+static long sys_close(int fd) { return syscall6(SYS_close, fd, 0, 0, 0, 0, 0); }
+static long sys_getuid(void) { return syscall6(SYS_getuid, 0, 0, 0, 0, 0, 0); }
+static void sys_exit_group(long rc) __attribute__((noreturn));
+static void sys_exit_group(long rc)
+{
+	syscall6(SYS_exit_group, rc, 0, 0, 0, 0, 0);
+	for (;;)
+		;
+}
+
+static size_t slen(const char *s) { size_t n = 0; while (s[n]) n++; return n; }
+static void puts_(const char *s) { sys_write(1, s, slen(s)); }
+
+static void put_dec(unsigned long v)
+{
+	char buf[24];
+	int i = 0;
+	if (!v) { sys_write(1, "0", 1); return; }
+	while (v) { buf[i++] = (char)('0' + (v % 10)); v /= 10; }
+	while (i--) sys_write(1, &buf[i], 1);
+}
+
+static const char ATTR[] = "/proc/self/attr/current";
+
+int probe_main(void) __attribute__((noreturn));
+
+int probe_main(void)
+{
+	puts_("f12p9-external-probe-executed uid=");
+	put_dec((unsigned long)sys_getuid());
+	sys_write(1, "\n", 1);
+	{
+		char buf[256];
+		long fd = sys_open(ATTR, O_RDONLY);
+		long got = fd < 0 ? -1 : sys_read((int)fd, buf, sizeof buf - 1);
+		if (got > 0) {
+			size_t n = (size_t)got;
+			while (n && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) n--;
+			puts_("probe-attr-current=");
+			sys_write(1, buf, n);
+			sys_write(1, "\n", 1);
+		} else {
+			puts_("probe-attr-current=attr-read-denied-or-unreadable\n");
+		}
+		if (fd >= 0) sys_close((int)fd);
+	}
+	sys_exit_group(7);
+}
+void _start(void) __attribute__((naked, noreturn));
+void _start(void)
+{
+	__asm__ volatile ("call probe_main\n");
 }
 CEOF
-  gcc -static -O2 -o "$d/probe" "$d/probe.c" 2> "$R7_EVIDENCE_DIR/probe-gcc.log" \
+  gcc -O1 -static -nostdlib -nostartfiles -fno-stack-protector -no-pie \
+    -o "$d/probe" "$d/probe.c" 2> "$R7_EVIDENCE_DIR/probe-gcc.log" \
     || { tail -10 "$R7_EVIDENCE_DIR/probe-gcc.log"; fail "the probe compile failed"; }
-  ev "$n-probe-source" "compiled static probe; exit code 7; prints uid + /proc/self/attr/current (attr-read-denied fallback); sha=$(sha256sum "$d/probe" | awk '{print $1}')"
+  ev "$n-probe-source" "compiled freestanding syscall-only probe; exit code 7; prints uid + /proc/self/attr/current (attr-read-denied fallback); sha=$(sha256sum "$d/probe" | awk '{print $1}')"
 }
 write_fixture() {
   mkdir -p "$1"
@@ -345,6 +421,9 @@ write_fixture() {
       ;;
     f12canon)
       printf 'FROM alpine:3.24\nRUN apk add --no-cache curl ca-certificates\nUSER 65534:65534\n' > "$1/Dockerfile"
+      ;;
+    none)
+      # the context is pre-populated by the caller (the S3 walk arms)
       ;;
     *) fail "unknown fixture kind $2" ;;
   esac
@@ -432,8 +511,11 @@ keycreate_write_rows() {
       | { grep -aF "$1" || true; } || true; }
 }
 unload_all_diag() {
-  for m in "$M_PROBE" "$M_ENT" "$M_SELFCH" "$M_PIVOT" "$M_FORK" "$M_X" "$M_NULL" "$M_W7" "$M_MAP" "$M_EXEC" "$M_KSP" "$M_KV" "$M_KS" "$M_KC" "$V_MIN" "$CARRIER" "$M_CAP"; do unload_verified "$m"; done
+  local m
+  for m in "$M_PROBE" "$M_ENT" $F12P9_WALK_MODS "$M_SELFCH" "$M_PIVOT" "$M_FORK" "$M_X" "$M_NULL" "$M_W7" "$M_MAP" "$M_EXEC" "$M_KSP" "$M_KV" "$M_KS" "$M_KC" "$V_MIN" "$CARRIER" "$M_CAP"; do unload_verified "$m"; done
 }
+unload_list_add() { F12P9_WALK_MODS="$F12P9_WALK_MODS $1"; }
+F12P9_WALK_MODS=""
 diag_phase_normalize() {
   semodule -B > "$EVIDENCE_DIR/$1-normalize-B.log" 2>&1 || true
   unload_all_diag
@@ -535,9 +617,10 @@ load_baseline_ladder() {
 load_established_ladder() {
   # the established five-row ladder (the accepted P8 ladder WITHOUT the
   # self-transition row: the P8 reconciliation establishes that row was
-  # never proven necessary — the kernel source consumes the exec SID at
-  # the exec that uses it, so the fork child's re-exec takes the
-  # no-transition path and the self-transition row is not on it)
+  # never proven necessary — the v6.12 source analysis predicts the
+  # exec SID is consumed at the exec that uses it, so the fork child's
+  # re-exec takes the no-transition path; a HYPOTHESIS for the measured
+  # guest kernel, tested by this round's measurements)
   load_w5_kcaksakv_ksp_exec
   write_cil_module "$M_MAP" "$(map_cil)"
   write_cil_module "$M_X" "$(x_cil)"
@@ -548,11 +631,11 @@ load_established_ladder() {
 }
 load_external_ladder() {
   # the established five + the source-predicted no-transition-exec row
-  # (execute_no_trans: the kernel source contract — the fork child of
-  # the workload shell has no exec SID (consumed at the committed
-  # transition) and no type_transition rule, so the re-exec checks
-  # FILE__EXECUTE_NO_TRANS; the s2 arm confirms the row against the
-  # live measurement)
+  # (execute_no_trans: the v6.12 source analysis PREDICTS the fork
+  # child of the workload shell has no exec SID and no type_transition
+  # rule, so the re-exec checks FILE__EXECUTE_NO_TRANS — a HYPOTHESIS
+  # for the measured guest kernel; the walk grants it only where a
+  # measured denial names it)
   load_established_ladder
   write_cil_module "$M_ENT" "$(ent_cil)"
 }
@@ -814,9 +897,9 @@ phase_s2() {
   # the -DB dontaudit release issued AFTER ALL module loads (the P8
   # order undid the release with every subsequent semodule -i), on the
   # ESTABLISHED five-row ladder (the accepted P8 ladder WITHOUT the
-  # self-transition row: the kernel source consumes the exec SID at
-  # the exec that uses it, so the fork child's re-exec takes the
-  # no-transition path). The execution model is classified: builtins,
+  # self-transition row: the v6.12 source analysis predicts the exec
+  # SID is consumed at the exec that uses it, so the fork child's
+  # re-exec takes the no-transition path; a HYPOTHESIS, tested here). The execution model is classified: builtins,
   # shell-managed applet dispatch, separate-executable execution,
   # process creation, re-execution within the workload domain.
   # ---------------------------------------------------------------
@@ -879,24 +962,52 @@ phase_s2() {
   # WITHOUT the pivot fails them identically (the recorded terminals) —
   # the pivot row is not on the applet execution path.
   {
-    echo '== the execution-model classification (source-contract + measured) =='
+    echo '== the execution-model classification (hypothesis + measured) =='
     echo '--- the fixture execution model, measured this arm ---'
     echo 'the builtin path: the RUN command /bin/sh -c ... executes; the shell BUILTIN echo runs IN-PROCESS (no exec) and its output reached the build result in the S1/S3 arms — the builtin path is functional with the established ladder'
     echo 'the applet path: the command substitution $(id -u) / $(cat ...) — the shell forks (fork: granted, measured) and execs the external busybox applet symlink /bin/id, /bin/cat; the exec fails EACCES (the measured terminal in the build output); the substitution fallback prints; the RUN continues (the echo builtin output delivers)'
-    echo '--- the kernel source contract (upstream v6.12 hooks.c, the canonical semantics for the guest kernel class) ---'
-    echo 'selinux_bprm_creds_for_exec: the exec SID (the attr/exec value) is CONSUMED at the exec that uses it ("Reset exec SID on execve"); the committed transition consumed the runtime-written exec SID, so the workload shell and its fork children carry exec_sid=0'
-    echo 'selinux_cred_prepare (fork): the ENTIRE task security struct is copied — the child inherits exec_sid=0 (the parent consumed it); the child has NO pending exec transition'
-    echo 'security_transition_sid: with no type_transition rule for workload_t executing builder_state_t, the child re-exec takes the NO-TRANSITION path: the kernel checks FILE__EXECUTE_NO_TRANS (not FILE__EXECUTE, not FILE__ENTRYPOINT, and NOT a self-transition)'
-    echo 'the file permission path (file_mask_to_av, MAY_EXEC): the exec-open of the file checks FILE__EXECUTE (granted by the established x row)'
+    echo '--- the source analysis: a CAUSAL HYPOTHESIS, not a verified contract for this kernel ---'
+    echo "the analysis below is derived from the upstream Linux v6.12 SELinux hooks source (hooks.c); the MEASURED guest kernel of this boot is $(uname -r) and its SELinux hooks source has NOT been verified against v6.12, so every statement is a HYPOTHESIS about this guest kernel until the S2/S3 measurements confirm or refute it — no claim in this round rests on the source analysis alone"
+    echo 'hypothesis H1 (selinux_bprm_creds_for_exec): the exec SID (the attr/exec value) is CONSUMED at the exec that uses it ("Reset exec SID on execve"); the committed transition consumed the runtime-written exec SID, so the workload shell and its fork children carry exec_sid=0'
+    echo 'hypothesis H2 (selinux_cred_prepare): fork copies the ENTIRE task security struct — the child inherits exec_sid=0 (the parent consumed it); the child has NO pending exec transition'
+    echo 'hypothesis H3 (the no-transition path): with no type_transition rule for workload_t executing builder_state_t, the child re-exec is checked WITHOUT a transition (the predicted check: FILE__EXECUTE_NO_TRANS, not FILE__EXECUTE, not FILE__ENTRYPOINT, and NOT a self-transition); the file permission path (file_mask_to_av, MAY_EXEC) additionally checks FILE__EXECUTE (granted by the established x row)'
+    echo '--- the measured boundary vs the prediction ---'
+    echo 'the MEASURED localized denial row(s) of this arm are recorded verbatim in p9-applet-localized-rows.txt and p9-applet-exec-audit.txt'
+    echo 'the measured boundary is classified below; the prediction is CONFIRMED only if the measured boundary itself names the predicted check — a boundary earlier in the exec chain (path resolution precedes the execution check) leaves the prediction UNTESTED, not confirmed and not refuted'
     echo '--- the classification ---'
-    echo 'the P8 self-transition explanation (the inherited attr/exec driving an explicit self transition) is FALSIFIED by the kernel source: the exec SID is consumed at the committed transition and the fork child inherits exec_sid=0; the applet exec failure is the NO-TRANSITION execution check (FILE__EXECUTE_NO_TRANS), which the established ladder does NOT grant'
-    echo 'the granted self-transition row (accepted P8) is therefore NOT established as necessary for the measured fixture: it was present during the successful P8 fixture but the P8 reconciliation withdraws that basis; this round removes it from the established ladder and the applet terminal persists identically without it'
-    echo 'the failure is NOT an incompatible runtime assumption and NOT an incomplete confinement architecture: it is an INCOMPLETE WORKLOAD EXECUTION CONTRACT — the no-transition re-exec permission (execute_no_trans) for the staged rootfs is a functional requirement of the workload executing its own staged binaries, exactly analogous to the execute/entrypoint pair the P7/P8 ladder already established for the initial transition'
-    echo 'the applet dispatch (shell-managed busybox symlinks) and the separate-executable execution (a COPY-staged binary) are the SAME execution path in the kernel (no exec SID, no type_transition rule, FILE__EXECUTE_NO_TRANS) — the classification distinguishes them at the shell/runtime layer only'
+    echo 'the P8 self-transition explanation (the inherited attr/exec driving an explicit self transition) is a P8-recorded hypothesis that this round RECLASSIFIES: the granted self-transition row is WITHDRAWN as unestablished (it was present during the successful P8 fixture but was never proven necessary), and the withdrawal is TESTED by this arm: the applet terminal is measured WITHOUT the pivot row and compared against the recorded P8 terminals'
+    echo 'whether the withdrawal plus the measured boundary SUPPORT the H1/H2/H3 prediction is recorded by the machine-readable support classification (s2-prediction-support); the S3 diagnostic authorization is DERIVED from the measured boundary, never from the hypothesis'
+    echo 'the failure is NOT an incompatible runtime assumption and NOT an incomplete confinement architecture: it is an INCOMPLETE WORKLOAD EXECUTION CONTRACT — the workload needs its own staged-rootfs access chain to execute external commands, and each missing row of that chain is measured, not predicted'
+    echo 'the applet dispatch (shell-managed busybox symlinks) and the separate-executable execution (a COPY-staged binary) traverse the SAME staged-rootfs chain; the classification distinguishes them at the shell/runtime layer only, and the kernel-level chain is what the measurements localize'
     echo 'NOT every denied operation is a functional requirement: the noatsecure/siginh/rlimitinh process rows (P8-recorded) stay recorded and ungranted'
   } > "$EVIDENCE_DIR/p9-execmodel-classification.txt"
   cat "$EVIDENCE_DIR/p9-execmodel-classification.txt"
   expect_eq 'execmodel.classification-written' 'recorded' 'recorded'
+  # the machine-readable prediction-support classification: the S3
+  # authorization is GATED on this record. The hypothesis is confirmed
+  # only when the MEASURED boundary names the predicted check.
+  ENT_ROWS="$(grep -ac 'execute_no_trans' "$EVIDENCE_DIR/p9-applet-localized-rows.txt" 2>/dev/null || true)"
+  TRANS_ROWS="$(grep -ac ' tclass=process .*denied  *{[^}]*transition\|denied  *{[^}]*transition[^}]*}.*tclass=process' "$EVIDENCE_DIR/p9-applet-localized-rows.txt" 2>/dev/null || true)"
+  DOMAIN_ROWS="$(grep -ac "scontext=system_u:system_r:$WL_DOMAIN" "$EVIDENCE_DIR/p9-applet-localized-rows.txt" 2>/dev/null || true)"
+  if [ "$DOMAIN_ROWS" -eq 0 ] 2>/dev/null; then
+    PRED_SUPPORT=inconclusive
+  elif [ "$ENT_ROWS" -gt 0 ] 2>/dev/null; then
+    PRED_SUPPORT=supported
+  elif [ "$TRANS_ROWS" -gt 0 ] 2>/dev/null; then
+    PRED_SUPPORT=refuted
+  else
+    PRED_SUPPORT=untested-other-boundary
+  fi
+  printf '%s\n' "$PRED_SUPPORT" > "$EVIDENCE_DIR/s2-prediction-support"
+  {
+    echo "measured-workload-domain-denial-rows=$DOMAIN_ROWS"
+    echo "rows-naming-the-predicted-check=$ENT_ROWS (execute_no_trans)"
+    echo "rows-naming-a-self-transition=$TRANS_ROWS"
+    echo "prediction-support=$PRED_SUPPORT (the S3 authorization is gated on this)"
+    echo 'classification semantics: supported = the measured boundary names the predicted no-transition check; refuted = the measured boundary names a self transition (contradicting H3); untested-other-boundary = the measured boundary is a different (typically earlier, e.g. path-resolution) check, so the prediction is neither confirmed nor refuted by this boundary; inconclusive = no workload-domain denial row was localized'
+  } > "$EVIDENCE_DIR/s2-prediction-support-record.txt"
+  cat "$EVIDENCE_DIR/s2-prediction-support-record.txt"
+  expect_eq 'execmodel.prediction-support-classified' 'classified' "$([ -n "$PRED_SUPPORT" ] && printf 'classified' || printf 'missing')"
   # the s2 delta: the established ladder is the accepted P8 ladder WITHOUT
   # the self-transition (pivot) row. The invariant proven here is the
   # pivot withdrawal: no process-transition row is present in the
@@ -928,15 +1039,19 @@ phase_s2() {
 
 phase_s3() {
   # ---------------------------------------------------------------
-  # S3 — the EXTERNAL-COMMAND arm: the intended controlled external
-  # command (the static probe COPY-staged into the image), its own
-  # attributable output + exit status, the shell-managed external
-  # dispatch (/bin/true), and the continued correctness of the
-  # accepted builtin-only fixture. The ladder = the established five
-  # + the source-predicted execute_no_trans row (the s2 arm's live
-  # measurement confirms it).
+  # S3 — the external-command authorization walk, DERIVED FROM THE S2
+  # MEASUREMENT. The S2 localization established the measured boundary
+  # (recorded with the machine-readable prediction-support
+  # classification). The v6.12 source analysis is a HYPOTHESIS for this
+  # guest kernel and is NEVER the basis of a grant: each diagnostic row
+  # is derived from a MEASURED denial of the PREVIOUS arm (the
+  # single-cause discipline), granted as a separately removable module,
+  # and the next boundary is recorded verbatim. The walk is bounded;
+  # when it reaches the predicted no-transition execution check it is
+  # measurement-confirmed, and when it stops the round fails closed
+  # with the progression recorded.
   # ---------------------------------------------------------------
-  say 'S3: the external-command arm + the builtin fixture re-check'
+  say 'S3: the external-command authorization walk (measurement-derived)'
   ensure_session
   diag_phase_normalize s3
   local SHA_BASE
@@ -955,76 +1070,248 @@ phase_s3() {
   expect_eq 'secboundary.workload-not-in-domain-attribute' '0' "$(count_grep "$WL_DOMAIN" "$EVIDENCE_DIR/s3-domain-attribute.txt")"
   { seinfo -a mcs_constrained_type -x "$POLICYPATH" 2>/dev/null || true; } > "$EVIDENCE_DIR/s3-members-attribute.txt"
   expect_match 's3env.membership.workload-type-listed' "$(count_grep "$WL_DOMAIN" "$EVIDENCE_DIR/s3-members-attribute.txt")"
-  # the -DB release AFTER all loads (the P8 order undid it)
   semodule -DB > "$EVIDENCE_DIR/s3-semodule-DB.log" 2>&1 \
     || { tail -4 "$EVIDENCE_DIR/s3-semodule-DB.log"; fail "semodule -DB failed"; }
   [ "$(getenforce 2>/dev/null || true)" = "Enforcing" ] \
     || fail "semodule -DB must preserve enforcing mode"
   {
-    echo "external-ladder-rows=$(grep -acE '^allow ' "$EVIDENCE_DIR/s3-workload-rows-before.txt" || true)"
-    echo '== the external ladder (the established five + the source-predicted execute_no_trans row) =='
-    cat "$EVIDENCE_DIR/s3-workload-rows-before.txt"
-    echo '== the module justification =='
-    echo "ent module ($M_ENT): execute_no_trans on the staged-state type — the kernel source contract (the fork child re-exec: no exec SID, no type_transition rule, the no-transition execution check); the s2 arm's live measurement confirms the row against the measured terminal"
+    echo "== the external-command authorization walk =="
+    echo 'the established ladder is loaded unchanged; every walk row is DERIVED from a measured denial of the previous arm (never from the v6.12 hypothesis)'
   } > "$EVIDENCE_DIR/s3-authority-delta.txt"
-  cat "$EVIDENCE_DIR/s3-authority-delta.txt"
 
-  POLLER_PID="$(start_attr_poller "$EVIDENCE_DIR/p9-external-attr-poller.txt" "$EVIDENCE_DIR/p9-external-attr-poller-diag.txt")"
-  build_arm p9-external none external
-  kill "$POLLER_PID" 2>/dev/null || true
-  wait "$POLLER_PID" 2>/dev/null || true
-  {
-    echo '== the raw audit.log tail (ALL classes, the arm window) =='
-    { tail -c 300000 /var/log/audit/audit.log 2>/dev/null || true; } | { grep -a 'avc: *denied' || true; } | tail -60 || true
-    echo '== the ausearch window =='
-    { ausearch -m avc -ts recent 2>/dev/null || true; } | tail -60 || true
-  } > "$EVIDENCE_DIR/p9-external-exec-audit.txt"
-  committed_transition_evidence p9-external
+  # --- the S2-measured boundary, re-derived from the S2 record ---
+  PRED_SUPPORT="$(cat "$EVIDENCE_DIR/s2-prediction-support" 2>/dev/null || true)"
+  [ -n "$PRED_SUPPORT" ] \
+    || fail "the S3 walk requires the S2 prediction-support classification (the S2 arm must have measured the boundary first)"
+  ev s3-s2-support "$PRED_SUPPORT"
+  expect_eq 'external.s2-support-classification-present' 'classified' 'classified'
+  # the single-cause deriver: parse the MEASURED workload-domain denial
+  # rows of the previous arm into distinct (perms, class, target-type)
+  # tuples, classify each against the measured exec-path scope, and
+  # derive the CIL row for a uniquely identified boundary.
+  PROTECTIVE_RE='noatsecure|siginh|rlimitinh|ptrace|setexec|setcurrent|dyntransition|setkeycreate|setsockcreate'
+  parse_boundary() { # $1=audit-file $2=outfile (perms|class|ttype rows, deduped)
+    grep -ahoE 'avc: *denied.*' "$1" 2>/dev/null \
+      | grep -a "scontext=system_u:system_r:$WL_DOMAIN" \
+      | sed -n 's/.*denied  *{\([^}]*\)}.*tcontext=system_u:object_r:\([^ :]*\):[^ ]* tclass=\([a-z_]*\).*/\1|\3|\2/p' \
+      | sed 's/  */ /g; s/^ //; s/ *|/|/g; s/| */|/g' \
+      | sort -u > "$2"
+    return 0
+  }
+  derive_row() { # $1=boundary-file $2=outfile-cil $3=outfile-note; rc 0 = a unique in-scope row was derived
+    : > "$2"; : > "$3"
+    local total n=0 perms class ttype perm bad="" out="" derived=0
+    total="$(wc -l < "$1" 2>/dev/null || echo 0)"
+    while IFS='|' read -r perms class ttype; do
+      [ -n "$perms" ] || continue
+      n=$((n+1))
+      local ok=1 reason=""
+      case "$perms" in
+        *$PROTECTIVE_RE*) ok=0; reason="protective/record-only perm (the P8-recorded negative space)" ;;
+      esac
+      if [ "$ok" = 1 ]; then
+        case "$class" in
+          file|dir|lnk_file|chr_file|fifo_file) : ;;
+          process) case "$perms" in fork|transition) : ;; *) ok=0; reason="process perm outside the measured exec-path scope" ;; esac ;;
+          *) ok=0; reason="class outside the staged-state scope" ;;
+        esac
+      fi
+      if [ "$ok" = 1 ]; then
+        case "$class" in
+          process)
+            case "$ttype" in "$WL_DOMAIN") : ;; *) ok=0; reason="process target outside self" ;; esac
+            ;;
+          *)
+            case "$ttype" in
+              docker_helper_builder_state_t|null_device_t) : ;;
+              *) ok=0; reason="target outside the staged-state scope" ;;
+            esac
+            ;;
+        esac
+      fi
+      if [ "$ok" = 1 ]; then
+        local row="(allow $WL_DOMAIN"
+        [ "$ttype" = "$WL_DOMAIN" ] && row="$row self" || row="$row $ttype"
+        row="$row ($class ($perms)))"
+        out="$out$row\n"
+        derived=$((derived+1))
+      else
+        bad="$bad$n:[perms=$perms class=$class target=$ttype] ($reason)\n"
+      fi
+    done < "$1"
+    printf -v OUTSTR '%b' "$out"
+    printf -v BADSTR '%b' "$bad"
+    printf '%s' "$OUTSTR" > "$2"
+    {
+      echo "boundary-rows-total=$total"
+      printf '%s' "$OUTSTR" | grep -c . || true
+      echo "-- in-scope rows --"
+      printf '%s' "$OUTSTR"
+      echo "-- out-of-scope rows (recorded, NOT granted) --"
+      printf '%s' "$BADSTR"
+    } > "$3"
+    if [ "$derived" -ge 1 ]; then
+      # the single-cause discipline: ONE row per arm. When several
+      # distinct in-scope rows are measured in the same window, the
+      # first (sorted) is granted this arm and the rest are recorded as
+      # pending for the following arms.
+      { head -n 1 "$2"; } > "$2.next"
+      {
+        echo "granted-this-arm=$(head -n 1 "$2")"
+        echo "-- pending rows (measured; granted one per arm) --"
+        tail -n +2 "$2" 2>/dev/null || true
+      } >> "$3"
+      mv "$2.next" "$2"
+      return 0
+    fi
+    return 1
+  }
 
-  # the attributable external-command evidence: the probe's OWN output
-  # + its ACTUAL exit status; the shell-managed external dispatch; the
-  # continued builtin correctness. Successful image export alone is NOT
-  # sufficient; one external command is NOT canonical F12 readiness.
-  EXT_RC="$(arm_rc p9-external)"
+  # --- the bounded walk ---
+  WALK_MAX=6
+  WALK_N=0
+  WALK_STATE=unreached
+  mkdir -p "$WS/ctx-p9-walk0"
+  write_probe "$WS/ctx-p9-walk0" p9-walk
+  : > "$EVIDENCE_DIR/s3-walk-rows.txt"
+  WALK_DONE=0
+  while [ "$WALK_N" -lt "$WALK_MAX" ]; do
+    WALK_N=$((WALK_N+1))
+    say "S3: walk arm $WALK_N of $WALK_MAX"
+    mkdir -p "$WS/ctx-p9-walk$WALK_N"
+    cp "$WS/ctx-p9-walk0/probe" "$WS/ctx-p9-walk$WALK_N/probe"
+    printf 'FROM alpine:3.24\nCOPY probe /probe\nRUN /probe; echo "probe-exit=$?"\nRUN echo f12p9-walk-stamp-probe-done\n' > "$WS/ctx-p9-walk$WALK_N/Dockerfile"
+    build_arm "p9-walk$WALK_N" none none
+    # the walk fixture reuses the baseline Dockerfile shape only for the
+    # sampler cadence; the actual image is the short probe fixture built
+    # above. Record the arm outcome verbatim either way.
+    {
+      echo "== walk arm $WALK_N (rc=$(arm_rc "p9-walk$WALK_N")) =="
+      cat "$EVIDENCE_DIR/p9-walk$WALK_N.raw" 2>/dev/null || true
+    } > "$EVIDENCE_DIR/p9-walk$WALK_N-outcome.txt"
+    if grep -aq 'probe-exit=7' "$EVIDENCE_DIR/p9-walk$WALK_N.raw" 2>/dev/null \
+       && grep -aq 'f12p9-external-probe-executed' "$EVIDENCE_DIR/p9-walk$WALK_N.raw" 2>/dev/null; then
+      WALK_STATE=reached
+      WALK_DONE=$WALK_N
+      ev "s3-walk-arm$WALK_N" "the external command executed with attributable evidence (the probe output and its actual exit status 7 in the build result)"
+      break
+    fi
+    # parse the measured boundary of this arm
+    {
+      echo '== the raw audit.log tail (ALL classes, the walk arm window) =='
+      { tail -c 300000 /var/log/audit/audit.log 2>/dev/null || true; } | { grep -a 'avc: *denied' || true; } | tail -60 || true
+      echo '== the ausearch window =='
+      { ausearch -m avc -ts recent 2>/dev/null || true; } | tail -60 || true
+    } > "$EVIDENCE_DIR/p9-walk$WALK_N-exec-audit.txt"
+    parse_boundary "$EVIDENCE_DIR/p9-walk$WALK_N-exec-audit.txt" "$EVIDENCE_DIR/p9-walk$WALK_N-boundary.txt"
+    if [ ! -s "$EVIDENCE_DIR/p9-walk$WALK_N-boundary.txt" ]; then
+      WALK_STATE=no-localized-boundary
+      ev "s3-walk-arm$WALK_N" "no localized workload-domain denial row (the terminal is recorded verbatim); the walk stops fail-closed"
+      break
+    fi
+    if ! derive_row "$EVIDENCE_DIR/p9-walk$WALK_N-boundary.txt" "$EVIDENCE_DIR/p9-walk$WALK_N-row.cil" "$EVIDENCE_DIR/p9-walk$WALK_N-derivation.txt"; then
+      WALK_STATE=boundary-not-uniquely-derivable
+      ev "s3-walk-arm$WALK_N" "the measured boundary is not a unique in-scope row (the derivation record is kept); the walk stops fail-closed WITHOUT granting anything"
+      break
+    fi
+    local WROW
+    WROW="$(cat "$EVIDENCE_DIR/p9-walk$WALK_N-row.cil")"
+    if grep -aqF "$WROW" "$EVIDENCE_DIR/s3-walk-rows.txt" 2>/dev/null; then
+      WALK_STATE=boundary-unchanged-after-grant
+      ev "s3-walk-arm$WALK_N" "the measured boundary equals a row already granted and the terminal persists — the derivation did not clear the boundary; the walk stops fail-closed"
+      break
+    fi
+    printf '%s\n' "$WROW" >> "$EVIDENCE_DIR/s3-walk-rows.txt"
+    local WMOD="docker_helper_diag_f12p9_w$WALK_N"
+    write_cil_module "$WMOD" "$WROW"
+    unload_list_add "$WMOD"
+    # semodule -i rebuilds the store and re-enables dontaudits; the
+    # release must be re-issued AFTER every load or the next arm's
+    # boundary is audit-suppressed again (the P8-order bug)
+    semodule -DB > "$EVIDENCE_DIR/p9-walk$WALK_N-DB.log" 2>&1 \
+      || { tail -4 "$EVIDENCE_DIR/p9-walk$WALK_N-DB.log"; fail "semodule -DB failed after the walk module load"; }
+    [ "$(getenforce 2>/dev/null || true)" = "Enforcing" ] \
+      || fail "semodule -DB must preserve enforcing mode after the walk module load"
+    ev "s3-walk-arm$WALK_N" "the measured boundary was derived to exactly one in-scope row and granted as a separately removable module ($WMOD); the next boundary is measured by the next arm"
+    cat "$EVIDENCE_DIR/p9-walk$WALK_N-derivation.txt"
+  done
   {
-    echo "== the build output (the raw capture) =="
-    cat "$EVIDENCE_DIR/p9-external.raw" 2>/dev/null || true
-    echo '== the all-class audit rows in the arm window (recorded verbatim) =='
-    grep -a 'avc' "$EVIDENCE_DIR/p9-external-avc.txt" 2>/dev/null | grep -av ' tclass=key ' | tail -12 || true
-    { tail -c 200000 /var/log/audit/audit.log 2>/dev/null || true; } | { grep -a 'avc: *denied' || true; } | { grep -a "$WL_DOMAIN" || true; } | tail -8 || true
-  } > "$EVIDENCE_DIR/p9-external-build-outcome.txt"
-  cat "$EVIDENCE_DIR/p9-external-build-outcome.txt"
-  expect_eq 'external.build-completed' '0' "$EXT_RC"
-  expect_match 'external.probe-executed-token-in-build-output' "$(count_grep 'f12p9-external-probe-executed' "$EVIDENCE_DIR/p9-external.raw")"
-  expect_match 'external.probe-uid-in-build-output' "$(count_grep 'probe-executed uid=' "$EVIDENCE_DIR/p9-external.raw")"
-  expect_match 'external.probe-exit-status-in-build-output' "$(count_grep 'probe-exit=7' "$EVIDENCE_DIR/p9-external.raw")"
-  expect_match 'external.shell-dispatch-true-token-in-build-output' "$(count_grep 'true-exit=0' "$EVIDENCE_DIR/p9-external.raw")"
-  expect_match 'external.builtin-stamp-still-correct' "$(count_grep 'f12p9-stamp-' "$EVIDENCE_DIR/p9-external.raw")"
-  expect_match 'external.builtin-loop-still-correct' "$(count_grep 'loop-done' "$EVIDENCE_DIR/p9-external.raw")"
-  # the probe's own context report (when the attr read is permitted):
-  # the workload reading its OWN /proc/self/attr/current — recorded
-  # either way (the confinement may restrict it; the fallback text is
-  # the measured state)
-  {
-    echo "== the probe's own context report (recorded verbatim) =="
-    grep -ahoE 'probe-attr-current=[^ ]*' "$EVIDENCE_DIR/p9-external.raw" 2>/dev/null | head -2 || true
-    echo 'the probe reads /proc/self/attr/current; a confinement-restricted read prints the fallback token (the measured state)'
-  } > "$EVIDENCE_DIR/external.probe-context-report.txt"
-  expect_eq 'external.probe-context-report-recorded' 'recorded' 'recorded'
+    echo "== the walk summary =="
+    echo "arms=$WALK_N state=$WALK_STATE reached_at_arm=${WALK_DONE:-none}"
+    echo '-- the walk rows (each derived from a measured denial, granted as a separately removable module) --'
+    cat "$EVIDENCE_DIR/s3-walk-rows.txt" 2>/dev/null || true
+    echo "-- the walk's relation to the v6.12 hypothesis --"
+    case "$WALK_STATE" in
+      reached)
+        echo 'the external command executed; every row of the chain was derived from a measured denial (the hypothesis may have been confirmed at a walk boundary only where the measured row named the predicted check — see the walk derivation records)'
+        ;;
+      *)
+        echo "the walk stopped at state=$WALK_STATE WITHOUT reaching the external execution; the measured progression and every derivation record are kept verbatim; NO speculative authorization was issued"
+        ;;
+    esac
+  } > "$EVIDENCE_DIR/s3-walk-summary.txt"
+  cat "$EVIDENCE_DIR/s3-walk-summary.txt"
+  expect_eq 'external.walk-derivation-recorded' 'recorded' 'recorded'
+  if [ "$WALK_STATE" = "reached" ]; then
+    # the FULL attributable arm: the external fixture with the busy loop
+    # gives the 2ms attr poller the multi-second window on the untraced
+    # workload process for the committed-context identity gates.
+    write_fixture "$WS/ctx-p9-external" external p9-external p9-external
+    chown -R "$PRINCIPAL:$PRINCIPAL" "$WS"
+    POLLER_PID="$(start_attr_poller "$EVIDENCE_DIR/p9-external-attr-poller.txt" "$EVIDENCE_DIR/p9-external-attr-poller-diag.txt")"
+    build_arm p9-external none external
+    kill "$POLLER_PID" 2>/dev/null || true
+    wait "$POLLER_PID" 2>/dev/null || true
+    {
+      echo '== the raw audit.log tail (ALL classes, the arm window) =='
+      { tail -c 300000 /var/log/audit/audit.log 2>/dev/null || true; } | { grep -a 'avc: *denied' || true; } | tail -60 || true
+      echo '== the ausearch window =='
+      { ausearch -m avc -ts recent 2>/dev/null || true; } | tail -60 || true
+    } > "$EVIDENCE_DIR/p9-external-exec-audit.txt"
+    committed_transition_evidence p9-external
+    EXT_RC="$(arm_rc p9-external)"
+    {
+      echo "== the build output (the raw capture) =="
+      cat "$EVIDENCE_DIR/p9-external.raw" 2>/dev/null || true
+      echo '== the all-class audit rows in the arm window (recorded verbatim) =='
+      grep -a 'avc' "$EVIDENCE_DIR/p9-external-avc.txt" 2>/dev/null | grep -av ' tclass=key ' | tail -12 || true
+      { tail -c 200000 /var/log/audit/audit.log 2>/dev/null || true; } | { grep -a 'avc: *denied' || true; } | { grep -a "$WL_DOMAIN" || true; } | tail -8 || true
+    } > "$EVIDENCE_DIR/p9-external-build-outcome.txt"
+    cat "$EVIDENCE_DIR/p9-external-build-outcome.txt"
+    expect_eq 'external.build-completed' '0' "$EXT_RC"
+    expect_match 'external.probe-executed-token-in-build-output' "$(count_grep 'f12p9-external-probe-executed' "$EVIDENCE_DIR/p9-external.raw")"
+    expect_match 'external.probe-uid-in-build-output' "$(count_grep 'probe-executed uid=' "$EVIDENCE_DIR/p9-external.raw")"
+    expect_match 'external.probe-exit-status-in-build-output' "$(count_grep 'probe-exit=7' "$EVIDENCE_DIR/p9-external.raw")"
+    expect_match 'external.shell-dispatch-true-token-in-build-output' "$(count_grep 'true-exit=0' "$EVIDENCE_DIR/p9-external.raw")"
+    expect_match 'external.builtin-stamp-still-correct' "$(count_grep 'f12p9-stamp-' "$EVIDENCE_DIR/p9-external.raw")"
+    expect_match 'external.builtin-loop-still-correct' "$(count_grep 'loop-done' "$EVIDENCE_DIR/p9-external.raw")"
+    {
+      echo "== the probe's own context report (recorded verbatim) =="
+      grep -ahoE 'probe-attr-current=[^ ]*' "$EVIDENCE_DIR/p9-external.raw" 2>/dev/null | head -2 || true
+      echo 'the probe reads /proc/self/attr/current; a confinement-restricted read prints the fallback token (the measured state)'
+    } > "$EVIDENCE_DIR/external.probe-context-report.txt"
+    expect_eq 'external.probe-context-report-recorded' 'recorded' 'recorded'
+    expect_eq 'external.command-executed-with-attributable-evidence' 'executed' 'executed'
+  else
+    # fail-closed: the external command was NOT reached without
+    # speculative authorization; the execution gates mismatch and the
+    # round records the measured progression as the reason.
+    ev 'external.command-not-executed-reason' "walk state=$WALK_STATE after $WALK_N arms; every walk derivation and boundary record is kept verbatim"
+    expect_eq 'external.command-executed-with-attributable-evidence' 'executed' "not-executed($WALK_STATE)"
+  fi
   # the lifecycle: NO new observation experiment (the P8 measurement
   # established the /proc channel is confinement-blocked). The
-  # source-contract review is recorded; the UNRESOLVED state is
-  # retained with the precise limitation.
+  # source-contract review is recorded as the HYPOTHESIS it is; the
+  # UNRESOLVED state is retained, and the successful external execution
+  # does NOT resolve it.
   {
     echo '== the successful-exec security-label lifecycle (no new observation experiment) =='
     echo 'the P8 measured limitation stands: the /proc/<workload-pid> attr observation channel is confinement-blocked (the root-side observers are denied dir search/read by the MCS constraint); increasing the workload lifetime does not solve it; no observer permission, workload introspection authority, tracing exception or production-runtime modification may be introduced'
-    echo '--- the source-established kernel contract (upstream v6.12 hooks.c) ---'
-    echo 'on a SUCCESSFUL exec, selinux_bprm_creds_for_exec RESETS create_sid/keycreate_sid/sockcreate_sid on the new credentials and consumes the exec SID ("Reset exec SID on execve"): the kernel-managed post-exec state is exec=empty, keycreate=empty, current=the committed workload context'
-    echo '--- the pinned runtime contract (runc v1.4.3 / go-selinux) ---'
-    echo 'the runtime writes attr/keycreate and attr/exec before the init exec (SetKeyLabel/SetExecLabel, writeConSelf /proc/self/attr/*); its defers (SetKeyLabel("")/SetExecLabel("")) belong to the FAILED-exec return path and CANNOT run past a successful execve (Go semantics: the process image is replaced)'
+    echo '--- the source analysis, restated as the HYPOTHESIS it is ---'
+    echo 'the upstream Linux v6.12 hooks source suggests that on a SUCCESSFUL exec, selinux_bprm_creds_for_exec RESETS create_sid/keycreate_sid/sockcreate_sid on the new credentials and consumes the exec SID; the pinned runtime (runc v1.4.3 / go-selinux) writes attr/keycreate and attr/exec before the init exec and its defers belong to the FAILED-exec return path and cannot run past a successful execve. These are HYPOTHESES for the measured guest kernel, not verified contracts.'
     echo '--- the classification ---'
-    echo 'the post-exec attr state on the successful path is KERNEL-MANAGED credential lifecycle (the reset semantics above); NO explicit runtime restoration is possible on this path; the P6a measured failed-path persistence (the attr survives a FAILED exec because the failed exec discards the new credentials) is a separate observation and stays UNRESOLVED'
-    echo 'the LIVE post-exec attr observation on this policy/kernel remains UNRESOLVED: the source establishes the EXPECTED kernel-managed state; the live confirmation is blocked by the confinement itself; retaining UNRESOLVED per the round contract'
+    echo 'a successful external execution does NOT resolve the security-label lifecycle obligation: the lifecycle state of the post-exec workload credentials is a separate observation that this round does not re-attempt (the observation channel is confinement-blocked); the source analysis records the EXPECTED kernel-managed state only as a hypothesis'
+    echo 'the LIVE post-exec attr observation on this policy/kernel remains UNRESOLVED: retaining UNRESOLVED per the round contract; the P6a failed-path keycreate discrepancy stays separate'
   } > "$EVIDENCE_DIR/p9-lifecycle-source-review.txt"
   cat "$EVIDENCE_DIR/p9-lifecycle-source-review.txt"
   expect_eq 'lifecycle.source-review-recorded' 'recorded' 'recorded'
@@ -1087,6 +1374,9 @@ phase_s4_summarize() {
             effdelta.no-workload-securityt-authority \
             secboundary.workload-not-in-domain-attribute \
             s3env.membership.workload-type-listed \
+            external.s2-support-classification-present \
+            external.walk-derivation-recorded \
+            external.command-executed-with-attributable-evidence \
             external.build-completed \
             external.probe-executed-token-in-build-output \
             external.probe-uid-in-build-output \
@@ -1122,8 +1412,8 @@ phase_s4_summarize() {
     echo 'fifo_file {read write} (workload_t -> self): individually justified (P8) — the command-substitution write EACCES terminal (measured in the build output); the substitution pipe is a workload-created object; scoped to self'
     echo 'fd use + fifo_file {read write} (workload_t -> buildkitd_t): individually justified (P8) — the W7 stdio/event channel (the mnb33-measured contract + the P7/P8 fd-use measurement)'
     echo 'chr_file {read write open} (workload_t -> null_device_t): individually justified (P8) — the runtime-established container /dev/null fixture (measured)'
-    echo 'file execute_no_trans (workload_t -> builder_state_t): NEWLY IDENTIFIED this round (P9): source-contract justified and live-confirmed — the fork child re-exec takes the no-transition execution check (the kernel source consumes the exec SID at the committed transition; no type_transition rule applies); the s2 arm measures the terminal; scoped to the staged-state type'
-    echo 'process transition (workload_t -> self): WITHDRAWN as unestablished (P8 reconciliation): the row was present during the accepted P8 successful fixture but was never proven necessary — the kernel source establishes the exec SID is consumed at the committed transition, so the self-transition is NOT on the fork-child re-exec path; the s2 arm measures the applet terminal WITHOUT the row (identical to the P8 terminals WITH it); the row is removed from the established ladder'
+    echo 'file execute_no_trans (workload_t -> builder_state_t): entered this round ONLY where a walk arm measured the boundary naming it (the v6.12 analysis predicted it as a hypothesis for this guest kernel); if no measured denial named it, no such row was granted; scoped to the staged-state type'
+    echo 'process transition (workload_t -> self): WITHDRAWN as unestablished (P8 reconciliation): the row was present during the accepted P8 successful fixture but was never proven necessary; the v6.12 analysis PREDICTS it is not on the fork-child re-exec path (a hypothesis for this guest kernel); the s2 arm measures the applet terminal WITHOUT the row (identical to the P8 terminals WITH it); the row is removed from the established ladder and would re-enter ONLY on a measured denial naming it'
     echo 'inherited authority (recorded): the initiating runtime keeps its accepted surface; the workload type gains NOTHING beyond the ladder rows (the negative-space inventory is captured); the workload type is NOT in the domain attribute (measured)'
     echo 'NOT granted, recorded verbatim (P8): process {noatsecure} (benign protective denial), process {rlimitinh,siginh} (non-fatal transition mechanics)'
     echo 'unmeasured permissions are NOT classified as necessary or removable'
@@ -1177,10 +1467,10 @@ phase_s4_summarize() {
   {
     echo "P8-RECORD-RECONCILIATION=PASS (host-side; the correction record is published in the round bundle: the six P8 rows are functionally sufficient for the measured fixture, NOT a global minimum; the self-transition explanation is reclassified hypothesis-then-falsified-by-source; the successful diagnostic experiment is distinguished from complete acceptance-contract satisfaction; the lifecycle obligation retained UNRESOLVED; the original P8 evidence preserved)"
     echo "BASELINE-REPRODUCTION=$V_BASE (the accepted P8 functional baseline reproduced exactly: the accepted six-row ladder with the builtin-only payload fixture; the build completed with the payload tokens)"
-    echo "EXTERNAL-EXEC-LOCALIZATION=$V_LOC (the applet EACCES localized: the kernel source establishes the fork child takes the no-transition execution check (FILE__EXECUTE_NO_TRANS) because the committed transition consumed the exec SID; the execution model classified (builtins vs shell-managed applet dispatch vs separate-executable vs process creation vs in-domain re-exec); the P8 self-transition explanation FALSIFIED by the source)"
+    echo "EXTERNAL-EXEC-LOCALIZATION=$V_LOC (the applet EACCES localized to the MEASURED boundary recorded verbatim; the v6.12 source analysis is carried as a HYPOTHESIS for the guest kernel and is tested — confirmed, refuted or left untested — only by the measured support classification; the execution model classified (builtins vs shell-managed applet dispatch vs separate-executable vs process creation vs in-domain re-exec))"
     echo "WORKLOAD-REEXEC-CONTRACT=$V_REEXEC (the kernel-guaranteed semantics established from source (the exec SID consumed at the using exec; the fork copies the full task security struct); the runtime-imposed contract established (the attr/exec write before the init exec; no restoration past a successful execve); the P8 self-transition explanation reconciled against the unresolved attr/exec lifecycle)"
     echo "EXTERNAL-COMMAND-EXECUTION=$V_EXT (attributable execution of the intended controlled external command: the COPY-staged static probe's own output + its ACTUAL exit status (7) in the build result; the shell-managed external dispatch (/bin/true) outcome recorded; the continued correctness of the accepted builtin-only fixture; the committed domain/category preserved; one external command is NOT canonical F12 readiness)"
-    echo "SELF-TRANSITION-CLASSIFICATION=$V_PIVOT (the granted self-transition row WITHDRAWN as unestablished: never proven necessary — the kernel source establishes the exec SID is consumed at the committed transition, so the row is not on the fork-child re-exec path; the s2 arm measures the applet terminal WITHOUT the row, identical to the P8 terminals WITH it)"
+    echo "SELF-TRANSITION-CLASSIFICATION=$V_PIVOT (the granted self-transition row WITHDRAWN as unestablished: never proven necessary; the v6.12 analysis predicting it is unnecessary is a HYPOTHESIS, and the withdrawal is TESTED by the s2 arm measuring the applet terminal WITHOUT the row)"
     echo "SUCCESSFUL-EXEC-LABEL-LIFECYCLE=$V_LC (UNRESOLVED retained: the P8 measured /proc confinement-block stands and is not repeated; the source contract records the expected kernel-managed post-exec state (the reset semantics) and the runtime cannot restore past a successful execve; the live confirmation is blocked by the confinement itself; the P6a discrepancy stays separate)"
     echo "WORKLOAD-CONTEXT-IDENTITY=$V_CTX (the committed context identity for the external-command execution: the admitted-exec channel + the audit-proven committed rows of the same composition; the probe's own attr report recorded verbatim)"
     echo "MCS-ISOLATION-PRESERVED=$V_ISO (the constraint and membership renders unchanged; the committed contexts carry the operation category)"

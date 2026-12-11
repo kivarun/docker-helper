@@ -71,15 +71,16 @@ r7_diag_retry_decision() { # $1=verdict-line $2=attempt $3=attempts [$4=guest-co
       ;;
   esac
   if [ $# -ge 4 ] && [ -f "$4" ]; then
-    # The guest's own failure terminals are the last console line; a
-    # killed boot ends mid-stream without one.
-    last="$(tail -c 2000 "$4" 2>/dev/null | grep -a . | tail -1 || true)"
-    case "$last" in
-      *"] FAILED: "*|*"] ERR rc="*)
-        printf 'terminate-script-failure\n'
-        return
-        ;;
-    esac
+    # The guest's own failure terminals are matched in the recent
+    # console window: the error trap appends the QEMU serial-log tail
+    # AFTER the guest output, so the terminal is frequently not the
+    # very last line. A killed boot still ends mid-stream without one.
+    # The terminal shape ([release-...]) is orchestrator-owned and does
+    # not occur in the serial console stream.
+    if tail -n 60 "$4" 2>/dev/null | grep -aqE '\] FAILED: |\] ERR rc=' 2>/dev/null; then
+      printf 'terminate-script-failure\n'
+      return
+    fi
   fi
   if [ "$attempt" -ge "$attempts" ]; then
     printf 'fail-no-verdict\n'

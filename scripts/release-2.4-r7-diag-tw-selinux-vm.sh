@@ -386,20 +386,22 @@ case "$R7_MODE" in
   # dontaudit release issued AFTER all module loads (the P8 order undid
   # the release with every subsequent semodule -i) on the ESTABLISHED
   # five-row ladder (the accepted P8 ladder WITHOUT the self-transition
-  # row, which the kernel source establishes is consumed at the committed
-  # transition and is therefore not on the fork-child re-exec path); the
-  # execution model is classified (builtins vs shell-managed applet
-  # dispatch vs separate-executable execution vs process creation vs
-  # in-domain re-exec) against the upstream kernel source contract
-  # (selinux_bprm_creds_for_exec consumes the exec SID; selinux_cred_prepare
-  # copies the whole task security struct; the no-transition path checks
-  # FILE__EXECUTE_NO_TRANS); the intended controlled external command is
-  # executed with attributable evidence (a COPY-staged static probe's own
-  # output and its ACTUAL exit status in the build result, the
-  # shell-managed external dispatch outcome, and the continued correctness
-  # of the accepted builtin-only fixture); the successful-exec security
-  # label lifecycle is a SOURCE-CONTRACT review (no repeat of the
-  # confinement-blocked /proc observation experiment); preserving
+  # row — the upstream v6.12 source analysis PREDICTS it is consumed at
+  # the committed transition, a HYPOTHESIS for the measured guest kernel
+  # that this round's measurements test, never a grant basis); the S2
+  # localization records a machine-readable prediction-support
+  # classification and the S3 diagnostic authorization is DERIVED from
+  # the measured boundary row-by-row (the bounded single-cause walk,
+  # each grant from a measured denial of the previous arm, the next
+  # boundary recorded verbatim; the walk stops fail-closed rather than
+  # granting speculatively); the intended controlled external command
+  # carries attributable evidence (the freestanding syscall-only
+  # probe's own output and its ACTUAL exit status in the build result,
+  # the shell-managed external dispatch outcome, and the continued
+  # correctness of the accepted builtin-only fixture); the
+  # successful-exec security label lifecycle is a HYPOTHESIS review
+  # (no repeat of the confinement-blocked /proc observation experiment,
+  # and a successful external execution does not resolve it); preserving
   # enforcing mode, both wrapper gates, the FIFO constraint and the full
   # negative space with byte-exact sha restoration and a
   # two-product-module store at closure; no permanent policy integration,

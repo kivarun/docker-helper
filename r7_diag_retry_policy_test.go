@@ -60,6 +60,15 @@ func TestR7DiagRetryPolicyDecision(t *testing.T) {
 			"", 3, 8,
 			"[release-2.4-f12p8] s2 loading module\n[release-2.4-f12p8] ERR rc=1 line=900 cmd=semodule",
 			"terminate-script-failure"},
+		{"no-verdict-failure-terminal-before-serial-tail-still-terminates",
+			"", 2, 8,
+			"[release-2.4-f12p9] S3: the external-command arm\n" +
+				"[release-2.4-f12p9] FAILED: the probe compile failed\n" +
+				"\n================ QEMU SERIAL LOG (last 80) ================\n" +
+				"Welcome to openSUSE Tumbleweed 20261209 - Kernel 7.3.8-1-default (ttyS0).\n" +
+				"tw-vm-uat login: \n" +
+				"============================================================",
+			"terminate-script-failure"},
 		{"no-verdict-retries-within-budget",
 			"", 2, 8, "", "retry"},
 		{"no-verdict-fails-closed-at-budget-end",
