@@ -930,9 +930,9 @@ phase_s2() {
   wait "$POLLER_PID" 2>/dev/null || true
   {
     echo '== the raw audit.log tail (ALL classes, the arm window) =='
-    { tail -c 300000 /var/log/audit/audit.log 2>/dev/null || true; } | { grep -a 'avc: *denied' || true; } | tail -60 || true
+    { tail -c 3000000 /var/log/audit/audit.log 2>/dev/null || true; } | { grep -a 'avc: *denied' || true; } | tail -400 || true
     echo '== the ausearch window =='
-    { ausearch -m avc -ts recent 2>/dev/null || true; } | tail -60 || true
+    { ausearch -m avc -ts recent 2>/dev/null || true; } | tail -400 || true
   } > "$EVIDENCE_DIR/p9-applet-exec-audit.txt"
   # the terminal evidence (the build output itself). The committed-context
   # transition/ctxid gates are NOT emitted here: the applet arm is a
@@ -1091,11 +1091,14 @@ phase_s3() {
   # derive the CIL row for a uniquely identified boundary.
   PROTECTIVE_RE='noatsecure|siginh|rlimitinh|ptrace|setexec|setcurrent|dyntransition|setkeycreate|setsockcreate'
   parse_boundary() { # $1=audit-file $2=outfile (perms|class|ttype rows, deduped)
-    grep -ahoE 'avc: *denied.*' "$1" 2>/dev/null \
-      | grep -a "scontext=system_u:system_r:$WL_DOMAIN" \
-      | sed -n 's/.*denied  *{\([^}]*\)}.*tcontext=system_u:object_r:\([^ :]*\):[^ ]* tclass=\([a-z_]*\).*/\1|\3|\2/p' \
-      | sed 's/  */ /g; s/^ //; s/ *|/|/g; s/| */|/g' \
-      | sort -u > "$2"
+    # every stage is guarded: an empty match must yield an EMPTY
+    # boundary file (the caller stops fail-closed), never a pipeline
+    # failure under pipefail
+    { grep -ahoE 'avc: *denied.*' "$1" 2>/dev/null || true; } \
+      | { grep -a "scontext=system_u:system_r:$WL_DOMAIN" || true; } \
+      | { sed -n 's/.*denied  *{\([^}]*\)}.*tcontext=system_u:object_r:\([^ :]*\):[^ ]* tclass=\([a-z_]*\).*/\1|\3|\2/p' || true; } \
+      | { sed 's/  */ /g; s/^ //; s/ *|/|/g; s/| */|/g' || true; } \
+      | { sort -u || true; } > "$2"
     return 0
   }
   derive_row() { # $1=boundary-file $2=outfile-cil $3=outfile-note; rc 0 = a unique in-scope row was derived
@@ -1199,9 +1202,9 @@ phase_s3() {
     # parse the measured boundary of this arm
     {
       echo '== the raw audit.log tail (ALL classes, the walk arm window) =='
-      { tail -c 300000 /var/log/audit/audit.log 2>/dev/null || true; } | { grep -a 'avc: *denied' || true; } | tail -60 || true
+      { tail -c 3000000 /var/log/audit/audit.log 2>/dev/null || true; } | { grep -a 'avc: *denied' || true; } | tail -400 || true
       echo '== the ausearch window =='
-      { ausearch -m avc -ts recent 2>/dev/null || true; } | tail -60 || true
+      { ausearch -m avc -ts recent 2>/dev/null || true; } | tail -400 || true
     } > "$EVIDENCE_DIR/p9-walk$WALK_N-exec-audit.txt"
     parse_boundary "$EVIDENCE_DIR/p9-walk$WALK_N-exec-audit.txt" "$EVIDENCE_DIR/p9-walk$WALK_N-boundary.txt"
     if [ ! -s "$EVIDENCE_DIR/p9-walk$WALK_N-boundary.txt" ]; then
@@ -1256,7 +1259,6 @@ phase_s3() {
     # the FULL attributable arm: the external fixture with the busy loop
     # gives the 2ms attr poller the multi-second window on the untraced
     # workload process for the committed-context identity gates.
-    write_fixture "$WS/ctx-p9-external" external p9-external p9-external
     chown -R "$PRINCIPAL:$PRINCIPAL" "$WS"
     POLLER_PID="$(start_attr_poller "$EVIDENCE_DIR/p9-external-attr-poller.txt" "$EVIDENCE_DIR/p9-external-attr-poller-diag.txt")"
     build_arm p9-external none external
