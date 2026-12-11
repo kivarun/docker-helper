@@ -433,6 +433,10 @@ write_fixture() {
       write_probe "$1" "$4"
       printf 'FROM alpine:3.24\nCOPY probe /probe\nRUN echo f12p9-stamp-%s\nRUN /probe; echo "probe-exit=$?"\nRUN /bin/true; echo "true-exit=$?"\nRUN i=0; while [ $i -lt 30000000 ]; do i=$((i+1)); done; echo f12p9-stamp-%s-loop-done\n' "$3" "$3" > "$1/Dockerfile"
       ;;
+    walkext)
+      write_probe "$1" "$4"
+      printf 'FROM alpine:3.24\nCOPY probe /probe\nRUN echo f12p9-walk-stamp-%s\nRUN /probe; echo "probe-exit=$?"\nRUN /bin/true; echo "true-exit=$?"\n' "$3" > "$1/Dockerfile"
+      ;;
     f12canon)
       printf 'FROM alpine:3.24\nRUN apk add --no-cache curl ca-certificates\nUSER 65534:65534\n' > "$1/Dockerfile"
       ;;
@@ -1188,29 +1192,28 @@ phase_s3() {
   }
 
   # --- the bounded walk ---
-  WALK_MAX=6
+  WALK_MAX=8
   WALK_N=0
   WALK_STATE=unreached
-  mkdir -p "$WS/ctx-p9-walk0"
-  write_probe "$WS/ctx-p9-walk0" p9-walk
   : > "$EVIDENCE_DIR/s3-walk-rows.txt"
   WALK_DONE=0
   while [ "$WALK_N" -lt "$WALK_MAX" ]; do
     WALK_N=$((WALK_N+1))
     say "S3: walk arm $WALK_N of $WALK_MAX"
-    mkdir -p "$WS/ctx-p9-walk$WALK_N"
-    cp "$WS/ctx-p9-walk0/probe" "$WS/ctx-p9-walk$WALK_N/probe"
-    printf 'FROM alpine:3.24\nCOPY probe /probe\nRUN /probe; echo "probe-exit=$?"\nRUN echo f12p9-walk-stamp-probe-done\n' > "$WS/ctx-p9-walk$WALK_N/Dockerfile"
-    build_arm "p9-walk$WALK_N" none none
-    # the walk fixture reuses the baseline Dockerfile shape only for the
-    # sampler cadence; the actual image is the short probe fixture built
-    # above. Record the arm outcome verbatim either way.
+    # the walk arms exercise the FULL external contract: the staged
+    # static probe AND the shell-managed busybox dispatch. A chain
+    # derived only from the probe fixture left the symlink-dispatched
+    # applets denied after the probe executed (the measured finding of
+    # the previous dispatch), so the walk's success condition requires
+    # BOTH legs.
+    build_arm "p9-walk$WALK_N" none walkext
     {
       echo "== walk arm $WALK_N (rc=$(arm_rc "p9-walk$WALK_N")) =="
       cat "$EVIDENCE_DIR/p9-walk$WALK_N.raw" 2>/dev/null || true
     } > "$EVIDENCE_DIR/p9-walk$WALK_N-outcome.txt"
     if grep -aq 'probe-exit=7' "$EVIDENCE_DIR/p9-walk$WALK_N.raw" 2>/dev/null \
-       && grep -aq 'f12p9-external-probe-executed' "$EVIDENCE_DIR/p9-walk$WALK_N.raw" 2>/dev/null; then
+       && grep -aq 'f12p9-external-probe-executed' "$EVIDENCE_DIR/p9-walk$WALK_N.raw" 2>/dev/null \
+       && grep -aq 'true-exit=0' "$EVIDENCE_DIR/p9-walk$WALK_N.raw" 2>/dev/null; then
       WALK_STATE=reached
       WALK_DONE=$WALK_N
       ev "s3-walk-arm$WALK_N" "the external command executed with attributable evidence (the probe output and its actual exit status 7 in the build result)"
@@ -1264,7 +1267,12 @@ phase_s3() {
     echo "-- the walk's relation to the v6.12 hypothesis --"
     case "$WALK_STATE" in
       reached)
-        echo 'the external command executed; every row of the chain was derived from a measured denial (the hypothesis may have been confirmed at a walk boundary only where the measured row named the predicted check — see the walk derivation records)'
+        echo 'the FULL external contract executed (the staged static probe AND the shell-managed dispatch); every row of the chain was derived from a measured denial'
+        if grep -aq 'execute_no_trans' "$EVIDENCE_DIR/s3-walk-rows.txt" 2>/dev/null; then
+          echo 'the predicted no-transition execution check WAS named by a measured boundary and granted on that measurement'
+        else
+          echo 'the predicted no-transition execution check (execute_no_trans) did NOT appear in the measured chain: the rows this guest kernel required were the ones recorded above — the v6.12 hypothesis is neither confirmed nor refuted by this chain; whether the kernel applies that check under an already-granted row is an unresolved source-review question, recorded as such'
+        fi
         ;;
       *)
         echo "the walk stopped at state=$WALK_STATE WITHOUT reaching the external execution; the measured progression and every derivation record are kept verbatim; NO speculative authorization was issued"
