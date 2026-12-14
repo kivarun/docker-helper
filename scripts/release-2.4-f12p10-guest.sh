@@ -1266,8 +1266,8 @@ phase_s3() {
   expect_match 'regression.external-probe-exit' "$(count_grep 'probe-exit=7' "$EVIDENCE_DIR/f12p10-regress-external.raw")"
   expect_match 'regression.external-true-exit' "$(count_grep 'true-exit=0' "$EVIDENCE_DIR/f12p10-regress-external.raw")"
   expect_match 'regression.external-loop-completed' "$(count_grep 'loop-done' "$EVIDENCE_DIR/f12p10-regress-external.raw")"
-  cat "$EVIDENCE_DIR/f12p10-regress-external-committed-transition.txt" 2>/dev/null || true
-  expect_match 'regression.committed-context-captured' "$(grep -acE 'current=' "$EVIDENCE_DIR/f12p10-regress-external-committed-transition.txt" 2>/dev/null || echo 0)"
+  cat "$EVIDENCE_DIR/f12p10-regress-external-committed-rows.txt" 2>/dev/null || true
+  expect_match 'regression.committed-context-captured' "$(grep -acE 'current=' "$EVIDENCE_DIR/f12p10-regress-external-committed-rows.txt" 2>/dev/null || echo 0)"
 
   # ---- the security-label lifecycle: NO new observation experiment ----
   {
@@ -1495,7 +1495,7 @@ phase_s4_summarize() {
     echo '== the post-canonical regression arms =='
     cat "$EVIDENCE_DIR/f12p10-regress-baseline-build-outcome.txt" 2>/dev/null || true
     cat "$EVIDENCE_DIR/f12p10-regress-external-build-outcome.txt" 2>/dev/null || true
-    cat "$EVIDENCE_DIR/f12p10-regress-external-committed-transition.txt" 2>/dev/null || true
+    cat "$EVIDENCE_DIR/f12p10-regress-external-committed-rows.txt" 2>/dev/null || true
     echo '== the lifecycle review =='
     cat "$EVIDENCE_DIR/f12p10-lifecycle-source-review.txt" 2>/dev/null || true
     echo '== the authority deltas + inventories =='
