@@ -575,8 +575,10 @@ run_suite release-2.4-f12p12-guest.sh F12P12_ R7-F12P12 f12p12-verdict-table.txt
    snaplabel.snapshotter-root-is-the-first-snapshots-dir
    snaplabel.inner-container-is-the-second-snapshots-dir
    snaplabel.two-level-chain-observed
+   snaplabel.runattempt-content-classified
    snaplabel.extracted-content-snap-type
    snaplabel.extracted-content-category-preserved
+   snaptype.category-preserved-on-runattempt-content
    snapstate.label-poller-scans
    snapstate.observed-opdirs
    snapstate.no-unexpected-content-plane-denial

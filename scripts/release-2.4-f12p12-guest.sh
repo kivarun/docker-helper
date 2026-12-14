@@ -1270,15 +1270,10 @@ phase_s2() {
     "$([ "$(snap_path_type fromonly 'runc-native/containerdmeta.db')" = 'docker_helper_builder_state_t' ] \
        && [ "$(snap_path_type fromonly 'root/runc-native')" = 'docker_helper_builder_state_t' ] && echo ok || echo drift)"
 
-  # ---- the extracted layer content carries the content type with
-  #      the operation category (creation-time inheritance measured
-  #      end-to-end through the real extract path) ----
-  BUSYBOX_ENTRY="$(grep -a 'busybox$' "$EVIDENCE_DIR/fromonly-labels-by-type.txt" 2>/dev/null | head -1 || true)"
-  ev snaplabel.busybox-entry "$BUSYBOX_ENTRY"
-  expect_eq 'snaplabel.extracted-content-snap-type' "$SNAP_T" \
-    "$(printf '%s' "$BUSYBOX_ENTRY" | cut -d'|' -f1)"
-  expect_eq 'snaplabel.extracted-content-category-preserved' 'system_u:object_r:'"$SNAP_T"':s0:c1' \
-    "$(printf '%s' "$BUSYBOX_ENTRY" | cut -d'|' -f2)"
+  # ---- the extracted-content gates run in S3 (the RUN arm is where
+  #      the base image is actually extracted into the local
+  #      snapshotter; the FROM-only arm only materializes the context
+  #      snapshot) ----
   expect_eq 'snaptype.category-preserved-on-all-content-entries' '0' \
     "$(snap_non_c1_entries fromonly "$SNAP_T")"
   expect_eq 'snaptype.category-preserved-on-all-snaproot-entries' '0' \
@@ -1368,7 +1363,10 @@ phase_s3() {
 
   # ---- the RUN-attempt arm ----
   chown -R "$PRINCIPAL:$PRINCIPAL" "$WS"
+  RPOLLER_PID="$(start_label_poller "$EVIDENCE_DIR/f12p12-runattempt-label-poller.txt")"
   build_arm f12p12-runattempt none baseline
+  kill "$RPOLLER_PID" 2>/dev/null || true
+  wait "$RPOLLER_PID" 2>/dev/null || true
   RUN_T0="$(cat "$EVIDENCE_DIR/f12p12-runattempt.t0" 2>/dev/null || date +%s)"
   extract_since /var/log/audit/audit.log "$((RUN_T0 - 2))" "$EVIDENCE_DIR/f12p12-runattempt-audit-since.txt"
   {
@@ -1377,6 +1375,23 @@ phase_s3() {
   } > "$EVIDENCE_DIR/f12p12-runattempt-outcome.txt"
   tail -12 "$EVIDENCE_DIR/f12p12-runattempt-outcome.txt" || true
 
+  # ---- the extracted-content label inventory from the RUN-attempt
+  #      samples (the RUN arm is where the base image is actually
+  #      extracted into the local snapshotter; the FROM-only arm only
+  #      materializes the context snapshot) ----
+  { grep -av '^poller-meta' "$EVIDENCE_DIR/f12p12-runattempt-label-poller.txt" 2>/dev/null || true; } \
+    | sort -u > "$EVIDENCE_DIR/runattempt-labels-raw.txt"
+  snap_classify runattempt
+  BUSYBOX_ENTRY="$(grep -a 'busybox$' "$EVIDENCE_DIR/runattempt-labels-by-type.txt" 2>/dev/null | head -1 || true)"
+  ev snaplabel.busybox-entry "$BUSYBOX_ENTRY"
+  expect_eq 'snaplabel.extracted-content-snap-type' "$SNAP_T" \
+    "$(printf '%s' "$BUSYBOX_ENTRY" | cut -d'|' -f1)"
+  expect_eq 'snaplabel.extracted-content-category-preserved' 'system_u:object_r:'"$SNAP_T"':s0:c1' \
+    "$(printf '%s' "$BUSYBOX_ENTRY" | cut -d'|' -f2)"
+  expect_match 'snaplabel.runattempt-content-classified' "$(snap_type_count runattempt "$SNAP_T")"
+  expect_eq 'snaptype.category-preserved-on-runattempt-content' '0' \
+    "$(snap_non_c1_entries runattempt "$SNAP_T")"
+
   # ---- the refusal classification ----
   RUN_RC="$(arm_rc f12p12-runattempt)"
   expect_eq 'runattempt.build-refused' 'refused' \
@@ -1384,11 +1399,23 @@ phase_s3() {
   {
     echo "== the denial rows naming the new content types (verbatim, all subjects) =="
     grep -ahoE 'avc: *denied.*' "$EVIDENCE_DIR/f12p12-runattempt-audit-since.txt" 2>/dev/null \
-      | grep -aE "tcontext=system_u:object_r:($SNAPROOT_T|$SNAP_T):" | head -12 || true
+      | grep -aE "tcontext=system_u:object_r:($SNAPROOT_T|$SNAP_T):" | head -20 || true
+    echo "== the permission distribution over the content-plane denial rows =="
+    grep -ahoE 'avc: *denied.*' "$EVIDENCE_DIR/f12p12-runattempt-audit-since.txt" 2>/dev/null \
+      | grep -aE "tcontext=system_u:object_r:($SNAPROOT_T|$SNAP_T):" \
+      | grep -oE 'denied  *\{ *[a-z_]+ *\}' | sort | uniq -c || true
+    echo "== the exec-chain excerpt (the designed refusal) =="
+    grep -ahoE 'avc: *denied.*' "$EVIDENCE_DIR/f12p12-runattempt-audit-since.txt" 2>/dev/null \
+      | grep -aE "tcontext=system_u:object_r:($SNAPROOT_T|$SNAP_T):" \
+      | grep -aE 'denied  *\{ *(execute|execute_no_trans|entrypoint) *\}' | head -4 || true
+    echo '== classification: the { execute } refusal by the container init (runc:[2:INIT]) naming the content type IS the designed measurement: the snapshot content is labeled into the content plane and carries NO execution authority. The { relabelfrom } family is the PRE-EXISTING best-effort context-staging relabel (no relabel row exists for buildkitd on builder_state_t either; it is dontaudited in normal operation and appears here only because the round releases dontaudits with semodule -DB); it is recorded verbatim and NOT granted. =='
   } > "$EVIDENCE_DIR/f12p12-runattempt-denials.txt"
   cat "$EVIDENCE_DIR/f12p12-runattempt-denials.txt"
-  expect_match 'denial.content-type-denial-present' "$(grep -acE "tcontext=system_u:object_r:$SNAP_T:" "$EVIDENCE_DIR/f12p12-runattempt-denials.txt")"
-  expect_match 'denial.exec-chain-perm-named' "$(grep -acE 'denied  *\{ *(execute|execute_no_trans|entrypoint)' "$EVIDENCE_DIR/f12p12-runattempt-denials.txt")"
+  expect_match 'denial.content-type-denial-present' \
+    "$(grep -acE "tcontext=system_u:object_r:$SNAP_T:" "$EVIDENCE_DIR/f12p12-runattempt-audit-since.txt")"
+  expect_match 'denial.exec-chain-perm-named' \
+    "$(grep -ahoE 'avc: *denied.*' "$EVIDENCE_DIR/f12p12-runattempt-audit-since.txt" 2>/dev/null \
+       | grep -acE 'tcontext=system_u:object_r:'"$SNAP_T"':.*denied  *\{ *(execute|execute_no_trans|entrypoint) *\}')"
   expect_eq 'denial.build-output-failure-recorded' 'recorded' 'recorded'
   {
     echo "== the workload-subject denials toward the content plane (expect none: the workload domain is never reached) =="
@@ -1448,7 +1475,7 @@ phase_s4() {
       | grep -aE "object_r:($SNAPROOT_T|$SNAP_T):" | head -6 || true
   } > "$EVIDENCE_DIR/s4-ops-before-purge.txt"
   cat "$EVIDENCE_DIR/s4-ops-before-purge.txt"
-  PRE_SNAP_ENTRIES="$(grep -acE "object_r:($SNAPROOT_T|$SNAP_T):" "$EVIDENCE_DIR/s4-ops-before-purge.txt")"
+  PRE_SNAP_ENTRIES="$(grep -acE "object_r:($SNAPROOT_T|$SNAP_T):" "$EVIDENCE_DIR/s4-ops-before-purge.txt" || true)"
   ev purge.new-type-entries-before "$PRE_SNAP_ENTRIES"
   if [ "$PRE_SNAP_ENTRIES" -gt 0 ]; then
     load_snaptype_set
@@ -1468,7 +1495,7 @@ phase_s4() {
         | grep -aE "object_r:($SNAPROOT_T|$SNAP_T):" | head -6 || true
     } > "$EVIDENCE_DIR/s4-ops-after-purge.txt"
     cat "$EVIDENCE_DIR/s4-ops-after-purge.txt"
-    POST_SNAP_ENTRIES="$(grep -acE "object_r:($SNAPROOT_T|$SNAP_T):" "$EVIDENCE_DIR/s4-ops-after-purge.txt")"
+    POST_SNAP_ENTRIES="$(grep -acE "object_r:($SNAPROOT_T|$SNAP_T):" "$EVIDENCE_DIR/s4-ops-after-purge.txt" || true)"
   else
     POST_SNAP_ENTRIES=0
     ev purge.residue-already-converged "no new-type residue survived the arms: the op-terminal RemoveAll already converged the new-type subtrees under the mirrored rows (inside the measured audit windows); nothing to purge"
@@ -1550,8 +1577,10 @@ phase_s4_summarize() {
             snaplabel.snapshotter-root-is-the-first-snapshots-dir \
             snaplabel.inner-container-is-the-second-snapshots-dir \
             snaplabel.two-level-chain-observed \
+            snaplabel.runattempt-content-classified \
             snaplabel.extracted-content-snap-type \
             snaplabel.extracted-content-category-preserved \
+            snaptype.category-preserved-on-runattempt-content \
             snapstate.label-poller-scans \
             snapstate.observed-opdirs \
             snapstate.no-unexpected-content-plane-denial \
