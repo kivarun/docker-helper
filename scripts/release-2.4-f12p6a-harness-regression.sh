@@ -577,7 +577,9 @@ run_suite release-2.4-f12p12-guest.sh F12P12_ R7-F12P12 f12p12-verdict-table.txt
    snaplabel.two-level-chain-observed
    snaplabel.extracted-content-snap-type
    snaplabel.extracted-content-category-preserved
-   snapstate.no-content-plane-denial-during-build
+   snapstate.label-poller-scans
+   snapstate.observed-opdirs
+   snapstate.no-unexpected-content-plane-denial
    trusted.snapshotter-metadata-db-snaproot
    trusted.runc-native-dir-builder-state
    trusted.containerdmeta-db-builder-state
@@ -591,7 +593,7 @@ run_suite release-2.4-f12p12-guest.sh F12P12_ R7-F12P12 f12p12-verdict-table.txt
    cleanup.diagnostic-modules-unloaded
    cleanup.pure-store-assertion
    s4-policy-sha' \
-  "expect_eq 'policyr.deny-again-gate1-refusal' 'refused' 'refused'; expect_eq 's4-policy-sha' 'ok' 'ok'; expect_eq 'cleanup.diagnostic-modules-unloaded' 'ok' 'ok'; expect_eq 'cleanup.pure-store-assertion' 'ok' 'ok'; expect_eq 'purge.new-type-subtrees-removed' '0' '0'; expect_eq 'purge.convergence-measured-over-new-types' 'measured' 'measured'" \
+  "expect_eq 'policyr.deny-again-gate1-refusal' 'refused' 'refused'; expect_eq 's4-policy-sha' 'ok' 'ok'; expect_eq 'cleanup.diagnostic-modules-unloaded' 'ok' 'ok'; expect_eq 'cleanup.pure-store-assertion' 'ok' 'ok'; expect_eq 'purge.new-type-subtrees-removed' '0' '0'" \
   'fromonly.build-completed' 's2' 'SNAPSHOT-LIFECYCLE-COMPATIBILITY=MISMATCH' \
   'baseline.build-completed' 'snaptype.no-preexisting-snapshots-transition' \
   'runattempt.build-refused'

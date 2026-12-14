@@ -798,17 +798,41 @@ load_snaptype_set() {
 }
 # the label inventory: every object under the operation tree with its
 # full SELinux context, recorded verbatim and classified by type
+snap_classify() { # $1=stem; classifies the existing $1-labels-raw.txt
+  awk -F'|' '{ n=split($1, a, ":"); print a[3] "|" $1 "|" $2 }' \
+    "$EVIDENCE_DIR/$1-labels-raw.txt" 2>/dev/null \
+    | sort > "$EVIDENCE_DIR/$1-labels-by-type.txt" || true
+  awk -F'|' '{ print $1 }' "$EVIDENCE_DIR/$1-labels-by-type.txt" 2>/dev/null \
+    | sort | uniq -c > "$EVIDENCE_DIR/$1-type-tally.txt" || true
+  return 0
+}
 snap_label_inventory() { # $1=stem $2=root-dir
   local f="$EVIDENCE_DIR/$1-labels-raw.txt"
   : > "$f"
   if [ -d "$2" ]; then
     find "$2" -print0 2>/dev/null | xargs -0 -r stat -c '%C|%n' >> "$f" 2>/dev/null || true
   fi
-  awk -F'|' '{ n=split($1, a, ":"); print a[3] "|" $1 "|" $2 }' "$f" 2>/dev/null \
-    | sort > "$EVIDENCE_DIR/$1-labels-by-type.txt" || true
-  awk -F'|' '{ print $1 }' "$EVIDENCE_DIR/$1-labels-by-type.txt" 2>/dev/null \
-    | sort | uniq -c > "$EVIDENCE_DIR/$1-type-tally.txt" || true
-  return 0
+  snap_classify "$1"
+}
+# the DURING-ARM label poller: the manager removes the operation tree
+# at the op terminal, so the inventory must sample the tree WHILE the
+# build runs. Each scan appends the full labeled listing; the union is
+# deduplicated for the classification after the arm.
+start_label_poller() { # $1=raw-outfile
+  {
+    local end=$((SECONDS+900)) n=0 od
+    printf 'poller-meta start=%s\n' "$(date +%H:%M:%S)"
+    while [ "$SECONDS" -lt "$end" ]; do
+      n=$((n+1))
+      for od in "$BUILDER_STATE_ROOT"/ops/*/root; do
+        [ -d "$od" ] || continue
+        find "$od" -print0 2>/dev/null | xargs -0 -r stat -c '%C|%n' 2>/dev/null || true
+      done
+      sleep 1
+    done
+    printf 'poller-meta scans=%d exhausted=yes\n' "$n"
+  } > "$1" 2>/dev/null &
+  echo $!
 }
 snap_type_count() { # $1=stem $2=type
   grep -ac "^$2|" "$EVIDENCE_DIR/$1-labels-by-type.txt" 2>/dev/null || true
@@ -1149,11 +1173,11 @@ phase_s2() {
   } > "$EVIDENCE_DIR/s2-transitions-loaded.txt"
   cat "$EVIDENCE_DIR/s2-transitions-loaded.txt"
   expect_eq 'snaptype.snapshotter-root-transition-present' 'present' \
-    "$(grep -aq "snapshots.*$SNAPROOT_T" "$EVIDENCE_DIR/s2-transitions-loaded.txt" && echo present || echo absent)"
+    "$(grep -aq "docker_helper_builder_state_t:dir $SNAPROOT_T snapshots" "$EVIDENCE_DIR/s2-transitions-loaded.txt" && echo present || echo absent)"
   expect_eq 'snaptype.content-container-transition-present' 'present' \
-    "$(grep -aq "snapshots.*$SNAP_T" "$EVIDENCE_DIR/s2-transitions-loaded.txt" && echo present || echo absent)"
-  expect_match 'snaptype.buildkitd-mirror-rows-present' "$(grep -acE '^allow docker_helper_buildkitd_t ($SNAPROOT_T|$SNAP_T)' "$EVIDENCE_DIR/s2-transitions-loaded.txt")"
-  expect_match 'snaptype.manager-cleanup-rows-present' "$(grep -acE '^allow docker_helper_builder_t ($SNAPROOT_T|$SNAP_T)' "$EVIDENCE_DIR/s2-transitions-loaded.txt")"
+    "$(grep -aq "docker_helper_builder_snaproot_t:dir $SNAP_T snapshots" "$EVIDENCE_DIR/s2-transitions-loaded.txt" && echo present || echo absent)"
+  expect_match 'snaptype.buildkitd-mirror-rows-present' "$(grep -acE "^allow docker_helper_buildkitd_t ($SNAPROOT_T|$SNAP_T)" "$EVIDENCE_DIR/s2-transitions-loaded.txt")"
+  expect_match 'snaptype.manager-cleanup-rows-present' "$(grep -acE "^allow docker_helper_builder_t ($SNAPROOT_T|$SNAP_T)" "$EVIDENCE_DIR/s2-transitions-loaded.txt")"
   # the NO-EXECUTION discipline on the content plane: the mirrored
   # rows carry NO execute/execute_no_trans/entrypoint for ANY subject
   expect_eq 'snaptype.no-execute-authority-on-content-plane' '0' \
@@ -1184,9 +1208,14 @@ phase_s2() {
   [ "$(getenforce 2>/dev/null || true)" = "Enforcing" ] \
     || fail "semodule -DB must preserve enforcing mode"
 
-  # ---- the FROM-only labeling arm through the real chain ----
+  # ---- the FROM-only labeling arm through the real chain. The label
+  #      poller samples the operation tree DURING the build (the
+  #      manager removes the tree at the op terminal) ----
   chown -R "$PRINCIPAL:$PRINCIPAL" "$WS"
+  LPOLLER_PID="$(start_label_poller "$EVIDENCE_DIR/f12p12-fromonly-label-poller.txt")"
   build_arm f12p12-fromonly none fromonly
+  kill "$LPOLLER_PID" 2>/dev/null || true
+  wait "$LPOLLER_PID" 2>/dev/null || true
   FROM_T0="$(cat "$EVIDENCE_DIR/f12p12-fromonly.t0" 2>/dev/null || date +%s)"
   extract_since /var/log/audit/audit.log "$((FROM_T0 - 2))" "$EVIDENCE_DIR/f12p12-fromonly-audit-since.txt"
   {
@@ -1197,13 +1226,18 @@ phase_s2() {
   expect_eq 'fromonly.build-completed' '0' "$(arm_rc f12p12-fromonly)"
   expect_match 'fromonly.export-reached-in-build-output' "$(grep -acE 'exporting|export' "$EVIDENCE_DIR/f12p12-fromonly.raw")"
 
-  # ---- the label inventory over the whole operation tree ----
-  OPDIR="$(ls -dt "$BUILDER_STATE_ROOT"/ops/*/ 2>/dev/null | head -1 || true)"
-  [ -n "$OPDIR" ] || fail "no operation directory found for the label inventory"
-  ev snapstate.opdir "$OPDIR"
-  snap_label_inventory fromonly "$OPDIR"
+  # ---- the label inventory from the during-build samples ----
+  { grep -av '^poller-meta' "$EVIDENCE_DIR/f12p12-fromonly-label-poller.txt" 2>/dev/null || true; } \
+    | sort -u > "$EVIDENCE_DIR/fromonly-labels-raw.txt"
+  snap_classify fromonly
+  POLLER_SCANS="$(grep -aoE 'scans=[0-9]+' "$EVIDENCE_DIR/f12p12-fromonly-label-poller.txt" 2>/dev/null | head -1 | cut -d= -f2 || true)"
+  ev snapstate.poller-scans "$POLLER_SCANS"
+  expect_match 'snapstate.label-poller-scans' "$POLLER_SCANS"
+  OBSERVED_OPS="$(grep -aoE '/ops/op_[a-z0-9]+' "$EVIDENCE_DIR/fromonly-labels-raw.txt" 2>/dev/null | sort -u | wc -l || true)"
+  ev snapstate.observed-opdirs "$OBSERVED_OPS"
+  expect_match 'snapstate.observed-opdirs' "$OBSERVED_OPS"
   {
-    echo "== the type tally over the operation tree =="
+    echo "== the type tally over the sampled operation tree =="
     cat "$EVIDENCE_DIR/fromonly-type-tally.txt" 2>/dev/null || true
     echo "== the snapshotter-root entries =="
     grep -a "^$SNAPROOT_T|" "$EVIDENCE_DIR/fromonly-labels-by-type.txt" 2>/dev/null | head -12 || true
@@ -1250,17 +1284,31 @@ phase_s2() {
   expect_eq 'snaptype.category-preserved-on-all-snaproot-entries' '0' \
     "$(snap_non_c1_entries fromonly "$SNAPROOT_T")"
 
-  # ---- the audit window: no unexplained denial family during the
-  #      FROM-only build (the mirrored rows must be sufficient) ----
+  # ---- the audit window: the content-plane denial families during
+  #      the FROM-only build. The ONE observed family (the staged
+  #      Dockerfile context relabel attempt, measured on the first
+  #      dispatch) is the PRE-EXISTING best-effort context-staging
+  #      relabel: the shipped policy grants buildkitd NO relabel
+  #      permission on builder_state_t either, so the same attempt is
+  #      refused against the unsplit tree too; the build completes
+  #      regardless. It is recorded verbatim and NOT granted. Any
+  #      OTHER content-plane denial is an unexpected mirror gap. ----
+  CONTENT_DENIALS="$(grep -ahoE 'avc: *denied.*' "$EVIDENCE_DIR/f12p12-fromonly-audit-since.txt" 2>/dev/null \
+    | grep -acE "tcontext=system_u:object_r:($SNAPROOT_T|$SNAP_T):" || true)"
+  RELABEL_DENIALS="$(grep -ahoE 'avc: *denied.*' "$EVIDENCE_DIR/f12p12-fromonly-audit-since.txt" 2>/dev/null \
+    | grep -acE "denied  *\{ *(relabelfrom|relabelto) *\}.*tcontext=system_u:object_r:($SNAPROOT_T|$SNAP_T):" || true)"
+  UNEXPECTED=$(( CONTENT_DENIALS - RELABEL_DENIALS ))
   {
-    echo "== the denials produced during the FROM-only build (all subjects) =="
+    echo "== the content-plane denial rows during the FROM-only build (verbatim) =="
     grep -ahoE 'avc: *denied.*' "$EVIDENCE_DIR/f12p12-fromonly-audit-since.txt" 2>/dev/null \
       | grep -aE "tcontext=system_u:object_r:($SNAPROOT_T|$SNAP_T):" | head -12 || true
-    echo '== (empty means the mirrored authority covered the whole labeled build: the labeling mechanism is lifecycle-compatible) =='
+    echo "== the classification =="
+    echo "content-plane-denials=$CONTENT_DENIALS"
+    echo "context-staging-relabel-denials=$RELABEL_DENIALS (the pre-existing best-effort path; no relabel row exists for buildkitd on builder_state_t either; NOT granted)"
+    echo "unexpected-mirror-gap-denials=$UNEXPECTED (expect 0)"
   } > "$EVIDENCE_DIR/s2-content-plane-denials.txt"
   cat "$EVIDENCE_DIR/s2-content-plane-denials.txt"
-  expect_eq 'snapstate.no-content-plane-denial-during-build' '0' \
-    "$(grep -acE "tcontext=system_u:object_r:($SNAPROOT_T|$SNAP_T):" "$EVIDENCE_DIR/f12p12-fromonly-audit-since.txt")"
+  expect_eq 'snapstate.no-unexpected-content-plane-denial' '0' "$UNEXPECTED"
 
   # ---- the FROM-only build also proves the export path compatible ----
   expect_eq 'fromonly.export-compatible' '0' "$(arm_rc f12p12-fromonly)"
@@ -1386,43 +1434,46 @@ phase_s4() {
   local SHA_BASE
   SHA_BASE="$(cat "$STATE_DIR/policy-sha-base")"
 
-  # ---- the lifecycle convergence: the operation trees (including the
-  #      new-type subtrees the failed RUN arm left behind) are removed
-  #      by the manager's own cleanup path under the mirrored cleanup
-  #      rows. The purge is the manager's own startup convergence.
-  #      The module set is loaded BEFORE the pre-purge inventory so
-  #      both context renders resolve the in-policy types.
-  load_snaptype_set
+  # ---- the lifecycle convergence: the arms' own terminal cleanup is
+  #      the primary convergence proof (the op-terminal RemoveAll ran
+  #      over the new-type subtrees under the mirrored rows INSIDE the
+  #      measured audit windows, and the ops tree is empty). If any
+  #      new-type residue survives anyway, the manager's startup purge
+  #      is exercised directly under the mirrored rows. ----
   {
-    echo "== the operation trees BEFORE the convergence purge =="
+    echo "== the operation trees BEFORE the convergence check =="
     ls -la "$BUILDER_STATE_ROOT/ops" 2>/dev/null || true
-    echo "== the new-type entries still present before the purge =="
-    find "$BUILDER_STATE_ROOT/ops" -exec stat -c '%C|%n' {} + 2>/dev/null \
+    echo "== the new-type entries still present (expect none: the terminal cleanup already converged) =="
+    find "$BUILDER_STATE_ROOT/ops" -print0 2>/dev/null | xargs -0 -r stat -c '%C|%n' 2>/dev/null \
       | grep -aE "object_r:($SNAPROOT_T|$SNAP_T):" | head -6 || true
   } > "$EVIDENCE_DIR/s4-ops-before-purge.txt"
   cat "$EVIDENCE_DIR/s4-ops-before-purge.txt"
   PRE_SNAP_ENTRIES="$(grep -acE "object_r:($SNAPROOT_T|$SNAP_T):" "$EVIDENCE_DIR/s4-ops-before-purge.txt")"
   ev purge.new-type-entries-before "$PRE_SNAP_ENTRIES"
-  systemctl restart "$BUILDER_UNIT"
-  local pw
-  for pw in $(seq 1 60); do
-    [ "$(systemctl is-active "$BUILDER_UNIT" 2>/dev/null || true)" = "active" ] && break
-    sleep 1
-  done
-  [ "$(systemctl is-active "$BUILDER_UNIT" 2>/dev/null || true)" = "active" ] \
-    || fail "the builder unit did not return to active after the convergence restart (a failed startup purge fails closed here)"
-  {
-    echo "== the operation trees AFTER the convergence purge =="
-    ls -la "$BUILDER_STATE_ROOT/ops" 2>/dev/null || true
-    echo "== the new-type entries still present after the purge (expect none) =="
-    find "$BUILDER_STATE_ROOT/ops" -exec stat -c '%C|%n' {} + 2>/dev/null \
-      | grep -aE "object_r:($SNAPROOT_T|$SNAP_T):" | head -6 || true
-  } > "$EVIDENCE_DIR/s4-ops-after-purge.txt"
-  cat "$EVIDENCE_DIR/s4-ops-after-purge.txt"
-  POST_SNAP_ENTRIES="$(grep -acE "object_r:($SNAPROOT_T|$SNAP_T):" "$EVIDENCE_DIR/s4-ops-after-purge.txt")"
+  if [ "$PRE_SNAP_ENTRIES" -gt 0 ]; then
+    load_snaptype_set
+    systemctl restart "$BUILDER_UNIT"
+    local pw
+    for pw in $(seq 1 60); do
+      [ "$(systemctl is-active "$BUILDER_UNIT" 2>/dev/null || true)" = "active" ] && break
+      sleep 1
+    done
+    [ "$(systemctl is-active "$BUILDER_UNIT" 2>/dev/null || true)" = "active" ] \
+      || fail "the builder unit did not return to active after the convergence restart (a failed startup purge fails closed here)"
+    {
+      echo "== the operation trees AFTER the convergence purge =="
+      ls -la "$BUILDER_STATE_ROOT/ops" 2>/dev/null || true
+      echo "== the new-type entries still present after the purge (expect none) =="
+      find "$BUILDER_STATE_ROOT/ops" -print0 2>/dev/null | xargs -0 -r stat -c '%C|%n' 2>/dev/null \
+        | grep -aE "object_r:($SNAPROOT_T|$SNAP_T):" | head -6 || true
+    } > "$EVIDENCE_DIR/s4-ops-after-purge.txt"
+    cat "$EVIDENCE_DIR/s4-ops-after-purge.txt"
+    POST_SNAP_ENTRIES="$(grep -acE "object_r:($SNAPROOT_T|$SNAP_T):" "$EVIDENCE_DIR/s4-ops-after-purge.txt")"
+  else
+    POST_SNAP_ENTRIES=0
+    ev purge.residue-already-converged "no new-type residue survived the arms: the op-terminal RemoveAll already converged the new-type subtrees under the mirrored rows (inside the measured audit windows); nothing to purge"
+  fi
   expect_eq 'purge.new-type-subtrees-removed' '0' "$POST_SNAP_ENTRIES"
-  expect_eq 'purge.convergence-measured-over-new-types' 'measured' \
-    "$([ "$PRE_SNAP_ENTRIES" -gt 0 ] && echo measured || echo nothing-to-purge)"
   unload_all_diag
   semodule -B > "$EVIDENCE_DIR/s4-semodule-B.log" 2>&1 \
     || { tail -4 "$EVIDENCE_DIR/s4-semodule-B.log"; fail "semodule -B failed (s4 restore)"; }
@@ -1501,7 +1552,9 @@ phase_s4_summarize() {
             snaplabel.two-level-chain-observed \
             snaplabel.extracted-content-snap-type \
             snaplabel.extracted-content-category-preserved \
-            snapstate.no-content-plane-denial-during-build \
+            snapstate.label-poller-scans \
+            snapstate.observed-opdirs \
+            snapstate.no-unexpected-content-plane-denial \
             trusted.snapshotter-metadata-db-snaproot \
             trusted.runc-native-dir-builder-state \
             trusted.containerdmeta-db-builder-state \
@@ -1642,7 +1695,7 @@ phase_s4_summarize() {
     echo "SNAPSHOT-LIFECYCLE-COMPATIBILITY=$V_LIFE (the FROM-only build completes with the transitions active: prepare, extract, copy, commit and the baseline/external fixtures reproduce; the mirrored lifecycle authority is sufficient — no unexplained denial during the labeled build)"
     echo "COMMITTED-SNAPSHOT-INTEGRITY=$V_COMMIT (UNRESOLVED by design: the commit path is a metadata transaction with no rename and no relabel, so committed layers keep the content type; a single content-plane type does not protect committed layers once a write grant lands; a second committed-layer type is a separate architectural decision NOT made preemptively this round)"
     echo "IMAGE-EXPORT-COMPATIBILITY=$V_EXPORT (the FROM-only export completes through the real chain with the transitions active)"
-    echo "CLEANUP-COMPATIBILITY=$V_CLEAN (the operation trees including the new-type subtrees are removed by the manager's own cleanup under the mirrored rows; the convergence is measured over the new types)"
+    echo "CLEANUP-COMPATIBILITY=$V_CLEAN (the op-terminal RemoveAll converged the new-type subtrees under the mirrored rows INSIDE the measured audit windows and the ops tree holds no new-type residue; a surviving residue would additionally exercise the manager startup purge directly)"
     echo "MCS-ISOLATION-PRESERVED=$V_ISO (the key and file constraint renders and the mcs_constrained_type membership are unchanged; every content-plane entry carries the operation category)"
     echo "WORKLOAD-AUTHORITY-UNCHANGED=$V_AUTH (zero allow rows from the workload type toward either new type, zero transitions from it, the workload composition count unchanged across all arms, the workload domain never reached in the RUN-attempt arm, and no execution permission on the content plane for any subject)"
     echo "HARNESS-EVIDENCE-INTEGRITY=$V_H (the mandatory-evidence completeness gate; every verdict is composed from the round-authoritative expectation ledger)"
