@@ -824,11 +824,13 @@ start_label_poller() { # $1=raw-outfile
     printf 'poller-meta start=%s\n' "$(date +%H:%M:%S)"
     while [ "$SECONDS" -lt "$end" ]; do
       n=$((n+1))
+      printf '--- scan %d t=%s ops=[%s]\n' "$n" "$(date +%H:%M:%S)" \
+        "$(ls "$BUILDER_STATE_ROOT/ops" 2>/dev/null | tr '\n' ' ' || true)"
       for od in "$BUILDER_STATE_ROOT"/ops/*/root; do
         [ -d "$od" ] || continue
         find "$od" -print0 2>/dev/null | xargs -0 -r stat -c '%C|%n' 2>/dev/null || true
       done
-      sleep 1
+      sleep 0.5
     done
     printf 'poller-meta scans=%d exhausted=yes\n' "$n"
   } > "$1" 2>/dev/null &
@@ -1210,7 +1212,9 @@ phase_s2() {
 
   # ---- the FROM-only labeling arm through the real chain. The label
   #      poller samples the operation tree DURING the build (the
-  #      manager removes the tree at the op terminal) ----
+  #      manager removes the tree at the op terminal); if a first arm
+  #      finishes faster than the poller's first useful scan, one
+  #      retry arm re-measures the inventory ----
   chown -R "$PRINCIPAL:$PRINCIPAL" "$WS"
   LPOLLER_PID="$(start_label_poller "$EVIDENCE_DIR/f12p12-fromonly-label-poller.txt")"
   build_arm f12p12-fromonly none fromonly
@@ -1226,13 +1230,27 @@ phase_s2() {
   expect_eq 'fromonly.build-completed' '0' "$(arm_rc f12p12-fromonly)"
   expect_match 'fromonly.export-reached-in-build-output' "$(grep -acE 'exporting|export' "$EVIDENCE_DIR/f12p12-fromonly.raw")"
 
-  # ---- the label inventory from the during-build samples ----
+  : > "$EVIDENCE_DIR/fromonly-labels-raw.txt"
   { grep -av '^poller-meta' "$EVIDENCE_DIR/f12p12-fromonly-label-poller.txt" 2>/dev/null || true; } \
-    | sort -u > "$EVIDENCE_DIR/fromonly-labels-raw.txt"
+    | sort -u >> "$EVIDENCE_DIR/fromonly-labels-raw.txt"
+  if ! grep -aq '|/var/lib/docker-helper-builder/ops/' "$EVIDENCE_DIR/fromonly-labels-raw.txt"; then
+    ev snapstate.inventory-retry "the first arm's poller sampled no operation tree (the scan markers in the poller capture show what it saw); one retry arm re-measures the inventory"
+    LPOLLER_PID="$(start_label_poller "$EVIDENCE_DIR/f12p12-fromonly2-label-poller.txt")"
+    build_arm f12p12-fromonly none fromonly
+    kill "$LPOLLER_PID" 2>/dev/null || true
+    wait "$LPOLLER_PID" 2>/dev/null || true
+    FROM_T0="$(cat "$EVIDENCE_DIR/f12p12-fromonly.t0" 2>/dev/null || date +%s)"
+    extract_since /var/log/audit/audit.log "$((FROM_T0 - 2))" "$EVIDENCE_DIR/f12p12-fromonly-audit-since.txt"
+    expect_eq 'fromonly.build-completed' '0' "$(arm_rc f12p12-fromonly)"
+    { grep -av '^poller-meta' "$EVIDENCE_DIR/f12p12-fromonly2-label-poller.txt" 2>/dev/null || true; } \
+      | sort -u >> "$EVIDENCE_DIR/fromonly-labels-raw.txt"
+  fi
   snap_classify fromonly
-  POLLER_SCANS="$(grep -aoE 'scans=[0-9]+' "$EVIDENCE_DIR/f12p12-fromonly-label-poller.txt" 2>/dev/null | head -1 | cut -d= -f2 || true)"
+  POLLER_SCANS="$(grep -ahoE 'scans=[0-9]+' "$EVIDENCE_DIR/f12p12-fromonly-label-poller.txt" "$EVIDENCE_DIR/f12p12-fromonly2-label-poller.txt" 2>/dev/null | head -1 | cut -d= -f2 || true)"
+  POLLER_SCANS="${POLLER_SCANS:-0}"
   ev snapstate.poller-scans "$POLLER_SCANS"
-  expect_match 'snapstate.label-poller-scans' "$POLLER_SCANS"
+  expect_eq 'snapstate.label-poller-scans-positive' 'positive' \
+    "$([ "${POLLER_SCANS:-0}" -gt 0 ] 2>/dev/null && echo positive || echo zero)"
   OBSERVED_OPS="$(grep -aoE '/ops/op_[a-z0-9]+' "$EVIDENCE_DIR/fromonly-labels-raw.txt" 2>/dev/null | sort -u | wc -l || true)"
   ev snapstate.observed-opdirs "$OBSERVED_OPS"
   expect_match 'snapstate.observed-opdirs' "$OBSERVED_OPS"
@@ -1586,7 +1604,7 @@ phase_s4_summarize() {
             snaplabel.extracted-content-snap-type \
             snaplabel.extracted-content-category-preserved \
             snaptype.category-preserved-on-runattempt-content \
-            snapstate.label-poller-scans \
+            snapstate.label-poller-scans-positive \
             snapstate.observed-opdirs \
             snapstate.no-unexpected-content-plane-denial \
             trusted.snapshotter-metadata-db-snaproot \

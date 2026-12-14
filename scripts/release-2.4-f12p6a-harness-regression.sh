@@ -579,7 +579,7 @@ run_suite release-2.4-f12p12-guest.sh F12P12_ R7-F12P12 f12p12-verdict-table.txt
    snaplabel.extracted-content-snap-type
    snaplabel.extracted-content-category-preserved
    snaptype.category-preserved-on-runattempt-content
-   snapstate.label-poller-scans
+   snapstate.label-poller-scans-positive
    snapstate.observed-opdirs
    snapstate.no-unexpected-content-plane-denial
    trusted.snapshotter-metadata-db-snaproot
