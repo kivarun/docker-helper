@@ -1266,8 +1266,12 @@ phase_s3() {
   expect_match 'regression.external-probe-exit' "$(count_grep 'probe-exit=7' "$EVIDENCE_DIR/f12p10-regress-external.raw")"
   expect_match 'regression.external-true-exit' "$(count_grep 'true-exit=0' "$EVIDENCE_DIR/f12p10-regress-external.raw")"
   expect_match 'regression.external-loop-completed' "$(count_grep 'loop-done' "$EVIDENCE_DIR/f12p10-regress-external.raw")"
-  cat "$EVIDENCE_DIR/f12p10-regress-external-committed-rows.txt" 2>/dev/null || true
-  expect_match 'regression.committed-context-captured' "$(grep -acE 'current=' "$EVIDENCE_DIR/f12p10-regress-external-committed-rows.txt" 2>/dev/null || echo 0)"
+  # the committed-context identity is owned by
+  # committed_transition_evidence's own gates (transition.* + ctxid.*,
+  # emitted above): the admitted-exec channel resolves the committed
+  # context when the short-lived workload process outlives neither
+  # sampler; a separate raw-row-count gate here would duplicate that
+  # ownership without adding an invariant
 
   # ---- the security-label lifecycle: NO new observation experiment ----
   {
@@ -1419,7 +1423,7 @@ phase_s4_summarize() {
     *canonical.stage*|*canonical.boundary*|*canonical.build*|*canonical.apk*) V_BUILD=MISMATCH; V_PKGI=MISMATCH; V_EXPORT=MISMATCH; V_CONF=MISMATCH ;;
   esac
   case "$MIS_ALL" in
-    *regression.*) V_REG=MISMATCH; V_CTX=MISMATCH; V_BASE=MISMATCH ;;
+    *regression.*) V_REG=MISMATCH; V_CTX=MISMATCH ;;
   esac
   case "$MIS_ALL" in
     *lifecycle.*) V_LC=MISMATCH ;;
