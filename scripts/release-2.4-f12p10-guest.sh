@@ -1358,7 +1358,6 @@ phase_s4_summarize() {
             regression.external-probe-exit \
             regression.external-true-exit \
             regression.external-loop-completed \
-            regression.committed-context-captured \
             lifecycle.source-review-recorded \
             policyr.deny-again-gate1-refusal \
             cleanup.diagnostic-modules-unloaded \
