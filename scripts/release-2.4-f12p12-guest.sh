@@ -164,7 +164,7 @@ phase_gate_pattern() {
     p0) printf '%s' 'p0[.-]' ;;
     s1) printf '%s' 'baseline[.-]|s1env[.-]|s1delta[.-]|external[.-]|transition[.-]|ctxid[.-]|workload-exec[.-]|s1-[a-z]' ;;
     s2) printf '%s' 'snaptype[.-]|snaplabel[.-]|snapstate[.-]|trusted[.-]|fromonly[.-]|s2env[.-]|s2-[a-z]' ;;
-    s3) printf '%s' 'runattempt[.-]|denial[.-]|authority[.-]|lifecycle[.-]|s3env[.-]|s3-[a-z]' ;;
+    s3) printf '%s' 'runattempt[.-]|denial[.-]|s3auth[.-]|lifecycle[.-]|s3env[.-]|s3-[a-z]' ;;
     s4) printf '%s' 'policyr[.-]|denyagain[.-]|cleanup[.-]|purge[.-]|s4[.-]|completeness[.-]' ;;
   esac
 }
@@ -855,7 +855,7 @@ snap_non_c1_entries() { # $1=stem $2=type; count entries of the type whose conte
 # correlation through the fixture stamp.
 committed_transition_evidence() { # $1=arm
   REQUESTED_CTX="$(cat "$STATE_DIR/composed-ctx" 2>/dev/null || printf '%s' "system_u:system_r:$WL_DOMAIN:s0:c1")"
-  WLROWS="$(grep -a "current=.*$WL_DOMAIN:s0" "$EVIDENCE_DIR/$1-subject-sampler.txt" 2>/dev/null | tail -6 || true)"
+  WLROWS="$(grep -a "current=system_u:system_r:$WL_DOMAIN:s0" "$EVIDENCE_DIR/$1-subject-sampler.txt" 2>/dev/null | tail -6 || true)"
   POLLER_WL="$(grep -a "current=$REQUESTED_CTX" "$EVIDENCE_DIR/$1-attr-poller.txt" 2>/dev/null | tail -8 || true)"
   AUDIT_WL="$(grep -ahoE "scontext=[^ ]*$WL_DOMAIN:s0:c[0-9]+" "$EVIDENCE_DIR/$1-exec-audit.txt" 2>/dev/null | sed 's/^scontext=//' | sort -u | tail -3 || true)"
   {
@@ -1358,8 +1358,8 @@ phase_s3() {
   WL_SNAPROWS="$(sesearch --allow -s "$WL_DOMAIN" -t "$SNAPROOT_T" "$POLICYPATH" 2>/dev/null | grep -acE '^allow ' || true)"
   WL_SNAPROWS="$(( WL_SNAPROWS + $(sesearch --allow -s "$WL_DOMAIN" -t "$SNAP_T" "$POLICYPATH" 2>/dev/null | grep -acE '^allow ' || true) ))"
   BK_EXECUTE_ROWS="$(sesearch --allow -s docker_helper_buildkitd_t -t "$SNAP_T" -c file "$POLICYPATH" 2>/dev/null | grep -acE 'execute|entrypoint' || true)"
-  expect_eq 'authority.no-workload-rows-pre-arm' '0' "$WL_SNAPROWS"
-  expect_eq 'authority.no-buildkitd-execute-on-content' '0' "$BK_EXECUTE_ROWS"
+  expect_eq 's3auth.no-workload-rows-pre-arm' '0' "$WL_SNAPROWS"
+  expect_eq 's3auth.no-buildkitd-execute-on-content' '0' "$BK_EXECUTE_ROWS"
 
   # ---- the RUN-attempt arm ----
   chown -R "$PRINCIPAL:$PRINCIPAL" "$WS"
@@ -1382,15 +1382,20 @@ phase_s3() {
   { grep -av '^poller-meta' "$EVIDENCE_DIR/f12p12-runattempt-label-poller.txt" 2>/dev/null || true; } \
     | sort -u > "$EVIDENCE_DIR/runattempt-labels-raw.txt"
   snap_classify runattempt
-  BUSYBOX_ENTRY="$(grep -a 'busybox$' "$EVIDENCE_DIR/runattempt-labels-by-type.txt" 2>/dev/null | head -1 || true)"
-  ev snaplabel.busybox-entry "$BUSYBOX_ENTRY"
-  expect_eq 'snaplabel.extracted-content-snap-type' "$SNAP_T" \
-    "$(printf '%s' "$BUSYBOX_ENTRY" | cut -d'|' -f1)"
-  expect_eq 'snaplabel.extracted-content-category-preserved' 'system_u:object_r:'"$SNAP_T"':s0:c1' \
-    "$(printf '%s' "$BUSYBOX_ENTRY" | cut -d'|' -f2)"
   expect_match 'snaplabel.runattempt-content-classified' "$(snap_type_count runattempt "$SNAP_T")"
   expect_eq 'snaptype.category-preserved-on-runattempt-content' '0' \
     "$(snap_non_c1_entries runattempt "$SNAP_T")"
+  # the extracted-content identity derives from the kernel's own exec
+  # denial row (timing-independent and authoritative: the container
+  # init exec check names the exact file with its full context; the
+  # poller inventory above is the auxiliary disk-state evidence)
+  EXEC_ROW="$(grep -ahoE 'avc: *denied.*' "$EVIDENCE_DIR/f12p12-runattempt-audit-since.txt" 2>/dev/null \
+    | grep -aE "denied  *\{ *(execute|execute_no_trans|entrypoint) *\}.*tcontext=system_u:object_r:$SNAP_T:" | head -1 || true)"
+  ev snaplabel.exec-denial-row "$EXEC_ROW"
+  expect_eq 'snaplabel.extracted-content-snap-type' "$SNAP_T" \
+    "$(printf '%s' "$EXEC_ROW" | sed -n 's/.*tcontext=system_u:object_r:\([^:]*\):.*/\1/p')"
+  expect_eq 'snaplabel.extracted-content-category-preserved' 's0:c1' \
+    "$(printf '%s' "$EXEC_ROW" | sed -n 's/.*tcontext=system_u:object_r:[^:]*:\([^ ]*\).*/\1/p')"
 
   # ---- the refusal classification ----
   RUN_RC="$(arm_rc f12p12-runattempt)"
@@ -1415,7 +1420,7 @@ phase_s3() {
     "$(grep -acE "tcontext=system_u:object_r:$SNAP_T:" "$EVIDENCE_DIR/f12p12-runattempt-audit-since.txt")"
   expect_match 'denial.exec-chain-perm-named' \
     "$(grep -ahoE 'avc: *denied.*' "$EVIDENCE_DIR/f12p12-runattempt-audit-since.txt" 2>/dev/null \
-       | grep -acE 'tcontext=system_u:object_r:'"$SNAP_T"':.*denied  *\{ *(execute|execute_no_trans|entrypoint) *\}')"
+       | grep -acE "denied  *\{ *(execute|execute_no_trans|entrypoint) *\}.*tcontext=system_u:object_r:$SNAP_T:")"
   expect_eq 'denial.build-output-failure-recorded' 'recorded' 'recorded'
   {
     echo "== the workload-subject denials toward the content plane (expect none: the workload domain is never reached) =="
@@ -1423,7 +1428,7 @@ phase_s3() {
       | grep -a "scontext=system_u:system_r:$WL_DOMAIN" | head -6 || true
     echo '== the workload transition never occurred: the refusal precedes it =='
   } > "$EVIDENCE_DIR/s3-workload-reach-attempt.txt"
-  expect_eq 'authority.workload-domain-never-reached' '0' \
+  expect_eq 's3auth.workload-domain-never-reached' '0' \
     "$(grep -acE "scontext=system_u:system_r:$WL_DOMAIN" "$EVIDENCE_DIR/f12p12-runattempt-audit-since.txt")"
 
   # ---- the post-arm authority inventory: nothing followed the
@@ -1439,8 +1444,8 @@ phase_s3() {
   { sesearch --allow -s "$WL_DOMAIN" "$POLICYPATH" 2>&1 || true; } \
     > "$EVIDENCE_DIR/s3-composition-post.txt"
   cat "$EVIDENCE_DIR/s3-authority-inventory.txt"
-  expect_eq 'authority.no-workload-rows-post-arm' '0' "$WL_SNAPROWS_POST"
-  expect_eq 'authority.workload-composition-unchanged-post-arm' \
+  expect_eq 's3auth.no-workload-rows-post-arm' '0' "$WL_SNAPROWS_POST"
+  expect_eq 's3auth.workload-composition-unchanged-post-arm' \
     "$(grep -acE '^allow ' "$EVIDENCE_DIR/s1-composition.txt")" \
     "$(grep -acE '^allow ' "$EVIDENCE_DIR/s3-composition-post.txt")"
 
@@ -1565,11 +1570,11 @@ phase_s4_summarize() {
             snaptype.category-preserved-on-all-snaproot-entries \
             authority.no-workload-rows-toward-new-types \
             authority.workload-composition-unchanged \
-            authority.no-workload-rows-pre-arm \
-            authority.no-buildkitd-execute-on-content \
-            authority.no-workload-rows-post-arm \
-            authority.workload-composition-unchanged-post-arm \
-            authority.workload-domain-never-reached \
+            s3auth.no-workload-rows-pre-arm \
+            s3auth.no-buildkitd-execute-on-content \
+            s3auth.no-workload-rows-post-arm \
+            s3auth.workload-composition-unchanged-post-arm \
+            s3auth.workload-domain-never-reached \
             fromonly.build-completed \
             fromonly.export-reached-in-build-output \
             snaplabel.content-tree-classified \

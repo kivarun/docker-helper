@@ -563,11 +563,11 @@ run_suite release-2.4-f12p12-guest.sh F12P12_ R7-F12P12 f12p12-verdict-table.txt
    snaptype.category-preserved-on-all-snaproot-entries
    authority.no-workload-rows-toward-new-types
    authority.workload-composition-unchanged
-   authority.no-workload-rows-pre-arm
-   authority.no-buildkitd-execute-on-content
-   authority.no-workload-rows-post-arm
-   authority.workload-composition-unchanged-post-arm
-   authority.workload-domain-never-reached
+   s3auth.no-workload-rows-pre-arm
+   s3auth.no-buildkitd-execute-on-content
+   s3auth.no-workload-rows-post-arm
+   s3auth.workload-composition-unchanged-post-arm
+   s3auth.workload-domain-never-reached
    fromonly.build-completed
    fromonly.export-reached-in-build-output
    snaplabel.content-tree-classified
