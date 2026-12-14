@@ -39,6 +39,7 @@ export F12P6_EXPECTED_PP_SHA256=n/a
 export F12P7_EXPECTED_PP_SHA256=n/a
 export F12P8_EXPECTED_PP_SHA256=n/a
 export F12P9_EXPECTED_PP_SHA256=n/a
+export F12P10_EXPECTED_PP_SHA256=n/a
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 WORK="$(mktemp -d /tmp/f12-harness-regression.XXXXXX)"
 if [ -n "${F12_KEEP_WORK:-}" ]; then
@@ -470,6 +471,57 @@ run_suite release-2.4-f12p9-guest.sh F12P9_ R7-F12P9 f12p9-verdict-table.txt \
   'external.build-completed' 's3' 'EXTERNAL-COMMAND-EXECUTION=MISMATCH' \
   'baseline.build-completed' 'execmodel.classification-written' \
   'external.build-completed'
+
+run_suite release-2.4-f12p10-guest.sh F12P10_ R7-F12P10 f12p10-verdict-table.txt \
+  'p0.candidate-sha-matches
+   p0.pp-digest-matches-accepted
+   p0.product-and-constraint-modules-present
+   p0.enforcing
+   p0.no-permanent-key-authority-toward-workload
+   s1env.kernel-release-recorded
+   s1env.pp-digest-matches-accepted
+   s1env.enforcing
+   s1env.two-product-modules
+   s1env.accepted-composition-captured
+   s1delta.no-workload-securityt-authority
+   s1env.workload-not-in-domain-attribute
+   s1env.membership.workload-type-listed
+   s1env.key-constraint-permset-and-expression-match
+   s1env.file-constraint-render-captured
+   baseline.build-completed
+   baseline.stamp-token-in-build-output
+   baseline.loop-completed-token-in-build-output
+   external.build-completed
+   external.probe-executed-token-in-build-output
+   external.probe-exit-status-in-build-output
+   external.shell-dispatch-true-token-in-build-output
+   external.builtin-still-correct
+   necessity.ent-classification-recorded
+   canonical.fixture-three-instructions
+   canonical.fixture-user-directive-verbatim
+   canonical.fixture-run-instruction-verbatim
+   canonical.stage-classification-recorded
+   canonical.boundary-classification-recorded
+   canonical.build-executed
+   s2delta.no-composition-change
+   regression.baseline-build-completed
+   regression.baseline-stamp-token
+   regression.baseline-loop-completed
+   regression.external-build-completed
+   regression.external-probe-token
+   regression.external-probe-exit
+   regression.external-true-exit
+   regression.external-loop-completed
+   regression.committed-context-captured
+   lifecycle.source-review-recorded
+   policyr.deny-again-gate1-refusal
+   cleanup.diagnostic-modules-unloaded
+   cleanup.pure-store-assertion
+   s4-policy-sha' \
+  "expect_eq 'policyr.deny-again-gate1-refusal' 'refused' 'refused'; expect_eq 's4-policy-sha' 'ok' 'ok'; expect_eq 'cleanup.diagnostic-modules-unloaded' 'ok' 'ok'; expect_eq 'cleanup.pure-store-assertion' 'ok' 'ok'; printf 'unobserved\n' > \"\$EVIDENCE_DIR/lifecycle.exec-attr-state\"" \
+  'canonical.build-executed' 's2' 'CANONICAL-BUILD-EXECUTION=MISMATCH' \
+  'baseline.build-completed' 'canonical.stage-classification-recorded' \
+  'canonical.build-executed'
 
 if [ -n "$FAILED_CASES" ]; then
   echo "FAIL:$FAILED_CASES"
