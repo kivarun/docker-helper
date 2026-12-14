@@ -824,8 +824,7 @@ start_label_poller() { # $1=raw-outfile
     printf 'poller-meta start=%s\n' "$(date +%H:%M:%S)"
     while [ "$SECONDS" -lt "$end" ]; do
       n=$((n+1))
-      printf '--- scan %d t=%s ops=[%s]\n' "$n" "$(date +%H:%M:%S)" \
-        "$(ls "$BUILDER_STATE_ROOT/ops" 2>/dev/null | tr '\n' ' ' || true)"
+      printf '%s\n' "--- scan $n t=$(date +%H:%M:%S) ops=[$(ls "$BUILDER_STATE_ROOT/ops" 2>/dev/null | tr '\n' ' ' || true)]"
       for od in "$BUILDER_STATE_ROOT"/ops/*/root; do
         [ -d "$od" ] || continue
         find "$od" -print0 2>/dev/null | xargs -0 -r stat -c '%C|%n' 2>/dev/null || true
@@ -1246,7 +1245,9 @@ phase_s2() {
       | sort -u >> "$EVIDENCE_DIR/fromonly-labels-raw.txt"
   fi
   snap_classify fromonly
-  POLLER_SCANS="$(grep -ahoE 'scans=[0-9]+' "$EVIDENCE_DIR/f12p12-fromonly-label-poller.txt" "$EVIDENCE_DIR/f12p12-fromonly2-label-poller.txt" 2>/dev/null | head -1 | cut -d= -f2 || true)"
+  POLLER_SCANS="$({ cat "$EVIDENCE_DIR/f12p12-fromonly-label-poller.txt" \
+    "$EVIDENCE_DIR/f12p12-fromonly2-label-poller.txt" 2>/dev/null || true; } \
+    | grep -ac '^--- scan' || true)"
   POLLER_SCANS="${POLLER_SCANS:-0}"
   ev snapstate.poller-scans "$POLLER_SCANS"
   expect_eq 'snapstate.label-poller-scans-positive' 'positive' \
