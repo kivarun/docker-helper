@@ -3,11 +3,11 @@
 # false-pass regression driver.
 #
 # Exercised here are the ACTUAL shipped guest implementations (the
-# F12-P6 and F12-P7 guest scripts): the phase loop, the self-validating
+# F12-P6 through F12-P12 guest scripts): the phase loop, the self-validating
 # marks, the mandatory-evidence completeness gate, the verdict-table
 # regeneration and the final verdict composition all run exactly as in
 # production. Only the PER-PHASE BEHAVIOR is overridden — through the
-# scripts' documented test seams (F12P6_PHASE_HOOK / F12P7_PHASE_HOOK),
+# scripts' documented test seams (F12P*_PHASE_HOOK per suite),
 # which the scripts source themselves and which stay inactive unless
 # this driver sets them. No production behavior is modeled; the driver
 # is a prosecutor that stages evidence states and lets the real
@@ -40,6 +40,7 @@ export F12P7_EXPECTED_PP_SHA256=n/a
 export F12P8_EXPECTED_PP_SHA256=n/a
 export F12P9_EXPECTED_PP_SHA256=n/a
 export F12P10_EXPECTED_PP_SHA256=n/a
+export F12P12_EXPECTED_PP_SHA256=n/a
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 WORK="$(mktemp -d /tmp/f12-harness-regression.XXXXXX)"
 if [ -n "${F12_KEEP_WORK:-}" ]; then
@@ -523,6 +524,77 @@ run_suite release-2.4-f12p10-guest.sh F12P10_ R7-F12P10 f12p10-verdict-table.txt
   'baseline.build-completed' 'canonical.stage-classification-recorded' \
   'canonical.build-executed'
 
+run_suite release-2.4-f12p12-guest.sh F12P12_ R7-F12P12 f12p12-verdict-table.txt \
+  'p0.candidate-sha-matches
+   p0.pp-digest-matches-accepted
+   p0.product-and-constraint-modules-present
+   p0.enforcing
+   p0.no-permanent-key-authority-toward-workload
+   s1env.kernel-release-recorded
+   s1env.pp-digest-matches-accepted
+   s1env.enforcing
+   s1env.two-product-modules
+   s1env.accepted-composition-captured
+   s1env.execute-no-trans-row-present
+   s1delta.no-workload-securityt-authority
+   s1env.workload-not-in-domain-attribute
+   s1env.membership.workload-type-listed
+   s1env.key-constraint-permset-and-expression-match
+   s1env.file-constraint-render-captured
+   baseline.build-completed
+   baseline.stamp-token-in-build-output
+   baseline.loop-completed-token-in-build-output
+   external.build-completed
+   external.probe-executed-token-in-build-output
+   external.probe-exit-status-in-build-output
+   external.shell-dispatch-true-token-in-build-output
+   external.builtin-still-correct
+   transition.exec-succeeded
+   transition.committed-domain-workload-t
+   ctxid.committed-context-matches-requested
+   workload-exec.execution-evidence-recorded
+   snaptype.no-preexisting-snapshots-transition
+   snaptype.snapshotter-root-transition-present
+   snaptype.content-container-transition-present
+   snaptype.buildkitd-mirror-rows-present
+   snaptype.manager-cleanup-rows-present
+   snaptype.no-execute-authority-on-content-plane
+   snaptype.category-preserved-on-all-content-entries
+   snaptype.category-preserved-on-all-snaproot-entries
+   authority.no-workload-rows-toward-new-types
+   authority.workload-composition-unchanged
+   authority.no-workload-rows-pre-arm
+   authority.no-buildkitd-execute-on-content
+   authority.no-workload-rows-post-arm
+   authority.workload-composition-unchanged-post-arm
+   authority.workload-domain-never-reached
+   fromonly.build-completed
+   fromonly.export-reached-in-build-output
+   snaplabel.content-tree-classified
+   snaplabel.snapshotter-root-classified
+   snaplabel.snapshotter-root-is-the-first-snapshots-dir
+   snaplabel.inner-container-is-the-second-snapshots-dir
+   snaplabel.two-level-chain-observed
+   snaplabel.extracted-content-snap-type
+   snaplabel.extracted-content-category-preserved
+   snapstate.no-content-plane-denial-during-build
+   trusted.snapshotter-metadata-db-snaproot
+   trusted.runc-native-dir-builder-state
+   trusted.containerdmeta-db-builder-state
+   trusted.no-snap-type-at-runc-native-level
+   runattempt.build-refused
+   denial.content-type-denial-present
+   denial.exec-chain-perm-named
+   denial.build-output-failure-recorded
+   purge.new-type-subtrees-removed
+   policyr.deny-again-gate1-refusal
+   cleanup.diagnostic-modules-unloaded
+   cleanup.pure-store-assertion
+   s4-policy-sha' \
+  "expect_eq 'policyr.deny-again-gate1-refusal' 'refused' 'refused'; expect_eq 's4-policy-sha' 'ok' 'ok'; expect_eq 'cleanup.diagnostic-modules-unloaded' 'ok' 'ok'; expect_eq 'cleanup.pure-store-assertion' 'ok' 'ok'; expect_eq 'purge.new-type-subtrees-removed' '0' '0'; expect_eq 'purge.convergence-measured-over-new-types' 'measured' 'measured'" \
+  'fromonly.build-completed' 's2' 'SNAPSHOT-LIFECYCLE-COMPATIBILITY=MISMATCH' \
+  'baseline.build-completed' 'snaptype.no-preexisting-snapshots-transition' \
+  'runattempt.build-refused'
 if [ -n "$FAILED_CASES" ]; then
   echo "FAIL:$FAILED_CASES"
   exit 1
