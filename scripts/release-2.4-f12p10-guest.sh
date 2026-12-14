@@ -962,7 +962,7 @@ phase_s1() {
     echo "== the composition with execute_no_trans removed =="
     sesearch --allow -s "$WL_DOMAIN" "$POLICYPATH" 2>&1 || true
   } > "$EVIDENCE_DIR/s1-composition-minus-ent.txt"
-  expect_eq 'necessity.ent-row-absent-after-unload' '0' "$(grep -ac 'execute_no_trans' "$EVIDENCE_DIR/s1-composition-minus-ent.txt")"
+  expect_eq 'necessity.ent-row-absent-after-unload' '0' "$(grep -acE '^allow .*execute_no_trans' "$EVIDENCE_DIR/s1-composition-minus-ent.txt")"
   build_arm f12p10-necessity none external
   NENT_T0="$(cat "$EVIDENCE_DIR/f12p10-necessity.t0" 2>/dev/null || date +%s)"
   extract_since /var/log/audit/audit.log "$((NENT_T0 - 2))" "$EVIDENCE_DIR/f12p10-necessity-audit-since.txt"
@@ -1223,6 +1223,26 @@ phase_s3() {
   diag_phase_normalize s3
   local SHA_BASE
   SHA_BASE="$(cat "$STATE_DIR/policy-sha-base")"
+
+  # the accepted composition is re-loaded for the regression arms: the
+  # pure product store does not define the workload type, so the
+  # wrapper's context validation would refuse every run before the
+  # kernel ever sees the build; the regression must measure the ACCEPTED
+  # state, not the bare store. The necessity outcome is honored exactly
+  # as in S2: the row is granted only when the measured necessity arm
+  # proved it necessary.
+  load_accepted_p9_composition
+  case "$(cat "$EVIDENCE_DIR/s1-ent-necessity" 2>/dev/null || echo unresolved)" in
+    not-necessary-measured|unresolved)
+      unload_verified "$M_ENT"
+      ;;
+  esac
+  {
+    echo "== the S3 regression composition =="
+    sesearch --allow -s "$WL_DOMAIN" "$POLICYPATH" 2>&1 || true
+  } > "$EVIDENCE_DIR/s3-composition.txt"
+  cat "$EVIDENCE_DIR/s3-composition.txt"
+  expect_match 'regression.composition-captured' "$(grep -acE '^allow ' "$EVIDENCE_DIR/s3-composition.txt")"
 
   # ---- the accepted builtin fixture (post-canonical regression) ----
   POLLER_PID="$(start_attr_poller "$EVIDENCE_DIR/f12p10-regress-baseline-attr-poller.txt" "$EVIDENCE_DIR/f12p10-regress-baseline-attr-poller-diag.txt")"
