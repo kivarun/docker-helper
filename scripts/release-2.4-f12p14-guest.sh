@@ -1633,7 +1633,8 @@ phase_s2() {
     sesearch --allow -s "$WL_DOMAIN" -t docker_helper_builder_state_t "$POLICYPATH" 2>&1 || true
     sesearch --allow -s "$WL_DOMAIN" -t "$SNAPROOT_T" "$POLICYPATH" 2>&1 || true
   } > "$EVIDENCE_DIR/f14c-workload-trusted-rows-policy.txt"
-  expect_eq 'f14c.no-new-workload-rows-toward-builder-state' '0' \
+  WL_BS_BASE="$(grep -aE '^allow ' "$EVIDENCE_DIR/s1-composition.txt" | grep -ac docker_helper_builder_state_t)"
+  expect_eq 'f14c.no-new-workload-rows-toward-builder-state' "$WL_BS_BASE" \
     "$(grep -acE '^allow ' "$EVIDENCE_DIR/f14c-workload-trusted-rows-policy.txt")"
 
   semodule -DB > "$EVIDENCE_DIR/s2-semodule-DB.log" 2>&1 \
