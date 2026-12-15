@@ -600,6 +600,14 @@ build_arm() {
   RC=$?
   printf 'rc=%d\n' "$RC" > "$EVIDENCE_DIR/$ARM.rc"
   printf '%s\n' "$OUT" > "$EVIDENCE_DIR/$ARM.raw"
+  if [ "$RC" != "0" ]; then
+    # the failure diagnosis surface: the builder/daemon unit journals
+    # (token-redacted) name the failing manager stage
+    { journalctl -n 160 -u "$BUILDER_UNIT" --no-pager 2>/dev/null | tail -70; } \
+      | sed -e 's/dht_[A-Za-z0-9]*/[REDACTED]/g' > "$EVIDENCE_DIR/$ARM-builder-journal.txt" || true
+    { journalctl -n 100 -u "$MAIN_UNIT" --no-pager 2>/dev/null | tail -50; } \
+      | sed -e 's/dht_[A-Za-z0-9]*/[REDACTED]/g' > "$EVIDENCE_DIR/$ARM-daemon-journal.txt" || true
+  fi
   # the patience window: the strace writers buffer nothing they can
   # hold back — the two seconds cover the kill race on the trace tail
   sleep 2 || true
@@ -1277,8 +1285,12 @@ phase_s1() {
   expect_eq 's1env.enforcing' 'Enforcing' "$(getenforce 2>/dev/null || true)"
   expect_eq 's1env.two-product-modules' 'ok' \
     "$([ "$(semodule -l 2>/dev/null | grep -acE '^docker_helper$|^docker-helper-fifo-rw-constraint$')" = "2" ] && [ -z "$(diag_modules_present)" ] && echo ok || echo drift)"
-  { seinfo -a mcs_constrained_type -x "$POLICYPATH" 2>/dev/null || true; } > "$EVIDENCE_DIR/s1-members-attribute.txt"
-  expect_match 's1env.membership.workload-type-listed' "$(count_grep "$WL_DOMAIN" "$EVIDENCE_DIR/s1-members-attribute.txt")"
+  # the base-policy drift record (NOT a pass gate): the disposable VM
+  # image is fetched live, so the distro base SELinux policy can move
+  # between rounds; the delta against the accepted P12 boot is recorded
+  # verbatim for the ENVIRONMENT-IDENTITY verdict
+  ev s1env.accepted-p12-base-policy-sha "7a9bb843ba932851778432c4d8e9373d37a49dd578239b3d5e87cb9ef5144e06"
+  ev s1env.base-policy-drift "$([ "$(policy_sha)" = "7a9bb843ba932851778432c4d8e9373d37a49dd578239b3d5e87cb9ef5144e06" ] && echo none || echo "measured=$(policy_sha) (the live VM image carries a newer distro base policy; the delta is published in the environment verdict)")"
 
   # ---- the accepted P10 composition and its functional baseline ----
   load_accepted_p9_composition
@@ -1290,6 +1302,8 @@ phase_s1() {
   expect_match 's1env.accepted-composition-captured' "$(grep -acE '^allow ' "$EVIDENCE_DIR/s1-composition.txt")"
   expect_eq 's1env.execute-no-trans-row-present' '1' \
     "$([ "$(grep -acE '^allow .*execute_no_trans' "$EVIDENCE_DIR/s1-composition.txt")" -ge 1 ] && echo 1 || echo 0)"
+  { seinfo -a mcs_constrained_type -x "$POLICYPATH" 2>/dev/null || true; } > "$EVIDENCE_DIR/s1-members-attribute.txt"
+  expect_match 's1env.membership.workload-type-listed' "$(count_grep "$WL_DOMAIN" "$EVIDENCE_DIR/s1-members-attribute.txt")"
   {
     echo "== no allow row may exist from the workload type toward security_t =="
     sesearch --allow -s "$WL_DOMAIN" -t security_t "$POLICYPATH" 2>&1 || true
