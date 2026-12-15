@@ -602,11 +602,20 @@ build_arm() {
   printf '%s\n' "$OUT" > "$EVIDENCE_DIR/$ARM.raw"
   if [ "$RC" != "0" ]; then
     # the failure diagnosis surface: the builder/daemon unit journals
-    # (token-redacted) name the failing manager stage
+    # (token-redacted) name the failing manager stage; the component
+    # versions and the userns sysctls identify the live-image drift;
+    # the kernel ring is the second audit transport
     { journalctl -n 160 -u "$BUILDER_UNIT" --no-pager 2>/dev/null | tail -70; } \
       | sed -e 's/dht_[A-Za-z0-9]*/[REDACTED]/g' > "$EVIDENCE_DIR/$ARM-builder-journal.txt" || true
     { journalctl -n 100 -u "$MAIN_UNIT" --no-pager 2>/dev/null | tail -50; } \
       | sed -e 's/dht_[A-Za-z0-9]*/[REDACTED]/g' > "$EVIDENCE_DIR/$ARM-daemon-journal.txt" || true
+    {
+      systemctl status "$BUILDER_UNIT" --no-pager -n 12 2>/dev/null || true
+      rpm -q selinux-policy rootlesskit slirp4netns systemd fuse-overlayfs 2>/dev/null || true
+      sysctl user.max_user_namespaces 2>/dev/null || true
+    } | sed -e 's/dht_[A-Za-z0-9]*/[REDACTED]/g' > "$EVIDENCE_DIR/$ARM-env-components.txt" || true
+    { dmesg 2>/dev/null | grep -aiE 'avc|denied' | tail -40; } \
+      | sed -e 's/dht_[A-Za-z0-9]*/[REDACTED]/g' > "$EVIDENCE_DIR/$ARM-kernel-ring.txt" || true
   fi
   # the patience window: the strace writers buffer nothing they can
   # hold back — the two seconds cover the kill race on the trace tail
@@ -638,7 +647,7 @@ keycreate_write_rows() {
 }
 unload_all_diag() {
   local m
-  for m in "$M_PROBE" "$M_SEED1" "$M_SEED2" "$M_SEED3" "$M_ENT" $F12P14_WALK_MODS "$M_SELFCH" "$M_PIVOT" "$M_FORK" "$M_X" "$M_NULL" "$M_W7" "$M_MAP" "$M_EXEC" "$M_KSP" "$M_KV" "$M_KS" "$M_KC" "$V_MIN" "$CARRIER" "$M_CAP" "$M_SNAPCONT" "$M_SNAPMGR" "$M_SNAPBK" "$M_SNAPTYPE"; do unload_verified "$m"; done
+  for m in "$M_PROBE" "$M_SEED1" "$M_SEED2" "$M_SEED3" "$M_ENT" $F12P14_WALK_MODS "$M_SELFCH" "$M_PIVOT" "$M_FORK" "$M_X" "$M_NULL" "$M_W7" "$M_MAP" "$M_EXEC" "$M_KSP" "$M_KV" "$M_KS" "$M_KC" "$M_SNAPCONT" "$V_MIN" "$CARRIER" "$M_CAP" "$M_SNAPMGR" "$M_SNAPBK" "$M_SNAPTYPE"; do unload_verified "$m"; done
 }
 unload_list_add() { F12P14_WALK_MODS="$F12P14_WALK_MODS $1"; }
 F12P14_WALK_MODS=""
@@ -1304,14 +1313,25 @@ phase_s1() {
     "$([ "$(grep -acE '^allow .*execute_no_trans' "$EVIDENCE_DIR/s1-composition.txt")" -ge 1 ] && echo 1 || echo 0)"
   { seinfo -a mcs_constrained_type -x "$POLICYPATH" 2>/dev/null || true; } > "$EVIDENCE_DIR/s1-members-attribute.txt"
   expect_match 's1env.membership.workload-type-listed' "$(count_grep "$WL_DOMAIN" "$EVIDENCE_DIR/s1-members-attribute.txt")"
+  # the dontaudit release is taken BEFORE the arms on this round: the
+  # live VM image carries a newer distro base policy, so every boundary
+  # detail (including builder-startup denials) must be auditable
+  semodule -DB > "$EVIDENCE_DIR/s1-semodule-DB-early.log" 2>&1 \
+    || { tail -4 "$EVIDENCE_DIR/s1-semodule-DB-early.log"; fail "semodule -DB failed"; }
+  [ "$(getenforce 2>/dev/null || true)" = "Enforcing" ] \
+    || fail "semodule -DB must preserve enforcing mode"
   {
     echo "== no allow row may exist from the workload type toward security_t =="
     sesearch --allow -s "$WL_DOMAIN" -t security_t "$POLICYPATH" 2>&1 || true
   } > "$EVIDENCE_DIR/s1-workload-securityt-rows.txt"
   expect_eq 's1delta.no-workload-securityt-authority' '0' "$(grep -acE '^allow ' "$EVIDENCE_DIR/s1-workload-securityt-rows.txt")"
 
+  # the P10 functional baseline arm — traced: the live VM image
+  # carries a newer distro base policy and the first diagnostic target
+  # is the builder-manager startup boundary, so this arm runs with the
+  # exec-surface strace attached
   POLLER_PID="$(start_attr_poller "$EVIDENCE_DIR/f12p14-baseline-attr-poller.txt" "$EVIDENCE_DIR/f12p14-baseline-attr-poller-diag.txt")"
-  build_arm f12p14-baseline none baseline
+  build_arm f12p14-baseline both baseline
   kill "$POLLER_PID" 2>/dev/null || true
   wait "$POLLER_PID" 2>/dev/null || true
   BL_T0="$(cat "$EVIDENCE_DIR/f12p14-baseline.t0" 2>/dev/null || date +%s)"
