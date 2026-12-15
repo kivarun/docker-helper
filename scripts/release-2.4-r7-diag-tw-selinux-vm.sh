@@ -450,7 +450,29 @@ case "$R7_MODE" in
   # deny-again refusal, two-product-module store; no permanent policy
   # integration, no Release-GO UAT.
   f12p12) GUEST_SCRIPT='release-2.4-f12p12-guest.sh' ;;
-  *) fail "unknown R7_MODE '$R7_MODE' (diag | mcs-audit | exeseal | bprime | p21a | p21b | p21c | p21d | p21e | p21e3 | p21e3probe | p21e3proc-sys | p21e3proc-file | p21e3proc-keys | p21e3diag-keys | mnb30 | mnb32 | mnb33 | mnb36 | mnb38 | mnb39 | mnb40a | mnb40b | mnb41 | f12p1 | f12p2 | f12p3 | f12p4 | f12p5 | f12p6 | f12p6a | f12p7 | f12p8 | f12p9 | f12p12)" ;;
+  # f12p14 = the R7-F12-P14 content-plane functional and isolation
+  # validation (the dedicated guest script): the accepted P12 labeling
+  # baseline reproduced and reconciled with the P13 lifecycle model,
+  # then the P13 subsequent-validation contract executed — the
+  # reviewed workload content-plane whitelist module (snap_t only; the
+  # accepted development-tree semantics; NO relabel, NO trusted-side
+  # row), TWO controlled network-independent RUN arms legitimately
+  # modifying the operation's own active rootfs through the real
+  # production chain, the during-build integrity sampler (committed
+  # manifests byte-stable, the active dir identified as the marker dir
+  # with a changing manifest, fresh-inode ownership), the live
+  # /proc mountinfo rootfs-bind-source identification, the independent
+  # docker-save image verification with the hygiene scan and per-arm
+  # marker isolation, the trusted-state and category gates, the
+  # seven-stage lifecycle ledger, the five-way effective-authority
+  # ledger and the separately published architectural conclusion;
+  # verified unload, byte-exact policy-sha restoration, the deny-again
+  # refusal and the two-product-module store at closure; 15 verdicts;
+  # NO permanent policy integration, NO relabel authority, NO
+  # dedicated committed type, NO package-manager or USER-first
+  # acceptance, NO Release-GO UAT.
+  f12p14) GUEST_SCRIPT='release-2.4-f12p14-guest.sh' ;;
+  *) fail "unknown R7_MODE '$R7_MODE' (diag | mcs-audit | exeseal | bprime | p21a | p21b | p21c | p21d | p21e | p21e3 | p21e3probe | p21e3proc-sys | p21e3proc-file | p21e3proc-keys | p21e3diag-keys | mnb30 | mnb32 | mnb33 | mnb36 | mnb38 | mnb39 | mnb40a | mnb40b | mnb41 | f12p1 | f12p2 | f12p3 | f12p4 | f12p5 | f12p6 | f12p6a | f12p7 | f12p8 | f12p9 | f12p12 | f12p14)" ;;
 esac
 
 log()  { printf '%s %s\n' "$PREFIX" "$*"; }
@@ -626,7 +648,7 @@ if [ "$R7_MODE" = "f12p7" ]; then
   # the same re-entry budget.
   ATTEMPTS=8
 fi
-if [ "$R7_MODE" = "f12p8" ] || [ "$R7_MODE" = "f12p9" ] || [ "$R7_MODE" = "f12p10" ] || [ "$R7_MODE" = "f12p12" ]; then
+if [ "$R7_MODE" = "f12p8" ] || [ "$R7_MODE" = "f12p9" ] || [ "$R7_MODE" = "f12p10" ] || [ "$R7_MODE" = "f12p12" ] || [ "$R7_MODE" = "f12p14" ]; then
   # The initialization-closure / external-command round is five phases
   # behind one provisioning install; the observed boot-length
   # interruption gets the same re-entry budget.
@@ -686,6 +708,7 @@ export F12P8_EXPECTED_PP_SHA256="${F12P8_EXPECTED_PP_SHA256:-${F12P1_EXPECTED_PP
 export F12P9_EXPECTED_PP_SHA256="${F12P9_EXPECTED_PP_SHA256:-${F12P1_EXPECTED_PP_SHA256:-${MNB41_EXPECTED_PP_SHA256:-}}}"
 export F12P10_EXPECTED_PP_SHA256="${F12P10_EXPECTED_PP_SHA256:-${F12P1_EXPECTED_PP_SHA256:-${MNB41_EXPECTED_PP_SHA256:-}}}"
 export F12P12_EXPECTED_PP_SHA256="${F12P12_EXPECTED_PP_SHA256:-${F12P1_EXPECTED_PP_SHA256:-${MNB41_EXPECTED_PP_SHA256:-}}}"
+export F12P14_EXPECTED_PP_SHA256="${F12P14_EXPECTED_PP_SHA256:-${F12P1_EXPECTED_PP_SHA256:-${MNB41_EXPECTED_PP_SHA256:-}}}"
 bash /tmp/r7-diag/release-2.4-r7-diag-guest.sh
 RMT
   GUEST_RC=$?
@@ -1022,7 +1045,7 @@ RMT
         log "attempt $attempt produced no verdict (guest exit $GUEST_RC); retrying"
         ;;
     esac
-  elif [ "$R7_MODE" = "f12p6" ] || [ "$R7_MODE" = "f12p6a" ] || [ "$R7_MODE" = "f12p7" ] || [ "$R7_MODE" = "f12p8" ] || [ "$R7_MODE" = "f12p9" ] || [ "$R7_MODE" = "f12p10" ] || [ "$R7_MODE" = "f12p12" ]; then
+  elif [ "$R7_MODE" = "f12p6" ] || [ "$R7_MODE" = "f12p6a" ] || [ "$R7_MODE" = "f12p7" ] || [ "$R7_MODE" = "f12p8" ] || [ "$R7_MODE" = "f12p9" ] || [ "$R7_MODE" = "f12p10" ] || [ "$R7_MODE" = "f12p12" ] || [ "$R7_MODE" = "f12p14" ]; then
     # The F12P6/F12P6A/F12P7 verdict on the composed expectation
     # ledger. The retry policy (the single owner in
     # release-2.4-r7-diag-retry-policy.sh) distinguishes a COMPLETED
@@ -1033,7 +1056,7 @@ RMT
     # verdict: retry within the budget; a mid-phase boot interruption
     # never prints a verdict). Fail-closed semantics are preserved: a
     # terminal FAILED verdict still reports FAILED.
-    VERDICT="$(grep -aoE "R7-F12P(6|6A|7|8|9|10|12)-VERDICT=(PASS|FAILED.*)" "$RUNNER_TEMP/r7-diag-guest.log" | tail -1 || true)"
+    VERDICT="$(grep -aoE "R7-F12P(6|6A|7|8|9|10|12|14)-VERDICT=(PASS|FAILED.*)" "$RUNNER_TEMP/r7-diag-guest.log" | tail -1 || true)"
     DECISION="$(r7_diag_retry_decision "$VERDICT" "$attempt" "$ATTEMPTS" "$RUNNER_TEMP/r7-diag-guest.log")"
     case "$DECISION" in
       complete)
@@ -1110,8 +1133,8 @@ set -e
 # (Observed cost: the F12 loop terminated on a FAILED verdict but the
 # script fell through to exit 0, so the evidence upload masked the
 # negative diagnostic in a green job conclusion.)
-if [ "$R7_MODE" = "f12p6" ] || [ "$R7_MODE" = "f12p6a" ] || [ "$R7_MODE" = "f12p7" ] || [ "$R7_MODE" = "f12p8" ] || [ "$R7_MODE" = "f12p9" ] || [ "$R7_MODE" = "f12p10" ] || [ "$R7_MODE" = "f12p12" ]; then
-  FINAL_VERDICT="$(grep -aoE 'R7-F12P(6|6A|7|8|9|10|12)-VERDICT=.*' "$RUNNER_TEMP/r7-diag-guest.log" | tail -1 || true)"
+if [ "$R7_MODE" = "f12p6" ] || [ "$R7_MODE" = "f12p6a" ] || [ "$R7_MODE" = "f12p7" ] || [ "$R7_MODE" = "f12p8" ] || [ "$R7_MODE" = "f12p9" ] || [ "$R7_MODE" = "f12p10" ] || [ "$R7_MODE" = "f12p12" ] || [ "$R7_MODE" = "f12p14" ]; then
+  FINAL_VERDICT="$(grep -aoE 'R7-F12P(6|6A|7|8|9|10|12|14)-VERDICT=.*' "$RUNNER_TEMP/r7-diag-guest.log" | tail -1 || true)"
   case "$(r7_diag_final_exit "$FINAL_VERDICT")" in
     fail)
       log "F12 round verdict is a negative diagnostic; failing the job conclusion: $FINAL_VERDICT"

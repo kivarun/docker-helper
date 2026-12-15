@@ -96,6 +96,12 @@ func TestF12P12HarnessSeedlistMatchesMandatoryGates(t *testing.T) {
 	if send < 0 {
 		t.Fatal("the harness suite block is unterminated")
 	}
+	// the suite block ends at the next run_suite call (the F12-P14
+	// suite was appended after this one) or at the failed-cases gate,
+	// whichever comes first
+	if next := strings.Index(h[sstart+10:], "\nrun_suite "); next >= 0 && sstart+10+next < sstart+send {
+		send = next + 10
+	}
 	suite := h[sstart : sstart+send]
 	suite = strings.NewReplacer("'", "", "\\", "").Replace(suite)
 	re := regexp.MustCompile(`(?m)^\s*([a-z0-9][a-z0-9.\-]*[a-z0-9])\s*$`)
@@ -124,7 +130,7 @@ func TestF12P12Wiring(t *testing.T) {
 	if !strings.Contains(o, "f12p12) GUEST_SCRIPT='release-2.4-f12p12-guest.sh' ;;") {
 		t.Fatal("the orchestrator does not dispatch the f12p12 guest script")
 	}
-	if !strings.Contains(o, "R7-F12P(6|6A|7|8|9|10|12)-VERDICT") {
+	if !strings.Contains(o, "R7-F12P(6|6A|7|8|9|10|12|14)-VERDICT") {
 		t.Fatal("the orchestrator verdict regex does not include the F12-P12 tag")
 	}
 	if !strings.Contains(o, "export F12P12_EXPECTED_PP_SHA256=") {

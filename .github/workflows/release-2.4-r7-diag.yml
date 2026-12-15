@@ -143,7 +143,7 @@ permissions:
 
 jobs:
   ubuntu-tarball-diag:
-    if: inputs.mode != 'stop-proof' && inputs.mode != 'mcs-audit' && inputs.mode != 'exeseal' && inputs.mode != 'bprime' && inputs.mode != 'p21a' && inputs.mode != 'p21b' && inputs.mode != 'p21c' && inputs.mode != 'p21d' && inputs.mode != 'p21e' && inputs.mode != 'p21e3' && inputs.mode != 'p21e3probe' && inputs.mode != 'p21e3proc-sys' && inputs.mode != 'p21e3proc-file' && inputs.mode != 'p21e3proc-keys' && inputs.mode != 'p21e3diag-keys' && inputs.mode != 'mnb30' && inputs.mode != 'mnb32' && inputs.mode != 'mnb33' && inputs.mode != 'mnb36' && inputs.mode != 'mnb38' && inputs.mode != 'mnb39' && inputs.mode != 'mnb40a' && inputs.mode != 'mnb40b' && inputs.mode != 'mnb41' && inputs.mode != 'f12p1' && inputs.mode != 'f12p2' && inputs.mode != 'f12p3' && inputs.mode != 'f12p4' && inputs.mode != 'f12p5' && inputs.mode != 'f12p6' && inputs.mode != 'f12p6a' && inputs.mode != 'f12p8' && inputs.mode != 'f12p9' && inputs.mode != 'f12p10' && inputs.mode != 'f12p12'
+    if: inputs.mode != 'stop-proof' && inputs.mode != 'mcs-audit' && inputs.mode != 'exeseal' && inputs.mode != 'bprime' && inputs.mode != 'p21a' && inputs.mode != 'p21b' && inputs.mode != 'p21c' && inputs.mode != 'p21d' && inputs.mode != 'p21e' && inputs.mode != 'p21e3' && inputs.mode != 'p21e3probe' && inputs.mode != 'p21e3proc-sys' && inputs.mode != 'p21e3proc-file' && inputs.mode != 'p21e3proc-keys' && inputs.mode != 'p21e3diag-keys' && inputs.mode != 'mnb30' && inputs.mode != 'mnb32' && inputs.mode != 'mnb33' && inputs.mode != 'mnb36' && inputs.mode != 'mnb38' && inputs.mode != 'mnb39' && inputs.mode != 'mnb40a' && inputs.mode != 'mnb40b' && inputs.mode != 'mnb41' && inputs.mode != 'f12p1' && inputs.mode != 'f12p2' && inputs.mode != 'f12p3' && inputs.mode != 'f12p4' && inputs.mode != 'f12p5' && inputs.mode != 'f12p6' && inputs.mode != 'f12p6a' && inputs.mode != 'f12p8' && inputs.mode != 'f12p9' && inputs.mode != 'f12p10' && inputs.mode != 'f12p12' && inputs.mode != 'f12p14'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -230,7 +230,7 @@ jobs:
           [ -n "$REF" ] || { echo "error: the promoted .pp digest could not be resolved" >&2; exit 1; }
 
       - name: Resolve the accepted promoted .pp digest (F12P1, F12P2)
-        if: inputs.mode == 'f12p1' || inputs.mode == 'f12p2' || inputs.mode == 'f12p3' || inputs.mode == 'f12p4' || inputs.mode == 'f12p5' || inputs.mode == 'f12p6' || inputs.mode == 'f12p6a' || inputs.mode == 'f12p7' || inputs.mode == 'f12p8' || inputs.mode == 'f12p8' || inputs.mode == 'f12p9' || inputs.mode == 'f12p10' || inputs.mode == 'f12p12'
+        if: inputs.mode == 'f12p1' || inputs.mode == 'f12p2' || inputs.mode == 'f12p3' || inputs.mode == 'f12p4' || inputs.mode == 'f12p5' || inputs.mode == 'f12p6' || inputs.mode == 'f12p6a' || inputs.mode == 'f12p7' || inputs.mode == 'f12p8' || inputs.mode == 'f12p8' || inputs.mode == 'f12p9' || inputs.mode == 'f12p10' || inputs.mode == 'f12p12' || inputs.mode == 'f12p14'
         run: |
           tar xzf /tmp/candidate/$(basename "$(scripts/release-candidate-artifact.sh /tmp/candidate tar | cut -d' ' -f1)") -C /tmp/candidate --wildcards '*/selinux/docker_helper.pp'
           REF="$(sha256sum /tmp/candidate/*/selinux/docker_helper.pp | awk '{print $1}')"
@@ -245,6 +245,7 @@ jobs:
           echo "F12P9_EXPECTED_PP_SHA256=$REF" >> "$GITHUB_ENV"
           echo "F12P10_EXPECTED_PP_SHA256=$REF" >> "$GITHUB_ENV"
           echo "F12P12_EXPECTED_PP_SHA256=$REF" >> "$GITHUB_ENV"
+          echo "F12P14_EXPECTED_PP_SHA256=$REF" >> "$GITHUB_ENV"
           [ -n "$REF" ] || { echo "error: the promoted .pp digest could not be resolved" >&2; exit 1; }
 
       - name: Run the SELinux Tumbleweed VM diagnosis (R7-A/R7-C/R7-D) / MCS audit
@@ -267,6 +268,7 @@ jobs:
           F12P9_EXPECTED_PP_SHA256="${F12P1_EXPECTED_PP_SHA256}" \
           F12P10_EXPECTED_PP_SHA256="${F12P1_EXPECTED_PP_SHA256}" \
           F12P12_EXPECTED_PP_SHA256="${F12P1_EXPECTED_PP_SHA256}" \
+          F12P14_EXPECTED_PP_SHA256="${F12P1_EXPECTED_PP_SHA256}" \
             scripts/release-2.4-r7-diag-tw-selinux-vm.sh
 
       - name: Upload R7 SELinux VM evidence
@@ -278,7 +280,7 @@ jobs:
           if-no-files-found: error
 
   apparmor-vm-diag:
-    if: inputs.mode != 'stop-proof' && inputs.mode != 'mcs-audit' && inputs.mode != 'exeseal' && inputs.mode != 'bprime' && inputs.mode != 'p21a' && inputs.mode != 'p21b' && inputs.mode != 'p21c' && inputs.mode != 'p21d' && inputs.mode != 'p21e' && inputs.mode != 'p21e3' && inputs.mode != 'p21e3probe' && inputs.mode != 'p21e3proc-sys' && inputs.mode != 'p21e3proc-file' && inputs.mode != 'p21e3proc-keys' && inputs.mode != 'p21e3diag-keys' && inputs.mode != 'mnb30' && inputs.mode != 'mnb32' && inputs.mode != 'mnb33' && inputs.mode != 'mnb36' && inputs.mode != 'mnb38' && inputs.mode != 'mnb39' && inputs.mode != 'mnb40a' && inputs.mode != 'mnb40b' && inputs.mode != 'mnb41' && inputs.mode != 'f12p1' && inputs.mode != 'f12p2' && inputs.mode != 'f12p3' && inputs.mode != 'f12p4' && inputs.mode != 'f12p5' && inputs.mode != 'f12p6' && inputs.mode != 'f12p6a' && inputs.mode != 'f12p8' && inputs.mode != 'f12p9' && inputs.mode != 'f12p10' && inputs.mode != 'f12p12'
+    if: inputs.mode != 'stop-proof' && inputs.mode != 'mcs-audit' && inputs.mode != 'exeseal' && inputs.mode != 'bprime' && inputs.mode != 'p21a' && inputs.mode != 'p21b' && inputs.mode != 'p21c' && inputs.mode != 'p21d' && inputs.mode != 'p21e' && inputs.mode != 'p21e3' && inputs.mode != 'p21e3probe' && inputs.mode != 'p21e3proc-sys' && inputs.mode != 'p21e3proc-file' && inputs.mode != 'p21e3proc-keys' && inputs.mode != 'p21e3diag-keys' && inputs.mode != 'mnb30' && inputs.mode != 'mnb32' && inputs.mode != 'mnb33' && inputs.mode != 'mnb36' && inputs.mode != 'mnb38' && inputs.mode != 'mnb39' && inputs.mode != 'mnb40a' && inputs.mode != 'mnb40b' && inputs.mode != 'mnb41' && inputs.mode != 'f12p1' && inputs.mode != 'f12p2' && inputs.mode != 'f12p3' && inputs.mode != 'f12p4' && inputs.mode != 'f12p5' && inputs.mode != 'f12p6' && inputs.mode != 'f12p6a' && inputs.mode != 'f12p8' && inputs.mode != 'f12p9' && inputs.mode != 'f12p10' && inputs.mode != 'f12p12' && inputs.mode != 'f12p14'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:

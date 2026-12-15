@@ -41,6 +41,7 @@ export F12P8_EXPECTED_PP_SHA256=n/a
 export F12P9_EXPECTED_PP_SHA256=n/a
 export F12P10_EXPECTED_PP_SHA256=n/a
 export F12P12_EXPECTED_PP_SHA256=n/a
+export F12P14_EXPECTED_PP_SHA256=n/a
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 WORK="$(mktemp -d /tmp/f12-harness-regression.XXXXXX)"
 if [ -n "${F12_KEEP_WORK:-}" ]; then
@@ -599,6 +600,112 @@ run_suite release-2.4-f12p12-guest.sh F12P12_ R7-F12P12 f12p12-verdict-table.txt
   'fromonly.build-completed' 's2' 'SNAPSHOT-LIFECYCLE-COMPATIBILITY=MISMATCH' \
   'baseline.build-completed' 'snaptype.no-preexisting-snapshots-transition' \
   'runattempt.build-refused'
+
+run_suite release-2.4-f12p14-guest.sh F12P14_ R7-F12P14 f12p14-verdict-table.txt \
+  '   p0.candidate-sha-matches
+   p0.pp-digest-matches-accepted
+   p0.product-and-constraint-modules-present
+   p0.enforcing
+   p0.no-permanent-key-authority-toward-workload
+   s1env.kernel-release-recorded
+   s1env.pp-digest-matches-accepted
+   s1env.enforcing
+   s1env.two-product-modules
+   s1env.membership.workload-type-listed
+   s1env.accepted-composition-captured
+   s1env.execute-no-trans-row-present
+   s1delta.no-workload-securityt-authority
+   baseline.build-completed
+   baseline.stamp-token-in-build-output
+   baseline.loop-completed-token-in-build-output
+   snaptype.no-preexisting-snapshots-transition
+   snaptype.snapshotter-root-transition-present
+   snaptype.content-container-transition-present
+   snaptype.buildkitd-mirror-rows-present
+   snaptype.manager-cleanup-rows-present
+   snaptype.no-execute-authority-on-content-plane
+   s1auth.no-workload-rows-toward-new-types
+   s1auth.workload-composition-unchanged
+   fromonly.build-completed
+   fromonly.export-reached-in-build-output
+   snapstate.label-poller-scans-positive
+   snapstate.observed-opdirs
+   snapstate.no-unexpected-content-plane-denial
+   snaplabel.content-tree-classified
+   snaplabel.snapshotter-root-classified
+   snaplabel.snapshotter-root-is-the-first-snapshots-dir
+   snaplabel.inner-container-is-the-second-snapshots-dir
+   snaplabel.two-level-chain-observed
+   snaplabel.runattempt-content-classified
+   snaplabel.extracted-content-snap-type
+   snaplabel.extracted-content-category-preserved
+   snaptype.category-preserved-on-all-content-entries
+   snaptype.category-preserved-on-all-snaproot-entries
+   snaptype.category-preserved-on-runattempt-content
+   trusted.snapshotter-metadata-db-snaproot
+   trusted.runc-native-dir-builder-state
+   trusted.containerdmeta-db-builder-state
+   trusted.no-snap-type-at-runc-native-level
+   s3auth.no-workload-rows-pre-arm
+   s3auth.no-buildkitd-execute-on-content
+   s3auth.no-workload-rows-post-arm
+   s3auth.workload-composition-unchanged-post-arm
+   s3auth.workload-domain-never-reached
+   runattempt.build-refused
+   denial.content-type-denial-present
+   denial.exec-chain-perm-named
+   denial.build-output-failure-recorded
+   f14prep.workload-snap-rows-present
+   f14prep.no-relabel-permission-on-content
+   f14prep.no-workload-rows-toward-snaproot
+   f14prep.no-workload-transition-toward-content
+   f14prep.composition-delta-exactly-the-whitelist
+   f14prep.buildkitd-composition-unchanged
+   f14c.no-new-workload-rows-toward-builder-state
+   f14mut1.build-completed
+   f14mut1.marker-token-in-build-output
+   f14mut1.busybox-digest-recorded
+   f14mut1.op-tree-converged-at-terminal
+   f14mut2.build-completed
+   f14mut2.marker-token-in-build-output
+   f14mut2.busybox-digest-recorded
+   f14mut2.op-tree-converged-at-terminal
+   f14img.mut1-content-verified
+   f14img.mut1-no-selinux-xattrs-in-export
+   f14img.mut1-no-trusted-metadata-in-export
+   f14img.mut2-content-verified
+   f14img.mut2-no-selinux-xattrs-in-export
+   f14img.mut2-no-trusted-metadata-in-export
+   f14b.active-dir-identified-and-mutable
+   f14b.integrity-sampler-scans-positive
+   f14b.mountinfo-workload-snapshot-mounts-exactly-one
+   f14b.rootfs-bind-source-is-the-active-dir
+   f14b.parent-copy-evidence-recorded
+   f14c.metadata-db-stays-snaproot
+   f14c.containerdmeta-db-stays-builder-state
+   f14c.no-workload-audit-rows-toward-trusted-types
+   f14c.no-unexpected-workload-denial-family
+   f14d.cross-arm-base-busybox-digest-equal
+   f14d.mut1-image-lacks-mut2-marker
+   f14d.mut2-image-lacks-mut1-marker
+   f14d.separate-op-trees-observed
+   f14cat.category-preserved-on-mut1-content
+   f14cat.category-preserved-on-mut2-content
+   f14cat.category-preserved-on-mut1-snaproot
+   f14life.prepare-stage-observed
+   f14life.mount-stage-observed
+   f14life.workload-mutation-observed
+   f14life.export-stage-observed
+   f14life.cleanup-stage-observed
+   purge.new-type-subtrees-removed
+   policyr.deny-again-gate1-refusal
+   cleanup.diagnostic-modules-unloaded
+   cleanup.pure-store-assertion
+   s4-policy-sha' \
+  "expect_eq 'policyr.deny-again-gate1-refusal' 'refused' 'refused'; expect_eq 's4-policy-sha' 'ok' 'ok'; expect_eq 'cleanup.diagnostic-modules-unloaded' 'ok' 'ok'; expect_eq 'cleanup.pure-store-assertion' 'ok' 'ok'; expect_eq 'purge.new-type-subtrees-removed' '0' '0'" \
+  'fromonly.build-completed' 's1' 'LABELING-BASELINE-REPRODUCTION=MISMATCH' \
+  'baseline.build-completed' 'f14mut1.build-completed' \
+  'purge.new-type-subtrees-removed'
 if [ -n "$FAILED_CASES" ]; then
   echo "FAIL:$FAILED_CASES"
   exit 1
