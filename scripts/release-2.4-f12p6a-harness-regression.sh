@@ -777,7 +777,7 @@ run_suite release-2.4-f12p14a-guest.sh F12P14A_ R7-F12P14A f12p14a-verdict-table
    cleanup.diagnostic-modules-unloaded
    cleanup.pure-store-assertion
    s4-policy-sha' \
-  "expect_eq 'policyr.deny-again-gate1-refusal' 'refused' 'refused'; expect_eq 's4-policy-sha' 'ok' 'ok'; expect_eq 'cleanup.diagnostic-modules-unloaded' 'ok' 'ok'; expect_eq 'cleanup.pure-store-assertion' 'ok' 'ok'; expect_eq 'purge.new-type-subtrees-removed' '0' '0'; expect_eq 'refsep.repo-removed-or-absent-recorded' 'ok' 'ok'" \
+  "expect_eq 'policyr.deny-again-gate1-refusal' 'refused' 'refused'; expect_eq 's4-policy-sha' 'ok' 'ok'; expect_eq 'cleanup.diagnostic-modules-unloaded' 'ok' 'ok'; expect_eq 'cleanup.pure-store-assertion' 'ok' 'ok'; expect_eq 'purge.new-type-subtrees-removed' '0' '0'; expect_eq 'refsep.repo-removed-or-absent-recorded' 'ok' 'ok'; expect_eq 'refsep.separation-recorded' 'ok' 'ok'" \
   'fromonly.build-completed' 's2' 'LABELING-BASELINE-REPRODUCTION=MISMATCH' \
   'baseline.build-completed' 'runattempt.build-refused' \
   'purge.new-type-subtrees-removed'
