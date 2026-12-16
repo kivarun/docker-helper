@@ -151,20 +151,45 @@ func TestF12P14R2DiagnosticExecuteScope(t *testing.T) {
 	g := string(s)
 	for _, want := range []string{
 		"M_SNAPEXEC=docker_helper_diag_f12p14_snapexec",
-		`"$M_SNAPCONT" "$M_SNAPEXEC" "$V_MIN"`,
+		`"$M_SNAPCONT" "$M_SNAPEXEC" "$M_WLOBS" "$V_MIN"`,
 		"load_snapexec_with_review",
 		"f14exec.delta-exactly-one-execute-row",
 		"f14exec.no-map-or-execute-no-trans",
 		"f14exec.no-other-subject-gains-content-rows",
-		"f14exec[.-]|f14mut[.-]",
+		"f14exec[.-]|f14obs[.-]|f14mut[.-]",
 		"HARNESS-INTEGRITY: the R2-approved diagnostic execute row was not in force",
 		"MISSING-FUNCTIONAL-EVIDENCE: the functional mut arm did NOT complete",
 		"R2-approved narrowly scoped diagnostic execute row buildkitd_t -> snap_t:file execute",
 		"start_prepare_watcher",
 		"the authoritative layer list: the saved manifest's Layers entries",
+		"M_WLOBS=docker_helper_diag_f12p14_wlobs",
+		"f14obs.exact-readonly-observer-rows",
+		`"$M_SNAPEXEC" "$M_WLOBS" "$V_MIN"`,
 	} {
 		if !strings.Contains(g, want) {
 			t.Fatalf("the f12p14 guest is missing the R2 diagnostic execute piece %q", want)
+		}
+	}
+	// the observer module: read-only rows only, no process-class
+	// permission, no ptrace
+	wstart := strings.Index(g, "wlobs_cil()")
+	if wstart < 0 {
+		t.Fatal("the observer module writer wlobs_cil() is missing")
+	}
+	wbody := g[wstart:]
+	wend := strings.Index(wbody, "\n}")
+	if wend < 0 {
+		t.Fatal("the observer module writer is unterminated")
+	}
+	wbody = wbody[:wend]
+	for _, want := range []string{"(dir (search read))", "(file (read))", "(lnk_file (read))"} {
+		if !strings.Contains(wbody, want) {
+			t.Fatalf("the observer module is missing the row %q", want)
+		}
+	}
+	for _, bad := range []string{"ptrace", "process", "write", "entrypoint"} {
+		if strings.Contains(wbody, bad) {
+			t.Fatalf("the observer module grants or mentions %q: read-only observer rows only", bad)
 		}
 	}
 	start := strings.Index(g, "snapexec_cil()")

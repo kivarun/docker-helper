@@ -154,6 +154,17 @@ M_SNAPCONT=docker_helper_diag_f12p14_snapcont
 # transition into the workload domain) is preserved. Diagnostic-only:
 # loaded for the mut arms, verified unloaded, never promoted.
 M_SNAPEXEC=docker_helper_diag_f12p14_snapexec
+# the R2-measured diagnostic OBSERVER module: the guest's own
+# unconfined root shell cannot traverse or read the /proc entries of
+# the workload-domain processes (their proc dirs carry the workload
+# domain as the file label; the measured denials are 24 rows of
+# unconfined_t -> workload_t:dir {read,search} in the mut arms' audit
+# windows) — without observer rows the workload observation (the live
+# mountinfo capture for the rootfs bind source identification) cannot
+# be measured at all. Read-only, diagnostic-only, verified unloaded,
+# never promoted; NO process-class permission (the R1 strace lesson:
+# no ptrace across the transition).
+M_WLOBS=docker_helper_diag_f12p14_wlobs
 SNAPROOT_T=docker_helper_builder_snaproot_t
 SNAP_T=docker_helper_builder_snap_t
 BUILDER_STATE_ROOT=/var/lib/docker-helper-builder
@@ -184,7 +195,7 @@ phase_gate_pattern() {
   case "$1" in
     p0) printf '%s' 'p0[.-]' ;;
     s1) printf '%s' 's1env[.-]|s1delta[.-]|s1auth[.-]|baseline[.-]|snaptype[.-]|snaplabel[.-]|snapstate[.-]|trusted[.-]|fromonly[.-]|s3auth[.-]|runattempt[.-]|denial[.-]' ;;
-    s2) printf '%s' 'f14prep[.-]|f14exec[.-]|f14mut[.-]|f14img[.-]|f14b[.-]|f14c[.-]|f14d[.-]|f14cat[.-]|f14life[.-]|f14samp[.-]|s2env[.-]' ;;
+    s2) printf '%s' 'f14prep[.-]|f14exec[.-]|f14obs[.-]|f14mut[.-]|f14img[.-]|f14b[.-]|f14c[.-]|f14d[.-]|f14cat[.-]|f14life[.-]|f14samp[.-]|s2env[.-]' ;;
     s3) printf '%s' 'purge[.-]|s3env[.-]' ;;
     s4) printf '%s' 'policyr[.-]|denyagain[.-]|cleanup[.-]|completeness[.-]|s4[.-]' ;;
   esac
@@ -716,7 +727,7 @@ keycreate_write_rows() {
 }
 unload_all_diag() {
   local m
-  for m in "$M_PROBE" "$M_SEED1" "$M_SEED2" "$M_SEED3" "$M_ENT" $F12P14_WALK_MODS "$M_SELFCH" "$M_PIVOT" "$M_FORK" "$M_X" "$M_NULL" "$M_W7" "$M_MAP" "$M_EXEC" "$M_KSP" "$M_KV" "$M_KS" "$M_KC" "$M_SNAPCONT" "$M_SNAPEXEC" "$V_MIN" "$CARRIER" "$M_CAP" "$M_SNAPMGR" "$M_SNAPBK" "$M_SNAPTYPE"; do unload_verified "$m"; done
+  for m in "$M_PROBE" "$M_SEED1" "$M_SEED2" "$M_SEED3" "$M_ENT" $F12P14_WALK_MODS "$M_SELFCH" "$M_PIVOT" "$M_FORK" "$M_X" "$M_NULL" "$M_W7" "$M_MAP" "$M_EXEC" "$M_KSP" "$M_KV" "$M_KS" "$M_KC" "$M_SNAPCONT" "$M_SNAPEXEC" "$M_WLOBS" "$V_MIN" "$CARRIER" "$M_CAP" "$M_SNAPMGR" "$M_SNAPBK" "$M_SNAPTYPE"; do unload_verified "$m"; done
 }
 unload_list_add() { F12P14_WALK_MODS="$F12P14_WALK_MODS $1"; }
 F12P14_WALK_MODS=""
@@ -983,6 +994,53 @@ load_snapcont_with_review() {
 # authority toward the content type, including the inherited pre-split
 # authority on builder_state_t (the carrier's buildkitd execute row)
 # that motivates the same-owner restatement.
+wlobs_cil() {
+  cat <<EOF
+(allow unconfined_t $WL_DOMAIN (dir (search read)))
+(allow unconfined_t $WL_DOMAIN (file (read)))
+(allow unconfined_t $WL_DOMAIN (lnk_file (read)))
+EOF
+}
+load_wlobs_with_review() {
+  { sesearch --allow -s unconfined_t -t "$WL_DOMAIN" "$POLICYPATH" 2>/dev/null || true; } \
+    > "$EVIDENCE_DIR/f14obs-rows-before.txt"
+  write_cil_module "$M_WLOBS" "$(wlobs_cil)"
+  { sesearch --allow -s unconfined_t -t "$WL_DOMAIN" "$POLICYPATH" 2>/dev/null || true; } \
+    > "$EVIDENCE_DIR/f14obs-rows-after.txt"
+  {
+    echo "== the module: read-only observer rows (no process class, no ptrace) =="
+    cat "/tmp/$M_WLOBS.cil" 2>/dev/null || true
+  } > "$EVIDENCE_DIR/f14obs-module.txt"
+  python3 - "$WL_DOMAIN" "$EVIDENCE_DIR/f14obs-rows-before.txt" "$EVIDENCE_DIR/f14obs-rows-after.txt" \
+    > "$EVIDENCE_DIR/f14obs-delta.txt" <<'PYOBS'
+import sys
+TGT = sys.argv[1]
+def direct(row):
+    parts = row.split()
+    return len(parts) >= 4 and parts[1] == 'unconfined_t' and parts[2].startswith(TGT + ':')
+def perms(row):
+    i, j = row.find('{'), row.find('}')
+    if 0 <= i < j:
+        return sorted(row[i+1:j].split())
+    return sorted(row.rsplit(':', 1)[1].split(';')[0].split())
+before = [l.strip() for l in open(sys.argv[2], errors='replace') if l.strip() and direct(l.strip())]
+after = [l.strip() for l in open(sys.argv[3], errors='replace') if l.strip() and direct(l.strip())]
+res = ['rows.before=%d' % len(before), 'rows.after=%d' % len(after)]
+if len(after) == 3:
+    ok = 1
+    for row in after:
+        cls = row.split()[2].split(':')[1]
+        want = {'dir': ['read', 'search'], 'file': ['read'], 'lnk_file': ['read']}[cls]
+        if perms(row) != want:
+            ok = 0
+    res.append('exact-readonly-observer-rows=%d' % ok)
+else:
+    res.append('exact-readonly-observer-rows=0')
+print('\n'.join(res))
+PYOBS
+  expect_eq 'f14obs.exact-readonly-observer-rows' '1' \
+    "$(sed -n 's/^exact-readonly-observer-rows=//p' "$EVIDENCE_DIR/f14obs-delta.txt")"
+}
 snapexec_cil() {
   cat <<EOF
 (allow docker_helper_buildkitd_t $SNAP_T (file (execute)))
@@ -1075,7 +1133,7 @@ PYDELTA
 # ownership).
 start_integrity_sampler() { # $1=outfile
   {
-    local end=$((SECONDS+900)) n=0 od d mh ih mk
+    local end=$((SECONDS+900)) n=0 od d mh ih mk SEEN=""
     printf 'sampler-meta start=%s\n' "$(date +%H:%M:%S)"
     while [ "$SECONDS" -lt "$end" ]; do
       n=$((n+1))
@@ -1083,6 +1141,13 @@ start_integrity_sampler() { # $1=outfile
         [ -d "$od" ] || continue
         for d in "$od"/*; do
           [ -d "$d" ] || continue
+          case " $SEEN " in *" $d "*) : ;;
+            *)
+              SEEN="$SEEN $d"
+              { cd "$d" 2>/dev/null && find . \( -type f -o -type d \) -printf '%p|%s\n' 2>/dev/null | LC_ALL=C sort; } \
+                > "$EVIDENCE_DIR/$ARM-dirlist-$(basename "$d").txt" 2>/dev/null || true
+              ;;
+          esac
           mh="$( { cd "$d" 2>/dev/null && find . \( -type f -o -type d \) -printf '%p|%s\n' 2>/dev/null | LC_ALL=C sort | sha256sum; } 2>/dev/null | awk '{print $1}' || true)"
           ih="$( { cd "$d" 2>/dev/null && find . \( -type f -o -type d \) -printf '%p|%i\n' 2>/dev/null | LC_ALL=C sort | sha256sum; } 2>/dev/null | awk '{print $1}' || true)"
           if [ -f "$d/p14/marker.txt" ]; then mk=1; else mk=0; fi
@@ -1163,12 +1228,14 @@ if active:
             continue
         if any(c == first for _, c, _, _ in v):
             copy_seen = True
+stable_dirs = []
 for d, v in dirs.items():
     if d == active:
         continue
     cs = [c for _, c, _, _ in v]
     if len(v) >= 2 and len(set(cs)) == 1:
         stable += 1
+        stable_dirs.append(d)
 res.append('sampler.scans=%d' % scans)
 for d in sorted(dirs):
     fcs = sorted(dirfiles.get(d, set()))
@@ -1211,7 +1278,41 @@ if watcher:
     except OSError:
         pass
 res.append('prepare-watcher.dirs-observed=%d' % watcher_dirs)
-res.append('parent-copy.observed=%d' % (1 if (copy_seen or watcher_copy) else 0))
+# the listing-based copy proof: the active dir's FIRST observed
+# listing (captured at its first sighting) must be a subset of some
+# stable non-active dir's listing, allowing ONLY the workload's own
+# created paths (./p14 and below) as additions — the active dir starts
+# as a copy of its parent, not as fresh content; a mid-copy sighting
+# is a subset of the parent and passes the same way
+list_copy = 0
+list_parent = ''
+list_extra = []
+try:
+    import glob as _glob
+    listings = {}
+    for f in _glob.glob(src.replace('-integrity-sampler.txt', '-dirlist-*.txt')):
+        name = f.rsplit('-dirlist-', 1)[-1]
+        listings[name] = set(l.rstrip('\n') for l in open(f, errors='replace') if l.strip())
+    if active:
+        a_name = active.rsplit('/', 1)[-1]
+        a_entries = listings.get(a_name, set())
+        for d in stable_dirs:
+            p_name = d.rsplit('/', 1)[-1]
+            p_entries = listings.get(p_name)
+            if not p_entries or not a_entries:
+                continue
+            extra = sorted(e for e in a_entries
+                           if e not in p_entries and not e.startswith('./p14'))
+            if not extra:
+                list_copy = 1
+                list_parent = p_name
+                list_extra = sorted(e for e in a_entries if e not in p_entries)
+                break
+except OSError:
+    pass
+res.append('parent-copy.listing-parent=%s' % (list_parent or 'none'))
+res.append('parent-copy.listing-extra=%s' % (','.join(list_extra) or 'none'))
+res.append('parent-copy.observed=%d' % (1 if (copy_seen or watcher_copy or list_copy) else 0))
 res.append('stable-non-active-dirs=%d' % stable)
 res.append('marker-dirs=%d' % len(marker_dirs))
 open(out, 'w').write('\n'.join(res) + '\n')
@@ -2095,6 +2196,9 @@ phase_s2() {
   # requirement for the container init exec, loaded narrowly (execute
   # only) after the whitelist review gates
   load_snapexec_with_review
+  # the R2-measured observer rows: the workload observation is
+  # otherwise policy-denied for the guest's own shell
+  load_wlobs_with_review
 
   semodule -DB > "$EVIDENCE_DIR/s2-semodule-DB.log" 2>&1 \
     || { tail -4 "$EVIDENCE_DIR/s2-semodule-DB.log"; fail "semodule -DB failed"; }
@@ -2450,6 +2554,7 @@ phase_s4_summarize() {
             f14exec.delta-exactly-one-execute-row \
             f14exec.no-map-or-execute-no-trans \
             f14exec.no-other-subject-gains-content-rows \
+            f14obs.exact-readonly-observer-rows \
             f14c.no-new-workload-rows-toward-builder-state \
             f14mut1.build-completed \
             f14mut1.marker-token-in-build-output \
@@ -2506,6 +2611,7 @@ phase_s4_summarize() {
     echo 'NEWLY EVALUATED THIS ROUND: the workload surface toward the snapshot CONTENT type (snap_t) for legitimate modification of the operation'"'"'s own active rootfs through the real BUILD chain (the P13 contract objective A); previously ZERO rows existed (the P12 runattempt refusal proved it); and the measured OLD-DOMAIN execute requirement established by the R1 negative diagnostic (the container init exec is checked as buildkitd_t -> content-type:file execute BEFORE the entrypoint/transition checks)'
     echo 'EXPERIMENTALLY JUSTIFIED (loaded as the reviewed whitelist module M_SNAPCONT, removable, NOT promoted): the five class rows workload_t -> snap_t {dir, file, lnk_file, sock_file, fifo_file} — the accepted development-tree semantics (the workspace / container_file precedent) restated onto the content type; the file row carries the measured-necessary P7/P8/P10 exec set (execute, execute_no_trans, entrypoint, map, read) because the container init exec and the shell re-exec both key on the content type now'
     echo 'EXPERIMENTALLY JUSTIFIED R2 (loaded as the narrowly scoped diagnostic module M_SNAPEXEC, removable, NOT promoted, approved by the R2 review decision): the single row buildkitd_t -> snap_t:file execute — the measured old-domain exec check of the container init, restated from the inherited carrier row buildkitd_t -> builder_state_t:file execute (the same owner, the same operation, the pre-split type); map and execute_no_trans are NOT approved by that decision and are asserted absent after the load; without execute_no_trans a non-transitioning exec by the builder domain stays denied, so execution of untrusted workload content in the builder domain remains outside the accepted security contract and the intended domain-transition contract (init exec -> entrypoint -> transition into the workload domain) is preserved'
+    echo 'EXPERIMENTALLY JUSTIFIED R2-OBSERVER (loaded as the diagnostic module M_WLOBS, removable, NOT promoted): the read-only observer rows unconfined_t -> workload_t:dir {search read} + file {read} + lnk_file {read} — the measured requirement for the workload observation itself: the /proc entries of the workload-domain processes carry the workload domain as the file label and the guest'"'"'s own unconfined shell was denied {read,search} on them (24 measured denial rows), so the live mountinfo capture (the rootfs bind source identification for acceptance objective B) could not be measured at all; read-only, NO process-class permission (no ptrace), diagnostic-only, verified unloaded at closure'
     echo 'INHERITED (no change this round): the workload composition outside the content type is byte-identical to the accepted s1 baseline (measured set equality); the buildkitd composition is unchanged by the whitelist load (measured) and gains EXACTLY the one R2-approved diagnostic execute row toward the content type (measured delta gate); no transition, no permissive domain, no attribute change'
     echo 'NOT GRANTED, RECORDED VERBATIM: relabel authority (relabelfrom/relabelto) toward the content plane — the P12/P13-attributed best-effort diffapply security.selinux xattr copy stays unauthorized and its denials keep the labels uniform; any workload row toward snaproot_t or builder_state_t beyond the accepted ladder; any buildkitd map or execute_no_trans permission on the content plane (explicitly withheld by the R2 review decision) and any buildkitd entrypoint permission on the content plane; execution of untrusted workload content IN the builder domain (no execute_no_trans => a non-transitioning exec stays denied); any dedicated committed-snapshot type (deferred by the accepted P13 architecture decision)'
     echo 'UNRESOLVED REQUIREMENTS (carried forward): the F12-P1..P5 guest scripts retain the exposed harness pattern — the explicit PRE-PROMOTION EVIDENCE-REVIEW obligation; the P6a failed-path keycreate discrepancy; the successful-exec lifecycle observation; BOTH security-label lifecycle questions (the P7 record and the keycreate restore) remain outstanding; the historical F12-P1..P5 evidence-review obligation'
@@ -2607,6 +2713,8 @@ phase_s4_summarize() {
     cat "$EVIDENCE_DIR/f14prep-composition-delta.txt" 2>/dev/null || true
     cat "$EVIDENCE_DIR/f14exec-authority-review.txt" 2>/dev/null || true
     cat "$EVIDENCE_DIR/f14exec-buildkitd-rows-after.txt" 2>/dev/null || true
+    cat "$EVIDENCE_DIR/f14obs-delta.txt" 2>/dev/null || true
+    cat "$EVIDENCE_DIR/f14obs-module.txt" 2>/dev/null || true
     cat "$EVIDENCE_DIR/f12p14-mut1-outcome.txt" 2>/dev/null || true
     cat "$EVIDENCE_DIR/f12p14-mut2-outcome.txt" 2>/dev/null || true
     cat "$EVIDENCE_DIR/f12p14-mut1-img-verify.txt" 2>/dev/null || true
