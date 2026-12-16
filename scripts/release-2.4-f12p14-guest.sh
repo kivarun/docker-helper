@@ -1686,6 +1686,20 @@ phase_s1() {
   } > "$EVIDENCE_DIR/s1-workload-securityt-rows.txt"
   expect_eq 's1delta.no-workload-securityt-authority' '0' "$(grep -acE '^allow ' "$EVIDENCE_DIR/s1-workload-securityt-rows.txt")"
 
+  # the reference-base pre-pull: the transient registry failures
+  # measured in the reruns (the source-metadata resolve) must not
+  # decide the measured arms; the base image is pulled ONCE here with
+  # a bounded retry so every arm's FROM resolves from the local store
+  # (the f12canon apk RUN never executes: the RUN attempt is refused
+  # at the container-init exec before any package fetch)
+  PPULL=0
+  for PPULL_TRY in 1 2 3 4; do
+    if docker pull alpine:3.24 > "$EVIDENCE_DIR/prepull-alpine.log" 2>&1; then PPULL=1; break; fi
+    sleep $((PPULL_TRY * 10))
+  done
+  [ "$PPULL" = "1" ] || { tail -4 "$EVIDENCE_DIR/prepull-alpine.log"; fail "the alpine:3.24 pre-pull failed after the bounded retries (infrastructure)"; }
+  ev prepull.reference-base "alpine:3.24 $(docker image inspect alpine:3.24 --format '{{.Id}}' 2>/dev/null || true)"
+
   # the P10 functional baseline arm — UNTRACED, matching the accepted
   # P10/P12/P14A arm semantics: an attached strace fork-follows the
   # builder into the container init and the ptrace check across the

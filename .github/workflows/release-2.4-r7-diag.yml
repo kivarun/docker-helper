@@ -180,7 +180,11 @@ jobs:
   selinux-vm-diag:
     if: inputs.mode != 'stop-proof'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # the measured budget: a full attempt is ~19-25 min and the retry
+    # policy legitimately re-runs a transient-infrastructure round
+    # (measured: the 60-minute budget cancelled a retry round
+    # mid-diagnosis and burned the dispatch without evidence)
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
