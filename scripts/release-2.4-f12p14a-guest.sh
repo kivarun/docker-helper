@@ -145,12 +145,15 @@ mark() { mkdir -p "$STATE_DIR"; printf '%s\n' "$1" >> "$PHASE_FILE"; }
 done_phase() { [ -f "$PHASE_FILE" ] && grep -qx "$1" "$PHASE_FILE"; }
 
 phase_gate_pattern() {
+  # the P14A families: the image-verification gate belongs to s1 (the
+  # baseline arm), the labeling families to s2, the purge to s3 and
+  # the separation record to s4
   case "$1" in
     p0) printf '%s' 'p0[.-]' ;;
-    s1) printf '%s' 's1env[.-]|s1delta[.-]|s1auth[.-]|baseline[.-]|snaptype[.-]|snaplabel[.-]|snapstate[.-]|trusted[.-]|fromonly[.-]|s3auth[.-]|runattempt[.-]|denial[.-]' ;;
-    s2) printf '%s' 'f14prep[.-]|f14mut[.-]|f14img[.-]|f14b[.-]|f14c[.-]|f14d[.-]|f14cat[.-]|f14life[.-]|f14samp[.-]|s2env[.-]' ;;
-    s3) printf '%s' 'purge[.-]|s3env[.-]' ;;
-    s4) printf '%s' 'policyr[.-]|denyagain[.-]|cleanup[.-]|completeness[.-]|s4[.-]' ;;
+    s1) printf '%s' 's1env[.-]|s1delta[.-]|baseline[.-]|f14img[.-]|recon[.-]' ;;
+    s2) printf '%s' 's1auth[.-]|snaptype[.-]|snaplabel[.-]|snapstate[.-]|trusted[.-]|fromonly[.-]|s3auth[.-]|runattempt[.-]|denial[.-]' ;;
+    s3) printf '%s' 'purge[.-]' ;;
+    s4) printf '%s' 'policyr[.-]|refsep[.-]|cleanup[.-]|completeness[.-]|s4[.-]' ;;
   esac
 }
 ledger_purge_phase() {
