@@ -144,6 +144,16 @@ M_SNAPMGR=docker_helper_diag_f12p14_mgr
 # the P14 workload content-plane whitelist module: the accepted
 # development-tree semantics restated onto the content type ONLY
 M_SNAPCONT=docker_helper_diag_f12p14_snapcont
+# the R2-approved narrowly scoped diagnostic module for the measured
+# old-domain execute requirement: EXACTLY one row, buildkitd_t ->
+# snap_t:file execute. map and execute_no_trans are NOT approved and
+# are asserted absent; a non-transitioning exec by the builder domain
+# stays denied, so execution of untrusted workload content in the
+# builder domain remains outside the accepted security contract and
+# the intended domain-transition contract (init exec -> entrypoint ->
+# transition into the workload domain) is preserved. Diagnostic-only:
+# loaded for the mut arms, verified unloaded, never promoted.
+M_SNAPEXEC=docker_helper_diag_f12p14_snapexec
 SNAPROOT_T=docker_helper_builder_snaproot_t
 SNAP_T=docker_helper_builder_snap_t
 BUILDER_STATE_ROOT=/var/lib/docker-helper-builder
@@ -174,7 +184,7 @@ phase_gate_pattern() {
   case "$1" in
     p0) printf '%s' 'p0[.-]' ;;
     s1) printf '%s' 's1env[.-]|s1delta[.-]|s1auth[.-]|baseline[.-]|snaptype[.-]|snaplabel[.-]|snapstate[.-]|trusted[.-]|fromonly[.-]|s3auth[.-]|runattempt[.-]|denial[.-]' ;;
-    s2) printf '%s' 'f14prep[.-]|f14mut[.-]|f14img[.-]|f14b[.-]|f14c[.-]|f14d[.-]|f14cat[.-]|f14life[.-]|f14samp[.-]|s2env[.-]' ;;
+    s2) printf '%s' 'f14prep[.-]|f14exec[.-]|f14mut[.-]|f14img[.-]|f14b[.-]|f14c[.-]|f14d[.-]|f14cat[.-]|f14life[.-]|f14samp[.-]|s2env[.-]' ;;
     s3) printf '%s' 'purge[.-]|s3env[.-]' ;;
     s4) printf '%s' 'policyr[.-]|denyagain[.-]|cleanup[.-]|completeness[.-]|s4[.-]' ;;
   esac
@@ -652,7 +662,7 @@ keycreate_write_rows() {
 }
 unload_all_diag() {
   local m
-  for m in "$M_PROBE" "$M_SEED1" "$M_SEED2" "$M_SEED3" "$M_ENT" $F12P14_WALK_MODS "$M_SELFCH" "$M_PIVOT" "$M_FORK" "$M_X" "$M_NULL" "$M_W7" "$M_MAP" "$M_EXEC" "$M_KSP" "$M_KV" "$M_KS" "$M_KC" "$M_SNAPCONT" "$V_MIN" "$CARRIER" "$M_CAP" "$M_SNAPMGR" "$M_SNAPBK" "$M_SNAPTYPE"; do unload_verified "$m"; done
+  for m in "$M_PROBE" "$M_SEED1" "$M_SEED2" "$M_SEED3" "$M_ENT" $F12P14_WALK_MODS "$M_SELFCH" "$M_PIVOT" "$M_FORK" "$M_X" "$M_NULL" "$M_W7" "$M_MAP" "$M_EXEC" "$M_KSP" "$M_KV" "$M_KS" "$M_KC" "$M_SNAPCONT" "$M_SNAPEXEC" "$V_MIN" "$CARRIER" "$M_CAP" "$M_SNAPMGR" "$M_SNAPBK" "$M_SNAPTYPE"; do unload_verified "$m"; done
 }
 unload_list_add() { F12P14_WALK_MODS="$F12P14_WALK_MODS $1"; }
 F12P14_WALK_MODS=""
@@ -894,6 +904,70 @@ load_snapcont_with_review() {
     "$({ sesearch --allow -s "$WL_DOMAIN" -t "$SNAPROOT_T" "$POLICYPATH" 2>/dev/null || true; } | grep -acE '^allow ')"
   expect_eq 'f14prep.no-workload-transition-toward-content' '0' \
     "$({ sesearch -T -s "$WL_DOMAIN" "$POLICYPATH" 2>/dev/null || true; } | grep -ac "$SNAP_T")"
+}
+# ---- the R2-approved old-domain execute diagnostic module ----
+# The measured requirement: the container init (buildkitd_t) execs the
+# workload content and the kernel checks the OLD domain's execute on
+# the content type first; the reviewed P14 composition granted the
+# workload-side checks (entrypoint + transition) but deliberately
+# carried no execution authority on the content plane (the P12/P13
+# boundary), so the mut arms refused deterministically at exactly this
+# check. The approved evaluation is NARROWLY scoped:
+#   - EXACTLY one row: buildkitd_t -> snap_t (file (execute));
+#   - map and execute_no_trans are NOT approved and are asserted
+#     absent after the load;
+#   - no entrypoint, no transition, no permissive domain, no other
+#     subject gains rows toward the content type;
+#   - without execute_no_trans a non-transitioning exec by the builder
+#     domain is still denied, so execution of untrusted workload
+#     content in the builder domain remains outside the accepted
+#     security contract and the intended domain-transition contract is
+#     preserved;
+#   - diagnostic-only: loaded before the mut arms, verified unloaded at
+#     closure, never promoted.
+# The load is preceded by the recorded review of the EXISTING effective
+# authority toward the content type, including the inherited pre-split
+# authority on builder_state_t (the carrier's buildkitd execute row)
+# that motivates the same-owner restatement.
+snapexec_cil() {
+  cat <<EOF
+(allow docker_helper_buildkitd_t $SNAP_T (file (execute)))
+EOF
+}
+load_snapexec_with_review() {
+  # the recorded review of the EXISTING effective authority toward the
+  # content type, INCLUDING the inherited pre-split authority on the
+  # staged state type, is captured BEFORE the load
+  {
+    echo "== the EXISTING effective authority toward the content type BEFORE the diagnostic execute load (every subject) =="
+    sesearch --allow -t "$SNAP_T" "$POLICYPATH" 2>&1 || true
+    echo "== the INHERITED pre-split execution authority on the staged state type (the same owner, the same operation, the pre-split type) =="
+    sesearch --allow -s docker_helper_buildkitd_t -t docker_helper_builder_state_t -c file "$POLICYPATH" 2>&1 || true
+  } > "$EVIDENCE_DIR/f14exec-authority-review.txt"
+  write_cil_module "$M_SNAPEXEC" "$(snapexec_cil)"
+  {
+    echo "== the module: exactly one row =="
+    cat "/tmp/$M_SNAPEXEC.cil" 2>/dev/null || true
+    echo "== the effective buildkitd rows toward the content type AFTER the diagnostic execute load =="
+    sesearch --allow -s docker_helper_buildkitd_t -t "$SNAP_T" "$POLICYPATH" 2>&1 || true
+  } > "$EVIDENCE_DIR/f14exec-buildkitd-rows-after.txt"
+  # the delta gate: the buildkitd composition gains EXACTLY the one
+  # file execute row toward the content type and nothing else
+  BK_SNAP_ROWS_NOW="$(grep -aE '^allow ' "$EVIDENCE_DIR/f14exec-buildkitd-rows-after.txt")"
+  expect_eq 'f14exec.delta-exactly-one-execute-row' 'ok' \
+    "$([ "$(printf '%s\n' "$BK_SNAP_ROWS_NOW" | grep -acE '^allow ')" = "1" ] \
+       && printf '%s\n' "$BK_SNAP_ROWS_NOW" | grep -aq 'buildkitd_t.*'"$SNAP_T"':file execute' \
+       && echo ok || echo drift)"
+  # the narrowness gates: map and execute_no_trans remain absent for
+  # the builder domain on the content plane; no other subject gained
+  # rows toward the content type
+  expect_eq 'f14exec.no-map-or-execute-no-trans' '0' \
+    "$({ sesearch --allow -s docker_helper_buildkitd_t -t "$SNAP_T" "$POLICYPATH" 2>/dev/null || true; } \
+       | grep -acE 'map|execute_no_trans' || true)"
+  ALL_SUBJ_AFTER="$({ sesearch --allow -t "$SNAP_T" "$POLICYPATH" 2>/dev/null || true; } | grep -aE '^allow ' | grep -av 'buildkitd_t' | sort)"
+  ALL_SUBJ_BEFORE="$(grep -aE '^allow ' "$EVIDENCE_DIR/f14exec-authority-review.txt" | grep -av 'buildkitd_t' | sort)"
+  expect_eq 'f14exec.no-other-subject-gains-content-rows' 'ok' \
+    "$([ "$ALL_SUBJ_AFTER" = "$ALL_SUBJ_BEFORE" ] && echo ok || echo drift)"
 }
 # ---- the P14 DURING-BUILD integrity sampler ----
 # Every ~2s, for every per-snapshot content dir present in the live op
@@ -1833,6 +1907,11 @@ phase_s2() {
   expect_eq 'f14c.no-new-workload-rows-toward-builder-state' "$WL_BS_BASE" \
     "$(grep -acE '^allow ' "$EVIDENCE_DIR/f14c-workload-trusted-rows-policy.txt")"
 
+  # the R2-approved old-domain execute diagnostic: the measured
+  # requirement for the container init exec, loaded narrowly (execute
+  # only) after the whitelist review gates
+  load_snapexec_with_review
+
   semodule -DB > "$EVIDENCE_DIR/s2-semodule-DB.log" 2>&1 \
     || { tail -4 "$EVIDENCE_DIR/s2-semodule-DB.log"; fail "semodule -DB failed"; }
   [ "$(getenforce 2>/dev/null || true)" = "Enforcing" ] \
@@ -2181,6 +2260,9 @@ phase_s4_summarize() {
             f14prep.no-workload-transition-toward-content \
             f14prep.composition-delta-exactly-the-whitelist \
             f14prep.buildkitd-composition-unchanged \
+            f14exec.delta-exactly-one-execute-row \
+            f14exec.no-map-or-execute-no-trans \
+            f14exec.no-other-subject-gains-content-rows \
             f14c.no-new-workload-rows-toward-builder-state \
             f14mut1.build-completed \
             f14mut1.marker-token-in-build-output \
@@ -2234,10 +2316,11 @@ phase_s4_summarize() {
   {
     echo '== the F12-P14 effective authority ledger (§6: existing / newly evaluated / experimentally justified / inherited / unresolved) =='
     echo 'EXISTING (accepted, unchanged): the MNB41 promoted minimal set on buildkitd_t (security_t faces); the P2-P6 key-class set (buildkitd_t -> workload, through the assigned keycreate context); the P7/P8/P9/P10 workload ladder toward builder_state_t (entrypoint, map+read, execute, execute_no_trans, fork, self-fifo, W7 fd/fifo, null chr, the three walk rows) — all restated as the accepted seed modules; the accepted mirrored builder/manager rows on snaproot_t/snap_t (the P12 set); the initiating-runtime and manager surfaces'
-    echo 'NEWLY EVALUATED THIS ROUND: the workload surface toward the snapshot CONTENT type (snap_t) for legitimate modification of the operation'"'"'s own active rootfs through the real BUILD chain (the P13 contract objective A); previously ZERO rows existed (the P12 runattempt refusal proved it)'
+    echo 'NEWLY EVALUATED THIS ROUND: the workload surface toward the snapshot CONTENT type (snap_t) for legitimate modification of the operation'"'"'s own active rootfs through the real BUILD chain (the P13 contract objective A); previously ZERO rows existed (the P12 runattempt refusal proved it); and the measured OLD-DOMAIN execute requirement established by the R1 negative diagnostic (the container init exec is checked as buildkitd_t -> content-type:file execute BEFORE the entrypoint/transition checks)'
     echo 'EXPERIMENTALLY JUSTIFIED (loaded as the reviewed whitelist module M_SNAPCONT, removable, NOT promoted): the five class rows workload_t -> snap_t {dir, file, lnk_file, sock_file, fifo_file} — the accepted development-tree semantics (the workspace / container_file precedent) restated onto the content type; the file row carries the measured-necessary P7/P8/P10 exec set (execute, execute_no_trans, entrypoint, map, read) because the container init exec and the shell re-exec both key on the content type now'
-    echo 'INHERITED (no change this round): the workload composition outside the content type is byte-identical to the accepted s1 baseline (measured set equality); the buildkitd composition is unchanged by the whitelist load (measured); no transition, no permissive domain, no attribute change'
-    echo 'NOT GRANTED, RECORDED VERBATIM: relabel authority (relabelfrom/relabelto) toward the content plane — the P12/P13-attributed best-effort diffapply security.selinux xattr copy stays unauthorized and its denials keep the labels uniform; any workload row toward snaproot_t or builder_state_t beyond the accepted ladder; any buildkitd execute/entrypoint permission on the content plane; any dedicated committed-snapshot type (deferred by the accepted P13 architecture decision)'
+    echo 'EXPERIMENTALLY JUSTIFIED R2 (loaded as the narrowly scoped diagnostic module M_SNAPEXEC, removable, NOT promoted, approved by the R2 review decision): the single row buildkitd_t -> snap_t:file execute — the measured old-domain exec check of the container init, restated from the inherited carrier row buildkitd_t -> builder_state_t:file execute (the same owner, the same operation, the pre-split type); map and execute_no_trans are NOT approved by that decision and are asserted absent after the load; without execute_no_trans a non-transitioning exec by the builder domain stays denied, so execution of untrusted workload content in the builder domain remains outside the accepted security contract and the intended domain-transition contract (init exec -> entrypoint -> transition into the workload domain) is preserved'
+    echo 'INHERITED (no change this round): the workload composition outside the content type is byte-identical to the accepted s1 baseline (measured set equality); the buildkitd composition is unchanged by the whitelist load (measured) and gains EXACTLY the one R2-approved diagnostic execute row toward the content type (measured delta gate); no transition, no permissive domain, no attribute change'
+    echo 'NOT GRANTED, RECORDED VERBATIM: relabel authority (relabelfrom/relabelto) toward the content plane — the P12/P13-attributed best-effort diffapply security.selinux xattr copy stays unauthorized and its denials keep the labels uniform; any workload row toward snaproot_t or builder_state_t beyond the accepted ladder; any buildkitd map or execute_no_trans permission on the content plane (explicitly withheld by the R2 review decision) and any buildkitd entrypoint permission on the content plane; execution of untrusted workload content IN the builder domain (no execute_no_trans => a non-transitioning exec stays denied); any dedicated committed-snapshot type (deferred by the accepted P13 architecture decision)'
     echo 'UNRESOLVED REQUIREMENTS (carried forward): the F12-P1..P5 guest scripts retain the exposed harness pattern — the explicit PRE-PROMOTION EVIDENCE-REVIEW obligation; the P6a failed-path keycreate discrepancy; the successful-exec lifecycle observation; BOTH security-label lifecycle questions (the P7 record and the keycreate restore) remain outstanding; the historical F12-P1..P5 evidence-review obligation'
     echo 'PROHIBITION PRESERVED (measured): the workload domain holds NO row toward the trusted security-sensitive state (builder_state_t beyond the accepted ladder, snaproot_t, security_t) — measured in-policy and in-audit this round'
   } > "$EVIDENCE_DIR/s4-authority-ledger.txt"
@@ -2293,14 +2376,18 @@ phase_s4_summarize() {
   for MUTN in 1 2; do
     if [ -f "$EVIDENCE_DIR/f12p14-mut$MUTN.rc" ] && [ "$(arm_rc "f12p14-mut$MUTN")" != "0" ]; then
       V_MUT=MISMATCH; V_IMG=MISMATCH; V_EXP=MISMATCH; V_LIFE=MISMATCH; V_D=MISMATCH
-      ev "s2-mut$MUTN-unexpected-refusal" "the functional mut arm did NOT complete (rc != 0): the content-plane functional objective was not reached; every raw record is in the evidence set"
+      if grep -aq 'denied.*{ execute }.*scontext=system_u:system_r:docker_helper_buildkitd_t.*tcontext=system_u:object_r:'"$SNAP_T"'.*tclass=file' "$EVIDENCE_DIR/f12p14-mut$MUTN-audit-since.txt" 2>/dev/null; then
+        ev "s2-mut$MUTN-unexpected-refusal" "HARNESS-INTEGRITY: the R2-approved diagnostic execute row was not in force for the container init exec (the exact R1-attributed denial recurred despite the load); the diagnostic module application must be investigated, not the composition extended"
+      else
+        ev "s2-mut$MUTN-unexpected-refusal" "MISSING-FUNCTIONAL-EVIDENCE: the functional mut arm did NOT complete (rc != 0) for a measured requirement OUTSIDE the R2-approved scope; the attributable denial rows are in the evidence set; NO speculative extension — stop and publish the measured requirement for review"
+      fi
     fi
   done
 
   {
     echo "ENVIRONMENT-IDENTITY=$V_ENV (the accepted reference environment enforced by the P14a identity gate BEFORE any diagnostic policy load or functional measurement: the live environment equals the checked-in reference manifest on every identity-critical key — the loaded base-policy sha 7a9bb843…, the kernel release, the selinux-policy/rootlesskit/slirp4netns package EVRs, the module sets and the product chain digests; a mismatched environment is restored ONLY from the pinned 20261210 snapshot repository or rejected NON-RETRIABLY; the accepted composition reproduced)"
     echo "LABELING-BASELINE-REPRODUCTION=$V_BASE (the accepted P12 labeling results reproduced: the two-level chain, the FROM-only classification, the trusted families, the category preservation, the RUN-attempt refusal naming the content type, the zero-workload-authority inventories — reconciled with the P13 lifecycle model)"
-    echo "ACTIVE-SNAPSHOT-MUTABILITY=$V_MUT (the controlled RUN fixture legitimately modified the operation's own active rootfs through the real production chain; the marker tokens measured; the image contents verified independently)"
+    echo "ACTIVE-SNAPSHOT-MUTABILITY=$V_MUT (the controlled RUN fixture legitimately modified the operation's own active rootfs through the real production chain; the marker tokens measured; the image contents verified independently; the container init exec was unblocked by the R2-approved narrowly scoped diagnostic execute row buildkitd_t -> snap_t:file execute — diagnostic-only, verified unloaded at closure, never promoted)"
     echo "COMMITTED-SNAPSHOT-INTEGRITY=$V_B (the during-build integrity sampler: every non-active snapshot dir byte-stable across its scans, the active dir identified as the marker dir with a changing manifest, the copy-on-Prepare parent copy evidence, the workload's rootfs bind source identified from live mountinfo as exactly the active dir; an unchanged digest alone is NOT the proof — the mount/inode/reference evidence is the mechanism)"
     echo "TRUSTED-STATE-INTEGRITY=$V_C (the metadata plane keeps its classification through the functional arms; zero workload rows toward the trusted types in policy and in audit; legitimate trusted-component changes distinguished from workload-induced modification by subject)"
     echo "CROSS-OPERATION-ISOLATION=$V_D (separate op trees observed, the cross-arm base digest equal, per-arm marker isolation in the two exported images)"
@@ -2331,6 +2418,8 @@ phase_s4_summarize() {
     echo '== the content-plane functional validation =='
     cat "$EVIDENCE_DIR/f14prep-snapcont-loaded.txt" 2>/dev/null || true
     cat "$EVIDENCE_DIR/f14prep-composition-delta.txt" 2>/dev/null || true
+    cat "$EVIDENCE_DIR/f14exec-authority-review.txt" 2>/dev/null || true
+    cat "$EVIDENCE_DIR/f14exec-buildkitd-rows-after.txt" 2>/dev/null || true
     cat "$EVIDENCE_DIR/f12p14-mut1-outcome.txt" 2>/dev/null || true
     cat "$EVIDENCE_DIR/f12p14-mut2-outcome.txt" 2>/dev/null || true
     cat "$EVIDENCE_DIR/f12p14-mut1-img-verify.txt" 2>/dev/null || true

@@ -666,6 +666,9 @@ run_suite release-2.4-f12p14-guest.sh F12P14_ R7-F12P14 f12p14-verdict-table.txt
    f14prep.no-workload-transition-toward-content
    f14prep.composition-delta-exactly-the-whitelist
    f14prep.buildkitd-composition-unchanged
+   f14exec.delta-exactly-one-execute-row
+   f14exec.no-map-or-execute-no-trans
+   f14exec.no-other-subject-gains-content-rows
    f14c.no-new-workload-rows-toward-builder-state
    f14mut1.build-completed
    f14mut1.marker-token-in-build-output

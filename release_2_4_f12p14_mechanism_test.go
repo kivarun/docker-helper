@@ -136,6 +136,71 @@ func TestF12P14HarnessSeedlistMatchesMandatoryGates(t *testing.T) {
 	}
 }
 
+// The R2-approved narrowly scoped diagnostic evaluation of the measured
+// old-domain execute requirement: exactly one row (buildkitd_t ->
+// snap_t:file execute), map and execute_no_trans explicitly withheld,
+// no other subject gains content rows, diagnostic-only (unloaded,
+// never promoted), and the mut-arm refusal classification must
+// distinguish a harness-integrity failure from a missing functional
+// requirement beyond the approved scope.
+func TestF12P14R2DiagnosticExecuteScope(t *testing.T) {
+	s, err := os.ReadFile("scripts/release-2.4-f12p14-guest.sh")
+	if err != nil {
+		t.Fatalf("read guest script: %v", err)
+	}
+	g := string(s)
+	for _, want := range []string{
+		"M_SNAPEXEC=docker_helper_diag_f12p14_snapexec",
+		`"$M_SNAPCONT" "$M_SNAPEXEC" "$V_MIN"`,
+		"load_snapexec_with_review",
+		"f14exec.delta-exactly-one-execute-row",
+		"f14exec.no-map-or-execute-no-trans",
+		"f14exec.no-other-subject-gains-content-rows",
+		"f14exec[.-]|f14mut[.-]",
+		"HARNESS-INTEGRITY: the R2-approved diagnostic execute row was not in force",
+		"MISSING-FUNCTIONAL-EVIDENCE: the functional mut arm did NOT complete",
+		"R2-approved narrowly scoped diagnostic execute row buildkitd_t -> snap_t:file execute",
+	} {
+		if !strings.Contains(g, want) {
+			t.Fatalf("the f12p14 guest is missing the R2 diagnostic execute piece %q", want)
+		}
+	}
+	start := strings.Index(g, "snapexec_cil()")
+	if start < 0 {
+		t.Fatal("the diagnostic execute module writer snapexec_cil() is missing")
+	}
+	body := g[start:]
+	end := strings.Index(body, "\n}")
+	if end < 0 {
+		t.Fatal("the diagnostic execute module writer is unterminated")
+	}
+	body = body[:end]
+	if !strings.Contains(body, `(allow docker_helper_buildkitd_t $SNAP_T (file (execute)))`) {
+		t.Fatal("the diagnostic execute module does not grant the single approved row")
+	}
+	rows := 0
+	for _, line := range strings.Split(body, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "(allow ") {
+			rows++
+		}
+	}
+	if rows != 1 {
+		t.Fatalf("the diagnostic execute module carries %d allow rows; exactly one is approved", rows)
+	}
+	for _, bad := range []string{"map", "execute_no_trans", "entrypoint", "typetransition", "$SNAPROOT_T"} {
+		if strings.Contains(body, bad) {
+			t.Fatalf("the diagnostic execute module grants or mentions %q: outside the R2-approved scope", bad)
+		}
+	}
+	// the load must follow the whitelist review so the R1-established
+	// label-reproduction gates run under the reviewed composition
+	wl := strings.Index(g, "load_snapcont_with_review\n")
+	ex := strings.Index(g, "load_snapexec_with_review\n")
+	if wl < 0 || ex < 0 || ex < wl {
+		t.Fatalf("the diagnostic execute load must follow the whitelist review (wl=%d ex=%d)", wl, ex)
+	}
+}
+
 // The dispatch wiring: the f12p14 mode must be reachable end to end.
 func TestF12P14Wiring(t *testing.T) {
 	orch, err := os.ReadFile("scripts/release-2.4-r7-diag-tw-selinux-vm.sh")
