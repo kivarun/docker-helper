@@ -152,6 +152,49 @@ func TestF12P14Wiring(t *testing.T) {
 	if !strings.Contains(o, "export F12P14_EXPECTED_PP_SHA256=") {
 		t.Fatal("the orchestrator does not export the F12P14 pp digest")
 	}
+	// the P14 rerun runs under the accepted P14a reference-environment
+	// machinery: the manifest rides along and reference restoration is
+	// enabled, so a drifted image can never silently become the
+	// experiment's environment
+	if !strings.Contains(o, `if [ "$R7_MODE" = "f12p14" ] || [ "$R7_MODE" = "f12p14a" ]; then`) {
+		t.Fatal("the orchestrator does not transfer the reference manifest for the f12p14 rerun")
+	}
+	if !strings.Contains(o, `{ [ "$R7_MODE" = f12p14 ] || [ "$R7_MODE" = f12p14a ]; } && echo 1`) {
+		t.Fatal("the orchestrator does not enable reference restoration for the f12p14 rerun")
+	}
+	guest, err := os.ReadFile("scripts/release-2.4-f12p14-guest.sh")
+	if err != nil {
+		t.Fatalf("read f12p14 guest script: %v", err)
+	}
+	g := string(guest)
+	for _, want := range []string{
+		"reference_identity_gate",
+		"repo_provenance_verify",
+		"R7-F12P14A-ENVIRONMENT-REJECTED",
+		"p0.reference-identity-gate-recorded",
+		"s1env.reference-policy-sha",
+	} {
+		if !strings.Contains(g, want) {
+			t.Fatalf("the f12p14 guest script is missing the reference-environment machinery piece %q", want)
+		}
+	}
+	// the P14 experiment must NOT carry the P14a-only mechanism, and the
+	// mutable-content experiment must stay intact
+	for _, bad := range []string{"release-2.4-f12p14a-guest.sh"} {
+		if strings.Contains(g, bad) {
+			t.Fatalf("the f12p14 guest references %q", bad)
+		}
+	}
+	for _, want := range []string{
+		"ARM=\"f12p14-mut$MUTN\"",
+		"build_arm \"$ARM\" none p14mut",
+		"start_integrity_sampler",
+		"load_snapcont_with_review",
+	} {
+		if !strings.Contains(g, want) {
+			t.Fatalf("the f12p14 mutable-content experiment is missing %q", want)
+		}
+	}
 	wf, err := os.ReadFile(".github/workflows/release-2.4-r7-diag.yml")
 	if err != nil {
 		t.Fatalf("read workflow: %v", err)

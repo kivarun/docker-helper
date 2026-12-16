@@ -605,6 +605,10 @@ run_suite release-2.4-f12p12-guest.sh F12P12_ R7-F12P12 f12p12-verdict-table.txt
 run_suite release-2.4-f12p14-guest.sh F12P14_ R7-F12P14 f12p14-verdict-table.txt \
   '   p0.candidate-sha-matches
    p0.pp-digest-matches-accepted
+   p0.reference-manifest-complete
+   p0.repo-provenance-verified
+   p0.reference-identity-gate-recorded
+   s1env.reference-policy-sha
    p0.product-and-constraint-modules-present
    p0.enforcing
    p0.no-permanent-key-authority-toward-workload

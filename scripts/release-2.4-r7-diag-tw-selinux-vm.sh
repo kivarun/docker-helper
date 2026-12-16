@@ -580,11 +580,14 @@ if [ "$R7_MODE" = "f12p4" ] || [ "$R7_MODE" = "f12p5" ] || [ "$R7_MODE" = "f12p6
   # matrix (and the F12-P9 envelope renders).
   vm_scp "$SCRIPT_DIR/mnb39-probe.c" opc@127.0.0.1:/tmp/r7-diag/mnb39-probe.c
 fi
-if [ "$R7_MODE" = "f12p14a" ]; then
+if [ "$R7_MODE" = "f12p14" ] || [ "$R7_MODE" = "f12p14a" ]; then
   # The checked-in reference environment manifest rides along: the
   # guest's identity gate compares the live environment key-by-key
   # against it, and the restoration resolves ONLY from the pinned
-  # snapshot repository it records.
+  # snapshot repository it records. (The P14 rerun runs under the same
+  # accepted P14a reference-environment machinery: the full experiment
+  # must measure the restored reference environment, never a drifted
+  # one.)
   vm_scp "$SCRIPT_DIR/release-2.4-reference-env-20261210.manifest" \
     opc@127.0.0.1:/tmp/r7-diag/reference-env.manifest
 fi
@@ -748,7 +751,7 @@ export F12P14A_EXPECTED_PP_SHA256="${F12P14A_EXPECTED_PP_SHA256:-${F12P1_EXPECTE
 # a mismatched environment is rejected non-retriably (the gate protects
 # any F12P14A dispatch even without reference mode).
 export F12_REF_MANIFEST='/tmp/r7-diag/reference-env.manifest'
-export F12_REFERENCE_ENV=$( [ "$R7_MODE" = f12p14a ] && echo 1 || echo 0 )
+export F12_REFERENCE_ENV=$( { [ "$R7_MODE" = f12p14 ] || [ "$R7_MODE" = f12p14a ]; } && echo 1 || echo 0 )
 bash /tmp/r7-diag/release-2.4-r7-diag-guest.sh
 RMT
   GUEST_RC=$?

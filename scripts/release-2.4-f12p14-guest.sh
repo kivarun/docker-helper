@@ -1170,6 +1170,183 @@ committed_transition_evidence() { # $1=arm
   expect_eq 'workload-exec.execution-evidence-recorded' 'recorded' 'recorded'
 }
 
+# ---- the reference environment contract (the accepted P14a identity
+# gate, shared verbatim with the F12-P14A guest script; the rejection
+# markers are the machinery's own and the retry policy owns their
+# classification) ----
+# The manifest is the accepted identity authority; the live
+# environment is compared key-by-key. Restoration is repository-pinned
+# (the repomd digest is verified BEFORE any package resolution, so the
+# rolling repositories can never silently serve the accepted
+# identity), installs only the documented candidate sets, preserves
+# the local module store, and re-compares. Exhausting the candidate
+# sets is a NON-RETRYABLE environment rejection: the environment
+# itself is the failure, and re-running the same boot cannot change it.
+REF_MANIFEST="${F12_REF_MANIFEST:-/tmp/r7-diag/reference-env.manifest}"
+REF_REPO_ID='refsnap20261210'
+REF_REJECTED_MSG='R7-F12P14A-ENVIRONMENT-REJECTED'
+IDENTITY_KEYS='policy.sha256 kernel.release os.id pkg.selinux-policy pkg.selinux-policy-targeted pkg.rootlesskit pkg.slirp4netns modules.product modules.nonproduct candidate.rpm.sha256 pp.sha256 wrapper.sha256 pinned-runtime.sha256'
+MANIFEST_KEYS='reference.snapshot reference.repo.url reference.repo.repomd.sha256 reference.policy.sha256 reference.kernel.release reference.os.id reference.modules.product reference.modules.nonproduct reference.pkg.selinux-policy reference.pkg.selinux-policy-targeted reference.pkg.rootlesskit reference.pkg.slirp4netns reference.packages reference.candidate.rpm.sha256 reference.pp.sha256 reference.wrapper.sha256 reference.pinned-runtime.sha256'
+
+manifest_get() { # $1=key; empty output when absent (the ERR trap must
+  # not fire on an absent key: the callers treat absence as data)
+  { grep -aE "^$1=" "$REF_MANIFEST" 2>/dev/null || true; } | head -1 | cut -d= -f2-
+}
+manifest_require_keys() { # $@=keys; echo the missing ones
+  local k missing=""
+  for k in "$@"; do
+    [ -n "$(manifest_get "$k")" ] || missing="$missing $k"
+  done
+  printf '%s' "$missing"
+}
+pkg_evr() { rpm -q "$1" 2>/dev/null || echo MISSING; }
+identity_collect() { # $1=outfile (the live environment manifest)
+  {
+    printf 'reference.snapshot.live-os-version-id=%s\n' "$(grep -aE '^VERSION_ID=' /etc/os-release 2>/dev/null | head -1 | cut -d= -f2- | tr -d '"')"
+    printf 'policy.sha256=%s\n' "$(policy_sha)"
+    printf 'kernel.release=%s\n' "$(uname -r)"
+    printf 'os.id=%s\n' "$(grep -aE '^ID=' /etc/os-release 2>/dev/null | head -1 | cut -d= -f2- | tr -d '"')"
+    printf 'pkg.selinux-policy=%s\n' "$(pkg_evr selinux-policy)"
+    printf 'pkg.selinux-policy-targeted=%s\n' "$(pkg_evr selinux-policy-targeted)"
+    printf 'pkg.rootlesskit=%s\n' "$(pkg_evr rootlesskit)"
+    printf 'pkg.slirp4netns=%s\n' "$(pkg_evr slirp4netns)"
+    printf 'modules.product=%s\n' "$(semodule -l 2>/dev/null | grep -aE '^docker_helper$|^docker-helper-fifo-rw-constraint$' | sort | paste -sd, -)"
+    printf 'modules.nonproduct=%s\n' "$(semodule -l 2>/dev/null | grep -aq '^docker-af-alg-deny$' && echo docker-af-alg-deny || echo absent)"
+    printf 'candidate.rpm.sha256=%s\n' "$(sha256sum "$RPM" 2>/dev/null | awk '{print $1}')"
+    printf 'pp.sha256=%s\n' "$(sha256sum "$SHIP_PP" 2>/dev/null | awk '{print $1}')"
+    printf 'wrapper.sha256=%s\n' "$(sha256sum "$WRAP" 2>/dev/null | awk '{print $1}')"
+    printf 'pinned-runtime.sha256=%s\n' "$(sha256sum "$PINNED_RUNTIME" 2>/dev/null | awk '{print $1}')"
+  } > "$1"
+}
+identity_diff() { # $1=live-manifest; echo the differing keys (empty = match)
+  # the manifest keys carry the "reference." prefix; the live manifest
+  # records the bare domain keys
+  local k ref live out=""
+  for k in $IDENTITY_KEYS; do
+    ref="$(manifest_get "reference.$k")"
+    live="$(grep -aE "^$k=" "$1" 2>/dev/null | head -1 | cut -d= -f2-)"
+    [ "$ref" = "$live" ] || out="$out $k(ref=$ref live=$live)"
+  done
+  printf '%s' "$out"
+}
+repo_provenance_verify() { # the pinned snapshot repository's repomd digest
+  local url measured
+  url="$(manifest_get reference.repo.url)"
+  measured="$(curl -fsSL "$url/repodata/repomd.xml" 2>/dev/null | sha256sum | awk '{print $1}')" \
+    || { echo "repository unreachable: $url" > "$EVIDENCE_DIR/restore-provenance.txt"; return 1; }
+  {
+    echo "repo=$url"
+    echo "repomd.sha256.expected=$(manifest_get reference.repo.repomd.sha256)"
+    echo "repomd.sha256.measured=$measured"
+  } > "$EVIDENCE_DIR/restore-provenance.txt"
+  [ "$measured" = "$(manifest_get reference.repo.repomd.sha256)" ]
+}
+restore_provision() { # $1=set key; resolve ONLY from the pinned repository
+  local SET_KEY="$1" spec pkg ver
+  {
+    echo "== the reference restoration (candidate set $SET_KEY) =="
+    echo "repo=$(manifest_get reference.repo.url)"
+    echo '== the repository list BEFORE the restore =='
+    zypper --non-interactive lr -u 2>/dev/null || true
+    echo "+ zypper ar --refresh <url> $REF_REPO_ID"
+    zypper --non-interactive ar --refresh "$(manifest_get reference.repo.url)" "$REF_REPO_ID" || true
+    echo "+ zypper refresh $REF_REPO_ID"
+    zypper --non-interactive refresh "$REF_REPO_ID" || fail "the pinned snapshot repository refresh failed"
+    for spec in $(manifest_get "$SET_KEY"); do
+      pkg="${spec%%=*}"; ver="${spec#*=}"
+      if rpm -q "$pkg" 2>/dev/null | grep -aq -- "-$ver\."; then
+        echo "pkg $pkg already at $ver (no action)"
+      elif rpm -q "$pkg" >/dev/null 2>&1; then
+        echo "+ zypper install --oldpackage --allow-downgrade --allow-vendor-change --repo $REF_REPO_ID $pkg=$ver (pinned repository only)"
+        zypper --non-interactive install --oldpackage --allow-downgrade --allow-vendor-change \
+          --repo "$REF_REPO_ID" "$pkg=$ver" \
+          || fail "the pinned downgrade of $pkg=$ver failed"
+      else
+        echo "+ zypper install --repo $REF_REPO_ID $pkg=$ver (pinned repository only)"
+        zypper --non-interactive install --repo "$REF_REPO_ID" "$pkg=$ver" \
+          || fail "the pinned install of $pkg=$ver failed"
+      fi
+    done
+    # the store rebuild: the restored distro base policy plus the
+    # unchanged local module set (the two product modules and the
+    # image's non-product module stay in the store)
+    semodule -B || fail "semodule -B failed after the reference restoration"
+    echo "restoration committed; loaded policy sha=$(policy_sha)"
+  } > "$EVIDENCE_DIR/restore-zypper-$SET_KEY.log" \
+    || { tail -12 "$EVIDENCE_DIR/restore-zypper-$SET_KEY.log"; fail "the reference restoration provisioning failed"; }
+  grep -aq '\-\-repo '"$REF_REPO_ID" "$EVIDENCE_DIR/restore-zypper-$SET_KEY.log" \
+    || { tail -12 "$EVIDENCE_DIR/restore-zypper-$SET_KEY.log"; fail "the restoration log does not record the pinned-repository resolution"; }
+  tail -3 "$EVIDENCE_DIR/restore-zypper-$SET_KEY.log"
+}
+reference_identity_gate() {
+  [ -f "$REF_MANIFEST" ] \
+    || fail "the reference environment manifest is missing at $REF_MANIFEST"
+  local MISSING
+  MISSING="$(manifest_require_keys $MANIFEST_KEYS)"
+  [ -z "$MISSING" ] \
+    || fail "the reference environment manifest is incomplete (missing:$MISSING)"
+  ev p0.reference-manifest-complete "complete"
+  # the early-gate proof: the store is recorded BEFORE the gate, and it
+  # must be the pure provisioned state (no diagnostic module loaded yet)
+  ev p0.gate-entry-store-listing "$(semodule -l 2>/dev/null | sort)"
+  [ -z "$(diag_modules_present)" ] \
+    || fail "the reference identity gate must run before any diagnostic module is loaded"
+  local LIVE="$EVIDENCE_DIR/p0-environment-manifest-live.txt"
+  identity_collect "$LIVE"
+  cat "$LIVE"
+  local DIFF STATE_SET
+  DIFF="$(identity_diff "$LIVE")"
+  if [ -z "$DIFF" ]; then
+    # the environment already matches: the repository provenance is
+    # recorded but not required (the identity is verified by direct
+    # measurement, the strongest evidence)
+    if repo_provenance_verify; then
+      ev p0.repo-provenance "verified"
+    else
+      ev p0.repo-provenance "unverified-no-restore-needed: $(head -3 "$EVIDENCE_DIR/restore-provenance.txt" 2>/dev/null | tr '\n' ' ')"
+    fi
+    ev p0.identity-gate "match (the live environment equals the reference manifest; no restoration needed)"
+    return 0
+  fi
+  ev p0.identity-diff "mismatch:$DIFF"
+  # the running kernel cannot be restored by package pinning without
+  # boot-configuration changes outside this round's bounded contract:
+  # a kernel-release delta is rejected explicitly, not silently
+  # substituted
+  case "$DIFF" in
+    *"kernel.release"*)
+      printf '%s\n' "$REF_REJECTED_MSG"
+      fail "the running kernel release does not match the reference manifest and the kernel identity is not restorable within this round's bounded contract; diff:$DIFF"
+      ;;
+  esac
+  if [ "${F12_REFERENCE_ENV:-0}" != "1" ]; then
+    printf '%s\n' "$REF_REJECTED_MSG"
+    fail "the live environment does not match the reference manifest and reference restoration is not enabled (F12_REFERENCE_ENV=${F12_REFERENCE_ENV:-0}); diff:$DIFF"
+  fi
+  # restoration is required: the pinned repository provenance is
+  # mandatory. A repository outage is an infrastructure failure, not an
+  # environment rejection: it is marked retryable for the orchestrator.
+  repo_provenance_verify \
+    || { cat "$EVIDENCE_DIR/restore-provenance.txt" 2>/dev/null; printf '%s\n' 'R7-F12P14A-ENVIRONMENT-UNREACHABLE-REPO'; \
+         fail "the pinned snapshot repository is unreachable or its repomd digest does not match the manifest"; }
+  ev p0.repo-provenance "verified"
+  STATE_SET="$(cat "$STATE_DIR/restore-state" 2>/dev/null || echo none)"
+  case "$STATE_SET" in
+    none) restore_provision reference.packages; printf 'attempted\n' > "$STATE_DIR/restore-state" ;;
+    attempted)
+      printf '%s\n' "$REF_REJECTED_MSG"
+      fail "the pinned restoration already ran this boot cycle and the environment still does not match the manifest; diff:$DIFF"
+      ;;
+  esac
+  identity_collect "$LIVE"
+  DIFF="$(identity_diff "$LIVE")"
+  [ -z "$DIFF" ] \
+    || { ev p0.identity-diff-after-restore "still mismatching:$DIFF"; printf '%s\n' "$REF_REJECTED_MSG"; \
+         fail "the restoration did not converge to the reference identity; diff:$DIFF"; }
+  ev p0.identity-gate "restored via the pinned snapshot repository; the live environment now equals the reference manifest"
+}
+
+
 phase_p0() {
   say 'P0: enforcing guest, candidate identity, pinned-runtime identity, pure-store authority'
   ev p0-guest-script-sha "$(sha256sum "$0" 2>/dev/null | awk '{print $1}')"
@@ -1221,6 +1398,13 @@ phase_p0() {
     diag_modules_present
     fail "the p0 store inventories a diagnostic module before the round starts"
   fi
+  # ---- the reference environment identity gate (BEFORE any diagnostic
+  # policy load or functional measurement; restoration only from the
+  # pinned snapshot repository; an environment rejection is
+  # NON-RETRYABLE) ----
+  reference_identity_gate
+  expect_eq 'p0.reference-identity-gate-recorded' 'ok' \
+    "$([ -n "$(cat "$EVIDENCE_DIR/p0.identity-gate" 2>/dev/null || true)" ] && echo ok || echo missing)"
   ev p0-store-listing "$(semodule -l 2>/dev/null | sort)"
   {
     sesearch --allow -s docker_helper_buildkitd_t -t "$WL_DOMAIN" -c key "$POLICYPATH" 2>/dev/null || true
@@ -1249,6 +1433,10 @@ phase_p0() {
   cat "$EVIDENCE_DIR/p0-runtime-digests.txt"
   expect_eq 'p0.candidate-sha-matches' 'ok' 'ok'
   expect_eq 'p0.pp-digest-matches-accepted' 'ok' 'ok'
+  expect_eq 'p0.reference-manifest-complete' 'ok' \
+    "$([ "$(cat "$EVIDENCE_DIR/p0.reference-manifest-complete" 2>/dev/null || true)" = "complete" ] && echo ok || echo missing)"
+  expect_eq 'p0.repo-provenance-verified' 'ok' \
+    "$(case "$(cat "$EVIDENCE_DIR/p0.repo-provenance" 2>/dev/null || true)" in verified|unverified-no-restore-needed*) echo ok ;; *) echo missing ;; esac)"
   expect_eq 'p0.product-and-constraint-modules-present' 'ok' 'ok'
   expect_eq 'p0.enforcing' 'ok' 'ok'
   say 'P0: PASS'
@@ -1294,12 +1482,13 @@ phase_s1() {
   expect_eq 's1env.enforcing' 'Enforcing' "$(getenforce 2>/dev/null || true)"
   expect_eq 's1env.two-product-modules' 'ok' \
     "$([ "$(semodule -l 2>/dev/null | grep -acE '^docker_helper$|^docker-helper-fifo-rw-constraint$')" = "2" ] && [ -z "$(diag_modules_present)" ] && echo ok || echo drift)"
-  # the base-policy drift record (NOT a pass gate): the disposable VM
-  # image is fetched live, so the distro base SELinux policy can move
-  # between rounds; the delta against the accepted P12 boot is recorded
-  # verbatim for the ENVIRONMENT-IDENTITY verdict
+  # the reference identity verification surface: the identity gate in
+  # p0 enforced the accepted environment (restoring it from the pinned
+  # snapshot repository when the live image drifted); s1 re-measures
+  # the decisive identity key against the manifest
   ev s1env.accepted-p12-base-policy-sha "7a9bb843ba932851778432c4d8e9373d37a49dd578239b3d5e87cb9ef5144e06"
-  ev s1env.base-policy-drift "$([ "$(policy_sha)" = "7a9bb843ba932851778432c4d8e9373d37a49dd578239b3d5e87cb9ef5144e06" ] && echo none || echo "measured=$(policy_sha) (the live VM image carries a newer distro base policy; the delta is published in the environment verdict)")"
+  expect_eq 's1env.reference-policy-sha' "$(manifest_get reference.policy.sha256)" "$(policy_sha)"
+  ev s1env.identity-gate "measured=$(cat "$EVIDENCE_DIR/p0.identity-gate" 2>/dev/null || echo missing)"
 
   # ---- the accepted P10 composition and its functional baseline ----
   load_accepted_p9_composition
@@ -1924,6 +2113,10 @@ phase_s4_summarize() {
   local MANDATORY_MISSING=""
   for mg in p0.candidate-sha-matches \
             p0.pp-digest-matches-accepted \
+            p0.reference-manifest-complete \
+            p0.repo-provenance-verified \
+            p0.reference-identity-gate-recorded \
+            s1env.reference-policy-sha \
             p0.product-and-constraint-modules-present \
             p0.enforcing \
             p0.no-permanent-key-authority-toward-workload \
@@ -2059,7 +2252,7 @@ phase_s4_summarize() {
   miss_has() { case "$fams_miss" in *"$1"*) return 0 ;; *) return 1 ;; esac; }
   mis_has() { case "$MIS_ALL" in *"$1"*) return 0 ;; *) return 1 ;; esac; }
   if miss_has 'p0.' || miss_has 's1env.' || miss_has 's1delta.' || miss_has 'baseline.'; then V_ENV=UNRESOLVED; V_BASE=UNRESOLVED; fi
-  if mis_has 'p0.candidate' || mis_has 'p0.pp-digest' || mis_has 'p0.product' || mis_has 'p0.enforcing' || mis_has 's1env.' || mis_has 's1delta.'; then V_ENV=MISMATCH; fi
+  if mis_has 'p0.candidate' || mis_has 'p0.pp-digest' || mis_has 'p0.reference-manifest-complete' || mis_has 'p0.repo-provenance' || mis_has 'p0.reference-identity-gate' || mis_has 'p0.product' || mis_has 'p0.enforcing' || mis_has 's1env.' || mis_has 's1delta.'; then V_ENV=MISMATCH; fi
   if miss_has 'snaptype.' || miss_has 'snaplabel.' || miss_has 'snapstate.' || miss_has 'trusted.' || miss_has 'fromonly.' || miss_has 's3auth.' || miss_has 'runattempt.' || miss_has 'denial.'; then V_BASE=UNRESOLVED; fi
   if mis_has 'snaptype.no-preexisting' || mis_has 'snaptype.snapshotter-root' || mis_has 'snaptype.content-container' || mis_has 'snaptype.buildkitd-mirror' || mis_has 'snaptype.manager-cleanup' || mis_has 'snaptype.category' || mis_has 'snaplabel.' || mis_has 'snapstate.' || mis_has 'trusted.' || mis_has 'fromonly.build-completed' || mis_has 'fromonly.export-reached' || mis_has 's3auth.' || mis_has 'runattempt.' || mis_has 'denial.'; then V_BASE=MISMATCH; fi
   if miss_has 'f14mut.'; then V_MUT=UNRESOLVED; fi
@@ -2098,7 +2291,7 @@ phase_s4_summarize() {
   done
 
   {
-    echo "ENVIRONMENT-IDENTITY=$V_ENV (the kernel/runtime/wrapper/pinned-runtime/policy identities and the enforcing mode recorded and the accepted composition reproduced)"
+    echo "ENVIRONMENT-IDENTITY=$V_ENV (the accepted reference environment enforced by the P14a identity gate BEFORE any diagnostic policy load or functional measurement: the live environment equals the checked-in reference manifest on every identity-critical key — the loaded base-policy sha 7a9bb843…, the kernel release, the selinux-policy/rootlesskit/slirp4netns package EVRs, the module sets and the product chain digests; a mismatched environment is restored ONLY from the pinned 20261210 snapshot repository or rejected NON-RETRIABLY; the accepted composition reproduced)"
     echo "LABELING-BASELINE-REPRODUCTION=$V_BASE (the accepted P12 labeling results reproduced: the two-level chain, the FROM-only classification, the trusted families, the category preservation, the RUN-attempt refusal naming the content type, the zero-workload-authority inventories — reconciled with the P13 lifecycle model)"
     echo "ACTIVE-SNAPSHOT-MUTABILITY=$V_MUT (the controlled RUN fixture legitimately modified the operation's own active rootfs through the real production chain; the marker tokens measured; the image contents verified independently)"
     echo "COMMITTED-SNAPSHOT-INTEGRITY=$V_B (the during-build integrity sampler: every non-active snapshot dir byte-stable across its scans, the active dir identified as the marker dir with a changing manifest, the copy-on-Prepare parent copy evidence, the workload's rootfs bind source identified from live mountinfo as exactly the active dir; an unchanged digest alone is NOT the proof — the mount/inode/reference evidence is the mechanism)"
