@@ -1149,6 +1149,15 @@ start_integrity_sampler() { # $1=outfile
           DB="$(basename "$d")"
           case " $SEEN " in *" $d "*) : ;;
             *)
+              # this dir's first sighting: record its own pristine
+              # listing AND the CURRENT listing of every dir seen so
+              # far — the moment a new snapshot dir appears is exactly
+              # the copy-relevant state of its parent (complete,
+              # stable, not yet drained by the later lifecycle stages)
+              for sd in $SEEN; do
+                { cd "$sd" 2>/dev/null && find . \( -type f -o -type d \) -printf '%p|%s\n' 2>/dev/null | LC_ALL=C sort; } \
+                  > "$EVIDENCE_DIR/$ARM-dirlist-pre$DB-$(basename "$sd").txt" 2>/dev/null || true
+              done
               SEEN="$SEEN $d"
               printf '%s\n' "$mhLIST" > "$EVIDENCE_DIR/$ARM-dirlist-$DB-first.txt" 2>/dev/null || true
               ;;
@@ -1306,6 +1315,15 @@ try:
         # the LAST observed listing replaces earlier partial ones
         last_listings[name] = set(
             l.rstrip('\n') for l in open(f, errors='replace') if l.strip())
+    # the copy-relevant parent state: the parent's listing at the
+    # moment the ACTIVE dir first appeared (pre<active>-<parent>)
+    atactive = {}
+    for f in _glob.glob(src.replace('-integrity-sampler.txt',
+                                    '-dirlist-pre' + (active.rsplit('/', 1)[-1] if active else '@@') + '-*.txt')):
+        name = f.rsplit('-dirlist-pre', 1)[-1].split('.txt')[0]
+        target = name.split('-', 1)[-1]
+        atactive[target] = set(
+            l.rstrip('\n') for l in open(f, errors='replace') if l.strip())
     listings = first_listings
     if active:
         a_name = active.rsplit('/', 1)[-1]
@@ -1329,7 +1347,7 @@ try:
             # observed state (a child copy that inherited the active's
             # content is a SUPERSET and is rejected: it carries entries
             # the active's pristine state does not have)
-            p_entries = last_listings.get(p_name, p_entries)
+            p_entries = atactive.get(p_name) or last_listings.get(p_name, p_entries)
             missing = sorted(e for e in p_entries if e not in a_entries)
             if missing:
                 continue
