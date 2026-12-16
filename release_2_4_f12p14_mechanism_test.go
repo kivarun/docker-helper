@@ -160,6 +160,8 @@ func TestF12P14R2DiagnosticExecuteScope(t *testing.T) {
 		"HARNESS-INTEGRITY: the R2-approved diagnostic execute row was not in force",
 		"MISSING-FUNCTIONAL-EVIDENCE: the functional mut arm did NOT complete",
 		"R2-approved narrowly scoped diagnostic execute row buildkitd_t -> snap_t:file execute",
+		"start_prepare_watcher",
+		"the authoritative layer list: the saved manifest's Layers entries",
 	} {
 		if !strings.Contains(g, want) {
 			t.Fatalf("the f12p14 guest is missing the R2 diagnostic execute piece %q", want)

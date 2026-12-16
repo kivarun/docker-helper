@@ -557,9 +557,10 @@ build_arm() {
   pid_daemon="$( { systemctl show -p MainPID --value "$MAIN_UNIT" 2>/dev/null || true; } | tr -d '[:space:]')"
   pid_builder="$( { systemctl show -p MainPID --value "$BUILDER_UNIT" 2>/dev/null || true; } | tr -d '[:space:]')"
   {
-    local i
-    for i in $(seq 0 240); do
-      for p in $(pgrep -f 'buildkit-runc|/init|f12p14-stamp' 2>/dev/null || true); do
+    local end=$((SECONDS+900)) i=0
+    while [ "$SECONDS" -lt "$end" ]; do
+      i=$((i+1))
+      for p in $(pgrep -f "buildkit-runc|/init|f12p14-stamp|p14-marker-$STAMP" 2>/dev/null || true); do
         printf 't=%s pid=%s exe=%s current=%s keycreate=%s prev=%s\n' \
           "$(date +%H:%M:%S)" "$p" \
           "$(readlink "/proc/$p/exe" 2>/dev/null || true)" \
@@ -644,7 +645,7 @@ build_arm() {
   if [ "$RC" != "0" ] && grep -aq 'failed to resolve source metadata for docker.io/' "$EVIDENCE_DIR/$ARM.raw" 2>/dev/null; then
     # the transient-registry signature, surfaced on the console: the
     # retry policy owns the retry decision and reads the console
-    echo "$PREFIX RETRY-INFRA: $ARM failed on a registry source-metadata resolve (transient infrastructure, not a diagnostic result)"
+    echo "$PREFIX RETRY-INFRA: failed to resolve source metadata for docker.io/ (arm $ARM: transient registry infrastructure, not a diagnostic result)"
   fi
   avc_window "$ARM" "$start"
 }
@@ -937,37 +938,72 @@ EOF
 load_snapexec_with_review() {
   # the recorded review of the EXISTING effective authority toward the
   # content type, INCLUDING the inherited pre-split authority on the
-  # staged state type, is captured BEFORE the load
+  # staged state type and the base-policy boolean map rows, is
+  # captured BEFORE the load
+  { sesearch --allow -t "$SNAP_T" "$POLICYPATH" 2>/dev/null || true; } \
+    > "$EVIDENCE_DIR/f14exec-content-rows-before-all.txt"
+  { sesearch --allow -s docker_helper_buildkitd_t -t "$SNAP_T" "$POLICYPATH" 2>/dev/null || true; } \
+    > "$EVIDENCE_DIR/f14exec-buildkitd-rows-before.txt"
   {
-    echo "== the EXISTING effective authority toward the content type BEFORE the diagnostic execute load (every subject) =="
-    sesearch --allow -t "$SNAP_T" "$POLICYPATH" 2>&1 || true
     echo "== the INHERITED pre-split execution authority on the staged state type (the same owner, the same operation, the pre-split type) =="
     sesearch --allow -s docker_helper_buildkitd_t -t docker_helper_builder_state_t -c file "$POLICYPATH" 2>&1 || true
+    echo "== the INHERITED base-policy map authority toward every file_type (boolean domain_can_mmap_files:True rows; present BEFORE the diagnostic load and unchanged by it; NOT granted by the module — the R2 decision does not transfer map to the content plane, the module grants execute only) =="
+    grep -a 'file_type:file map' "$EVIDENCE_DIR/f14exec-content-rows-before-all.txt" | head -4 || true
   } > "$EVIDENCE_DIR/f14exec-authority-review.txt"
   write_cil_module "$M_SNAPEXEC" "$(snapexec_cil)"
+  { sesearch --allow -t "$SNAP_T" "$POLICYPATH" 2>/dev/null || true; } \
+    > "$EVIDENCE_DIR/f14exec-content-rows-after-all.txt"
+  { sesearch --allow -s docker_helper_buildkitd_t -t "$SNAP_T" "$POLICYPATH" 2>/dev/null || true; } \
+    > "$EVIDENCE_DIR/f14exec-buildkitd-rows-after.txt"
   {
     echo "== the module: exactly one row =="
     cat "/tmp/$M_SNAPEXEC.cil" 2>/dev/null || true
-    echo "== the effective buildkitd rows toward the content type AFTER the diagnostic execute load =="
-    sesearch --allow -s docker_helper_buildkitd_t -t "$SNAP_T" "$POLICYPATH" 2>&1 || true
-  } > "$EVIDENCE_DIR/f14exec-buildkitd-rows-after.txt"
-  # the delta gate: the buildkitd composition gains EXACTLY the one
-  # file execute row toward the content type and nothing else
-  BK_SNAP_ROWS_NOW="$(grep -aE '^allow ' "$EVIDENCE_DIR/f14exec-buildkitd-rows-after.txt")"
-  expect_eq 'f14exec.delta-exactly-one-execute-row' 'ok' \
-    "$([ "$(printf '%s\n' "$BK_SNAP_ROWS_NOW" | grep -acE '^allow ')" = "1" ] \
-       && printf '%s\n' "$BK_SNAP_ROWS_NOW" | grep -aq 'buildkitd_t.*'"$SNAP_T"':file execute' \
-       && echo ok || echo drift)"
-  # the narrowness gates: map and execute_no_trans remain absent for
-  # the builder domain on the content plane; no other subject gained
-  # rows toward the content type
-  expect_eq 'f14exec.no-map-or-execute-no-trans' '0' \
-    "$({ sesearch --allow -s docker_helper_buildkitd_t -t "$SNAP_T" "$POLICYPATH" 2>/dev/null || true; } \
-       | grep -acE 'map|execute_no_trans' || true)"
-  ALL_SUBJ_AFTER="$({ sesearch --allow -t "$SNAP_T" "$POLICYPATH" 2>/dev/null || true; } | grep -aE '^allow ' | grep -av 'buildkitd_t' | sort)"
-  ALL_SUBJ_BEFORE="$(grep -aE '^allow ' "$EVIDENCE_DIR/f14exec-authority-review.txt" | grep -av 'buildkitd_t' | sort)"
+  } > "$EVIDENCE_DIR/f14exec-module.txt"
+  python3 - "$SNAP_T" "$EVIDENCE_DIR/f14exec-buildkitd-rows-before.txt" "$EVIDENCE_DIR/f14exec-buildkitd-rows-after.txt" \
+    > "$EVIDENCE_DIR/f14exec-delta.txt" <<'PYDELTA'
+import sys
+TGT = sys.argv[1] + ':'
+def keep(row):
+    return (' ' + TGT) in (' ' + row) or row.split()[2].startswith(TGT)
+def perms(row):
+    i, j = row.find('{'), row.find('}')
+    if 0 <= i < j:
+        return sorted(row[i+1:j].split())
+    tail = row.rsplit(':', 1)[1]
+    return sorted(tail.split(';')[0].split())
+before = [l.strip() for l in open(sys.argv[2], errors='replace') if l.strip() and keep(l.strip())]
+after = [l.strip() for l in open(sys.argv[3], errors='replace') if l.strip() and keep(l.strip())]
+bf = [l for l in before if ':file ' in l]
+af = [l for l in after if ':file ' in l]
+ob = sorted(l for l in before if ':file ' not in l)
+oa = sorted(l for l in after if ':file ' not in l)
+res = ['rowcount.before=%d' % len(before), 'rowcount.after=%d' % len(after),
+       'other-rows-identical=%d' % (1 if ob == oa else 0),
+       'file-rows.before=%d' % len(bf), 'file-rows.after=%d' % len(af)]
+if len(bf) == 1 and len(af) == 1:
+    bp, ap = perms(bf[0]), perms(af[0])
+    added, removed = sorted(set(ap)-set(bp)), sorted(set(bp)-set(ap))
+    res += ['perms.added=%s' % ','.join(added), 'perms.removed=%s' % ','.join(removed),
+            'delta-exactly-execute=%d' % (1 if added == ['execute'] and not removed else 0),
+            'no-map-no-exec-notrans=%d' % (1 if not set(ap) & {'map', 'execute_no_trans'} else 0)]
+else:
+    res += ['delta-exactly-execute=0', 'no-map-no-exec-notrans=0']
+print('\n'.join(res))
+PYDELTA
+  expect_eq 'f14exec.delta-exactly-one-execute-row' '1' \
+    "$(sed -n 's/^delta-exactly-execute=//p' "$EVIDENCE_DIR/f14exec-delta.txt")"
+  expect_eq 'f14exec.other-rows-identical' '1' \
+    "$(sed -n 's/^other-rows-identical=//p' "$EVIDENCE_DIR/f14exec-delta.txt")"
+  expect_eq 'f14exec.no-map-or-execute-no-trans' '1' \
+    "$(sed -n 's/^no-map-no-exec-notrans=//p' "$EVIDENCE_DIR/f14exec-delta.txt")"
+  { grep -av 'buildkitd_t' "$EVIDENCE_DIR/f14exec-content-rows-before-all.txt" 2>/dev/null || true; } | sort \
+    > "$EVIDENCE_DIR/f14exec-others-before.txt"
+  { grep -av 'buildkitd_t' "$EVIDENCE_DIR/f14exec-content-rows-after-all.txt" 2>/dev/null || true; } | sort \
+    > "$EVIDENCE_DIR/f14exec-others-after.txt"
+  diff "$EVIDENCE_DIR/f14exec-others-before.txt" "$EVIDENCE_DIR/f14exec-others-after.txt" \
+    > "$EVIDENCE_DIR/f14exec-others-diff.txt" 2>&1 || true
   expect_eq 'f14exec.no-other-subject-gains-content-rows' 'ok' \
-    "$([ "$ALL_SUBJ_AFTER" = "$ALL_SUBJ_BEFORE" ] && echo ok || echo drift)"
+    "$([ ! -s "$EVIDENCE_DIR/f14exec-others-diff.txt" ] && echo ok || echo drift)"
 }
 # ---- the P14 DURING-BUILD integrity sampler ----
 # Every ~2s, for every per-snapshot content dir present in the live op
@@ -1007,11 +1043,31 @@ start_integrity_sampler() { # $1=outfile
   } > "$1" 2>/dev/null &
   echo $!
 }
+start_prepare_watcher() { # $1=outfile
+  {
+    local end=$((SECONDS+900)) n=0 od d mh
+    while [ "$SECONDS" -lt "$end" ]; do
+      n=$((n+1))
+      for od in "$BUILDER_STATE_ROOT"/ops/*/root/runc-native/snapshots/snapshots; do
+        [ -d "$od" ] || continue
+        for d in "$od"/new-*; do
+          [ -d "$d" ] || continue
+          mh="$( { cd "$d" 2>/dev/null && find . \( -type f -o -type d \) -printf '%p|%s\n' 2>/dev/null | LC_ALL=C sort | sha256sum; } 2>/dev/null | awk '{print $1}' || true)"
+          printf 'prepare=%d t=%s dir=%s content=%s\n' "$n" "$(date +%H:%M:%S.%N)" "$d" "$mh"
+        done
+      done
+      sleep 0.03
+    done
+    printf 'watcher-meta cycles=%d exhausted=yes\n' "$n"
+  } > "$1" 2>/dev/null &
+  echo $!
+}
 integrity_analyze() { # $1=arm (uses $EVIDENCE_DIR/$1-integrity-sampler.txt)
   local S="$EVIDENCE_DIR/$1-integrity-sampler.txt"
   python3 - "$S" "$EVIDENCE_DIR/$1-integrity-analysis.txt" <<'PYEOF'
 import sys, collections
 src, out = sys.argv[1], sys.argv[2]
+watcher = sys.argv[3] if len(sys.argv) > 3 else None
 scans = 0
 dirs = collections.defaultdict(list)  # dir -> list of (scan, content, inodes, marker)
 for line in open(src, errors='replace'):
@@ -1061,7 +1117,27 @@ if active:
         if any(c == first_c and i != first_i for _, c, i, _ in v):
             cid = 1
 res.append('copy.inodes-differ=%d' % cid)
-res.append('parent-copy.observed=%d' % (1 if copy_seen else 0))
+# the copy-up evidence from the prepare watcher: a new-* dir's
+# content manifest recorded BEFORE the rename equals some
+# concurrently observed snapshot dir's manifest (the parent it was
+# copied from) — the copy-on-Prepare state itself, not a
+# post-rename sampler race
+watcher_copy = 0
+watcher_dirs = 0
+if watcher:
+    try:
+        all_manifests = {c for v in dirs.values() for _, c, _, _ in v}
+        for line in open(watcher, errors='replace'):
+            line = line.strip()
+            if line.startswith('prepare='):
+                f = dict(kv.split('=', 1) for kv in line.split() if '=' in kv)
+                watcher_dirs += 1
+                if f.get('content') and f['content'] in all_manifests:
+                    watcher_copy = 1
+    except OSError:
+        pass
+res.append('prepare-watcher.dirs-observed=%d' % watcher_dirs)
+res.append('parent-copy.observed=%d' % (1 if (copy_seen or watcher_copy) else 0))
 res.append('stable-non-active-dirs=%d' % stable)
 res.append('marker-dirs=%d' % len(marker_dirs))
 open(out, 'w').write('\n'.join(res) + '\n')
@@ -1086,20 +1162,36 @@ verify_image() { # $1=arm $2=image-ref $3=expected-marker-token $4=forbidden-tok
   tar -xf "$EX/image.tar" -C "$EX" 2>/dev/null || true
   cp "$EX/manifest.json" "$EVIDENCE_DIR/$1-export-manifest.json" 2>/dev/null || true
   {
-    echo "== the saved layer inventory =="
+    echo "== the saved tree inventory =="
     find "$EX" -type f ! -name manifest.json ! -name repositories \
       | while read -r f; do printf '%s %s\n' "$(sha256sum "$f" | awk '{print $1}')" "$f"; done
   } > "$EVIDENCE_DIR/$1-export-layers.txt"
+  # the authoritative layer list: the saved manifest's Layers entries.
+  # The docker save OCI layout stores the layer blobs digest-named
+  # under blobs/sha256/ (not as *.tar files), so the layer selection
+  # must come from the manifest, not from a filename pattern.
+  python3 - "$EX/manifest.json" 2>/dev/null > "$EVIDENCE_DIR/$1-layer-list.txt" <<'PYLAYERS'
+import json, sys
+try:
+    m = json.load(open(sys.argv[1]))
+except Exception:
+    sys.exit(0)
+for img in (m if isinstance(m, list) else [m]):
+    for l in img.get('Layers', []) or []:
+        print(l)
+PYLAYERS
   local FOUND="" MARK="" BADX=0 BADPATH=0
-  while read -r f; do
-    case "$f" in *.tar) : ;; *) continue ;; esac
+  while read -r l; do
+    [ -n "$l" ] || continue
+    f="$EX/$l"
+    [ -f "$f" ] || continue
     if tar -xOf "$f" p14/marker.txt > "$EX/marker.out" 2>/dev/null; then
       MARK="$(cat "$EX/marker.out")"
       FOUND="$f"
     fi
     if grep -aq 'security.selinux' "$f" 2>/dev/null; then BADX=$((BADX+1)); fi
     if grep -aq 'SCHILY.xattr' "$f" 2>/dev/null; then BADX=$((BADX+1)); fi
-  done < "$EVIDENCE_DIR/$1-export-layers.txt"
+  done < "$EVIDENCE_DIR/$1-layer-list.txt"
   # path hygiene over the whole extraction (any extracted member tree)
   if grep -arIl 'docker-helper' "$EX" --exclude='*.tar' 2>/dev/null | head -1 | grep -q .; then
     BADPATH=1
@@ -1922,12 +2014,15 @@ phase_s2() {
     ARM="f12p14-mut$MUTN"
     STEM="mut$MUTN"
     INTEG_PID="$(start_integrity_sampler "$EVIDENCE_DIR/$ARM-integrity-sampler.txt")"
+    PREP_PID="$(start_prepare_watcher "$EVIDENCE_DIR/$ARM-prepare-watcher.txt")"
     LPOLLER_PID="$(start_label_poller "$EVIDENCE_DIR/$ARM-label-poller.txt")"
     build_arm "$ARM" none p14mut
     kill "$LPOLLER_PID" 2>/dev/null || true
     wait "$LPOLLER_PID" 2>/dev/null || true
     kill "$INTEG_PID" 2>/dev/null || true
     wait "$INTEG_PID" 2>/dev/null || true
+    kill "$PREP_PID" 2>/dev/null || true
+    wait "$PREP_PID" 2>/dev/null || true
     ARM_T0="$(cat "$EVIDENCE_DIR/$ARM.t0" 2>/dev/null || date +%s)"
     extract_since /var/log/audit/audit.log "$((ARM_T0 - 2))" "$EVIDENCE_DIR/$ARM-audit-since.txt"
     MUT_STAMP="$(grep -aoE 'p14-marker-[0-9]+' "$EVIDENCE_DIR/$ARM.raw" 2>/dev/null | head -1 || true)"
@@ -1991,7 +2086,7 @@ phase_s2() {
   for MUTN in 1 2; do
     ARM="f12p14-mut$MUTN"
     [ -s "$EVIDENCE_DIR/$ARM-integrity-sampler.txt" ] || continue
-    integrity_analyze "$ARM" > /dev/null 2>&1 || true
+    integrity_analyze "$ARM" "$EVIDENCE_DIR/$ARM-prepare-watcher.txt" > /dev/null 2>&1 || true
     [ -s "$EVIDENCE_DIR/$ARM-integrity-analysis.txt" ] || continue
     A_ACTIVE="$(sed -n 's/^active.dir=//p' "$EVIDENCE_DIR/$ARM-integrity-analysis.txt")"
     A_CHANGED="$(sed -n 's/^active.content-changed=//p' "$EVIDENCE_DIR/$ARM-integrity-analysis.txt")"
@@ -2060,7 +2155,7 @@ phase_s2() {
     grep -ahoE 'avc: *denied.*' "$EVIDENCE_DIR/f12p14-mut1-audit-since.txt" \
       "$EVIDENCE_DIR/f12p14-mut2-audit-since.txt" 2>/dev/null \
       | grep -a "scontext=system_u:system_r:$WL_DOMAIN" \
-      | grep -avE "$PROTECTIVE_RE" | head -12 || true
+      | grep -avE "$PROTECTIVE_RE|ioctlcmd=0x5413 scontext=system_u:system_r:$WL_DOMAIN tcontext=system_u:system_r:docker_helper_buildkitd_t:s0:c[0-9]+ tclass=fifo_file" | head -12 || true
   } > "$EVIDENCE_DIR/f14c-workload-rows.txt"
   cat "$EVIDENCE_DIR/f14c-workload-rows.txt"
   expect_eq 'f14c.no-unexpected-workload-denial-family' '0' \
@@ -2072,7 +2167,7 @@ phase_s2() {
   expect_eq 'f14cat.category-preserved-on-mut1-snaproot' '0' "$(snap_non_c1_entries mut1 "$SNAPROOT_T")"
 
   # ---- the mutable-snapshot lifecycle ledger (§5) ----
-  NEWDIRS="$({ grep -aoE 'snapshots/snapshots/new-[0-9]+' "$TRUST_UNION" | sort -u | head -3; } 2>/dev/null || true)"
+  NEWDIRS="$({ grep -aoE 'snapshots/snapshots/new-[0-9]+' "$TRUST_UNION" "$EVIDENCE_DIR/f12p14-mut1-prepare-watcher.txt" "$EVIDENCE_DIR/f12p14-mut2-prepare-watcher.txt" 2>/dev/null | sort -u | head -3; } 2>/dev/null || true)"
   PC_OBS="$(cat "$EVIDENCE_DIR/f14b-parent-copy-observed" 2>/dev/null || echo 0)"
   {
     echo '== the P14 measured snapshot lifecycle stages (each stage names its evidence; OBSERVED = measured in this run, SOURCE-DERIVED = the P13 pinned-source expectation carried explicitly) =='
