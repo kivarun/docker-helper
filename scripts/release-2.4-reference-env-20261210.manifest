@@ -29,7 +29,15 @@
 #
 # The chain digests below are recorded context: the dispatched
 # candidate/wrapper/pinned-runtime/pp identities stay gated by the
-# orchestrator-exported digest variables (the existing p0 gates).
+# orchestrator-exported digest variables (the existing p0 gates); the
+# guest's identity gate additionally compares the live digests against
+# these accepted values.
+# (accepted values recorded verbatim from the P12/P14 round evidence)
+
+reference.candidate.rpm.sha256=9a192b18ef1096398ab775a63328274efd792dde7bd33f691fb3397df6ef9db9
+reference.pp.sha256=82a9f46ec4d9bdb28fe70f802d9877d91fd4335c08f70f0965b0d80c843f8919
+reference.wrapper.sha256=2e4fdfc7969b7cdbd5e7cb42ea87ee111a0f495c6304fc80f746109b6519b596
+reference.pinned-runtime.sha256=f0165f1dbec2f1f7b1fc7e4b55a33e3742fa70e416ea6651f2274e98a7195b33
 
 reference.snapshot=20261210
 reference.repo.url=https://download.opensuse.org/history/20261210/tumbleweed/repo/oss/
