@@ -543,7 +543,7 @@ write_fixture() {
       # records the base busybox digest for the cross-arm base
       # stability corroboration. NO package manager, NO network, NO
       # USER directive.
-      printf 'FROM alpine:3.24\nRUN mkdir /p14 && echo p14-marker-%s > /p14/marker.txt && cat /p14/marker.txt && sleep 3\nRUN sha256sum /bin/busybox\n' "$3" > "$1/Dockerfile"
+      printf 'FROM alpine:3.24\nRUN mkdir /p14 && sleep 2 && echo p14-marker-%s > /p14/marker.txt && cat /p14/marker.txt && sleep 2\nRUN sha256sum /bin/busybox\n' "$3" > "$1/Dockerfile"
       ;;
     none)
       # the context is pre-populated by the caller (the S3 walk arms)
@@ -565,16 +565,22 @@ build_arm() {
   pid_daemon="$( { systemctl show -p MainPID --value "$MAIN_UNIT" 2>/dev/null || true; } | tr -d '[:space:]')"
   pid_builder="$( { systemctl show -p MainPID --value "$BUILDER_UNIT" 2>/dev/null || true; } | tr -d '[:space:]')"
   {
-    local end=$((SECONDS+900)) i=0
+    local end=$((SECONDS+900)) i=0 WPIDS="" p wp KC
     while [ "$SECONDS" -lt "$end" ]; do
       i=$((i+1))
       for p in $(pgrep -f "buildkit-runc|/init|f12p14-stamp|p14-marker-$STAMP" 2>/dev/null || true); do
+        KC="$(cat "/proc/$p/attr/keycreate" 2>/dev/null || true)"
         printf 't=%s pid=%s exe=%s current=%s keycreate=%s prev=%s\n' \
           "$(date +%H:%M:%S)" "$p" \
           "$(readlink "/proc/$p/exe" 2>/dev/null || true)" \
           "$(cat "/proc/$p/attr/current" 2>/dev/null || true)" \
-          "$(cat "/proc/$p/attr/keycreate" 2>/dev/null || true)" \
+          "$KC" \
           "$(cat "/proc/$p/attr/prev" 2>/dev/null || true)"
+        # the init that is bound to the workload domain keeps its host
+        # pid across the exec; track it for the whole arm
+        case "$KC" in
+          *"$WL_DOMAIN"*) case " $WPIDS " in *" $p "*) : ;; *) WPIDS="$WPIDS $p" ;; esac ;;
+        esac
         # the P14 mount-exposure capture: for every observed
         # workload-domain process, record the snapshot-tree lines of
         # its live mount namespace (the rootfs bind source
@@ -584,6 +590,20 @@ build_arm() {
           *"$WL_DOMAIN"*)
             { grep -a 'snapshots' "/proc/$p/mountinfo" 2>/dev/null | head -6 || true; } \
               | sed "s/^/mountinfo-snapshots t=${EPOCHSECONDS} pid=$p /"
+            ;;
+        esac
+      done
+      # the tracked workload-bound pids: re-sample every cycle (the
+      # container's own cmdline is invisible to pgrep across the
+      # namespace boundary; the tracked pid is not)
+      for wp in $WPIDS; do
+        [ -d "/proc/$wp" ] || continue
+        CUR="$(cat "/proc/$wp/attr/current" 2>/dev/null || true)"
+        printf 'w t=%s pid=%s current=%s\n' "$(date +%H:%M:%S)" "$wp" "$CUR"
+        case "$CUR" in
+          *"$WL_DOMAIN"*)
+            { grep -a 'snapshots' "/proc/$wp/mountinfo" 2>/dev/null | head -6 || true; } \
+              | sed "s/^/mountinfo-snapshots t=${EPOCHSECONDS} pid=$wp /"
             ;;
         esac
       done
