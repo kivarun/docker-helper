@@ -662,6 +662,11 @@ build_arm() {
   done
   true
   set -e
+  # the subject sampler runs for the whole arm window (up to its 900s
+  # cap); the arm must NOT wait for the cap — stop it at the arm
+  # terminal so the post-arm samplers see the commit/export window
+  # instead of a blocked arm
+  [ -n "$SAMPID" ] && kill "$SAMPID" 2>/dev/null || true
   wait "$SAMPID" 2>/dev/null || true
   {
     echo "== $ARM BUILD (rc=$(arm_rc "$ARM")) =="
@@ -2198,7 +2203,7 @@ phase_s2() {
     grep -ahoE 'avc: *denied.*' "$EVIDENCE_DIR/f12p14-mut1-audit-since.txt" \
       "$EVIDENCE_DIR/f12p14-mut2-audit-since.txt" 2>/dev/null \
       | grep -a "scontext=system_u:system_r:$WL_DOMAIN" \
-      | grep -avE "$PROTECTIVE_RE|ioctlcmd=0x5413 scontext=system_u:system_r:$WL_DOMAIN tcontext=system_u:system_r:docker_helper_buildkitd_t:s0:c[0-9]+ tclass=fifo_file" | head -12 || true
+      | grep -avE "$PROTECTIVE_RE|ioctlcmd=0x5413 scontext=system_u:system_r:$WL_DOMAIN:s0:c[0-9]+ tcontext=system_u:system_r:docker_helper_buildkitd_t:s0:c[0-9]+ tclass=fifo_file" | head -12 || true
   } > "$EVIDENCE_DIR/f14c-workload-rows.txt"
   cat "$EVIDENCE_DIR/f14c-workload-rows.txt"
   expect_eq 'f14c.no-unexpected-workload-denial-family' '0' \
