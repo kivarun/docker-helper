@@ -116,7 +116,9 @@ M_SEED3=docker_helper_diag_f12p14_seed3
 # two new types (the same owner's same operations after the type
 # split — NOT workload authority), and the manager cleanup rows
 M_SNAPTYPE=docker_helper_diag_f12p14_snaptype
-M_SNAPBK=docker_helper_diag_f12p14_bkSNAPROOT_T=docker_helper_builder_snaproot_t
+M_SNAPBK=docker_helper_diag_f12p14_bk
+M_SNAPMGR=docker_helper_diag_f12p14_mgr
+SNAPROOT_T=docker_helper_builder_snaproot_t
 SNAP_T=docker_helper_builder_snap_t
 BUILDER_STATE_ROOT=/var/lib/docker-helper-builder
 KEYRING_TERMINAL='unable to mod keyring permissions'
