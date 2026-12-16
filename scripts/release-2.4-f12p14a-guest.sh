@@ -775,8 +775,9 @@ REF_REJECTED_MSG='R7-F12P14A-ENVIRONMENT-REJECTED'
 IDENTITY_KEYS='policy.sha256 kernel.release os.id pkg.selinux-policy pkg.selinux-policy-targeted pkg.rootlesskit pkg.slirp4netns modules.product modules.nonproduct candidate.rpm.sha256 pp.sha256 wrapper.sha256 pinned-runtime.sha256'
 MANIFEST_KEYS='reference.snapshot reference.repo.url reference.repo.repomd.sha256 reference.policy.sha256 reference.kernel.release reference.os.id reference.modules.product reference.modules.nonproduct reference.seta.packages reference.setb.packages reference.candidate.rpm.sha256 reference.pp.sha256 reference.wrapper.sha256 reference.pinned-runtime.sha256'
 
-manifest_get() { # $1=key
-  grep -aE "^$1=" "$REF_MANIFEST" 2>/dev/null | head -1 | cut -d= -f2-
+manifest_get() { # $1=key; empty output when absent (the ERR trap must
+  # not fire on an absent key: the callers treat absence as data)
+  { grep -aE "^$1=" "$REF_MANIFEST" 2>/dev/null || true; } | head -1 | cut -d= -f2-
 }
 manifest_require_keys() { # $@=keys; echo the missing ones
   local k missing=""
@@ -805,9 +806,11 @@ identity_collect() { # $1=outfile (the live environment manifest)
   } > "$1"
 }
 identity_diff() { # $1=live-manifest; echo the differing keys (empty = match)
+  # the manifest keys carry the "reference." prefix; the live manifest
+  # records the bare domain keys
   local k ref live out=""
   for k in $IDENTITY_KEYS; do
-    ref="$(manifest_get "$k")"
+    ref="$(manifest_get "reference.$k")"
     live="$(grep -aE "^$k=" "$1" 2>/dev/null | head -1 | cut -d= -f2-)"
     [ "$ref" = "$live" ] || out="$out $k(ref=$ref live=$live)"
   done
