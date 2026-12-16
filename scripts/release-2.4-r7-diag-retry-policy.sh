@@ -52,6 +52,20 @@
 # The signature list is deliberately narrow: a completed FAILED
 # verdict WITHOUT one stays a deterministic negative diagnostic that
 # terminates.
+#
+# A sixth distinction (the F12-P14a reference-environment contract):
+#
+#   - a COMPLETED invocation whose console ends on the guest's
+#     reference-environment REJECTION terminal (the
+#     R7-F12P14A-ENVIRONMENT-REJECTED marker: the live environment
+#     does not match the reference manifest and the restoration
+#     cannot change it — including a kernel delta or exhausted
+#     candidate sets) is NON-RETRYABLE: the environment itself is the
+#     failure and re-running the same boot cannot change it;
+#   - a COMPLETED invocation whose console records the pinned
+#     snapshot repository as UNREACHABLE (the
+#     R7-F12P14A-ENVIRONMENT-UNREACHABLE-REPO marker) is a
+#     transient infrastructure failure: retry within the budget.
 
 r7_diag_retry_decision() { # $1=verdict-line $2=attempt $3=attempts [$4=guest-console-log]
   local verdict="$1" attempt="$2" attempts="$3" last=""
@@ -71,6 +85,18 @@ r7_diag_retry_decision() { # $1=verdict-line $2=attempt $3=attempts [$4=guest-co
       ;;
   esac
   if [ $# -ge 4 ] && [ -f "$4" ]; then
+    # The F12-P14a reference-environment markers are checked FIRST:
+    # the environment rejection is non-retryable even though the
+    # console also ends on the guest's fail() terminal, and the
+    # repository outage is retryable for the same reason.
+    if tail -n 60 "$4" 2>/dev/null | grep -aq 'R7-F12P14A-ENVIRONMENT-REJECTED'; then
+      printf 'terminate\n'
+      return
+    fi
+    if tail -n 60 "$4" 2>/dev/null | grep -aq 'R7-F12P14A-ENVIRONMENT-UNREACHABLE-REPO'; then
+      printf 'retry-infra\n'
+      return
+    fi
     # The guest's own failure terminals are matched in the recent
     # console window: the error trap appends the QEMU serial-log tail
     # AFTER the guest output, so the terminal is frequently not the

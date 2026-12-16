@@ -42,6 +42,7 @@ export F12P9_EXPECTED_PP_SHA256=n/a
 export F12P10_EXPECTED_PP_SHA256=n/a
 export F12P12_EXPECTED_PP_SHA256=n/a
 export F12P14_EXPECTED_PP_SHA256=n/a
+export F12P14A_EXPECTED_PP_SHA256=n/a
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 WORK="$(mktemp -d /tmp/f12-harness-regression.XXXXXX)"
 if [ -n "${F12_KEEP_WORK:-}" ]; then
@@ -706,6 +707,81 @@ run_suite release-2.4-f12p14-guest.sh F12P14_ R7-F12P14 f12p14-verdict-table.txt
   'fromonly.build-completed' 's1' 'LABELING-BASELINE-REPRODUCTION=MISMATCH' \
   'baseline.build-completed' 'f14mut1.build-completed' \
   'purge.new-type-subtrees-removed'
+run_suite release-2.4-f12p14a-guest.sh F12P14A_ R7-F12P14A f12p14a-verdict-table.txt \
+  '   p0.candidate-sha-matches
+   p0.pp-digest-matches-accepted
+   p0.reference-manifest-complete
+   p0.repo-provenance-verified
+   p0.reference-identity-gate-recorded
+   p0.product-and-constraint-modules-present
+   p0.enforcing
+   p0.no-permanent-key-authority-toward-workload
+   s1env.kernel-release-recorded
+   s1env.pp-digest-matches-accepted
+   s1env.enforcing
+   s1env.reference-policy-sha
+   s1env.two-product-modules
+   s1env.membership.workload-type-listed
+   s1env.accepted-composition-captured
+   s1env.execute-no-trans-row-present
+   s1delta.no-workload-securityt-authority
+   recon.membership-post-composition-recorded
+   baseline.build-completed
+   baseline.stamp-token-in-build-output
+   baseline.loop-completed-token-in-build-output
+   baseline.builder-startup-no-rootlesskit-child-error
+   baseline.builder-unit-active-after-build
+   baseline.op-tree-observed-during-build
+   f14img.baseline-content-verified
+   snaptype.no-preexisting-snapshots-transition
+   snaptype.snapshotter-root-transition-present
+   snaptype.content-container-transition-present
+   snaptype.buildkitd-mirror-rows-present
+   snaptype.manager-cleanup-rows-present
+   snaptype.no-execute-authority-on-content-plane
+   snaptype.category-preserved-on-all-content-entries
+   snaptype.category-preserved-on-all-snaproot-entries
+   snaptype.category-preserved-on-runattempt-content
+   s1auth.no-workload-rows-toward-new-types
+   s1auth.workload-composition-unchanged
+   fromonly.build-completed
+   fromonly.export-reached-in-build-output
+   snapstate.label-poller-scans-positive
+   snapstate.observed-opdirs
+   snapstate.no-unexpected-content-plane-denial
+   snaplabel.content-tree-classified
+   snaplabel.snapshotter-root-classified
+   snaplabel.snapshotter-root-is-the-first-snapshots-dir
+   snaplabel.inner-container-is-the-second-snapshots-dir
+   snaplabel.two-level-chain-observed
+   snaplabel.runattempt-content-classified
+   snaplabel.extracted-content-snap-type
+   snaplabel.extracted-content-category-preserved
+   trusted.snapshotter-metadata-db-snaproot
+   trusted.runc-native-dir-builder-state
+   trusted.containerdmeta-db-builder-state
+   trusted.no-snap-type-at-runc-native-level
+   s3auth.no-workload-rows-pre-arm
+   s3auth.no-buildkitd-execute-on-content
+   s3auth.no-workload-rows-post-arm
+   s3auth.workload-composition-unchanged-post-arm
+   s3auth.workload-domain-never-reached
+   runattempt.build-refused
+   denial.content-type-denial-present
+   denial.exec-chain-perm-named
+   denial.build-output-failure-recorded
+   purge.new-type-subtrees-removed
+   policyr.deny-again-gate1-refusal
+   refsep.repo-removed-or-absent-recorded
+   refsep.separation-recorded
+   cleanup.diagnostic-modules-unloaded
+   cleanup.pure-store-assertion
+   s4-policy-sha' \
+  "expect_eq 'policyr.deny-again-gate1-refusal' 'refused' 'refused'; expect_eq 's4-policy-sha' 'ok' 'ok'; expect_eq 'cleanup.diagnostic-modules-unloaded' 'ok' 'ok'; expect_eq 'cleanup.pure-store-assertion' 'ok' 'ok'; expect_eq 'purge.new-type-subtrees-removed' '0' '0'; expect_eq 'refsep.repo-removed-or-absent-recorded' 'ok' 'ok'" \
+  'fromonly.build-completed' 's2' 'LABELING-BASELINE-REPRODUCTION=MISMATCH' \
+  'baseline.build-completed' 'runattempt.build-refused' \
+  'purge.new-type-subtrees-removed'
+
 if [ -n "$FAILED_CASES" ]; then
   echo "FAIL:$FAILED_CASES"
   exit 1

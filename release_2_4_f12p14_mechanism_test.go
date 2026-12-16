@@ -110,6 +110,11 @@ func TestF12P14HarnessSeedlistMatchesMandatoryGates(t *testing.T) {
 		t.Fatal("the harness does not run the F12-P14 suite")
 	}
 	send := strings.Index(h[sstart:], "if [ -n \"$FAILED_CASES\" ]; then")
+	// the F12-P14A suite follows: bound the extraction at the next
+	// suite block so the seed comparison covers only this suite
+	if next := strings.Index(h[sstart+1:], "\nrun_suite "); next >= 0 && next+1 < send {
+		send = next + 1
+	}
 	if send < 0 {
 		t.Fatal("the harness suite block is unterminated")
 	}
@@ -141,7 +146,7 @@ func TestF12P14Wiring(t *testing.T) {
 	if !strings.Contains(o, "f12p14) GUEST_SCRIPT='release-2.4-f12p14-guest.sh' ;;") {
 		t.Fatal("the orchestrator does not dispatch the f12p14 guest script")
 	}
-	if !strings.Contains(o, "R7-F12P(6|6A|7|8|9|10|12|14)-VERDICT") {
+	if !strings.Contains(o, "R7-F12P(6|6A|7|8|9|10|12|14|14A)-VERDICT") {
 		t.Fatal("the orchestrator verdict regex does not include the F12-P14 tag")
 	}
 	if !strings.Contains(o, "export F12P14_EXPECTED_PP_SHA256=") {

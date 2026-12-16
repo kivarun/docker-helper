@@ -1,0 +1,43 @@
+# release-2.4 reference environment manifest — the accepted F12-P12
+# boot identity (round R7-F12-P14a).
+#
+# The disposable Tumbleweed VM image is fetched live, so the accepted
+# measurement environment (the boot that validated the P12 labeling
+# mechanism, run 49354464213) cannot be re-fetched as an image: the
+# dated appliance qcow2 is not archived. The identity IS recoverable
+# through openSUSE's official snapshot package repositories, which
+# keep every Tumbleweed snapshot's full package set. This manifest
+# pins that identity: the loaded-policy digest target, the kernel
+# release, the package identities of the builder chain, the module
+# sets, and the two candidate package sets (from the SAME pinned
+# snapshot repository) the restoration procedure may install, in
+# order, until the loaded-policy digest matches.
+#
+# The guest-side contract (release-2.4-f12p14a-guest.sh):
+#   - the identity gate runs in p0 AFTER provisioning and BEFORE any
+#     diagnostic policy load or functional measurement;
+#   - the live environment is compared key-by-key against this file;
+#   - on a mismatch, restoration installs candidate set A from the
+#     pinned snapshot repository (repomd digest verified against
+#     reference.repo.repomd.sha256 first), rebuilds the policy store
+#     (the local module set is preserved), and re-compares; set B is
+#     the documented second candidate; exhausting both candidates is
+#     a non-retryable environment rejection (R7-F12P14A-ENVIRONMENT-
+#     REJECTED);
+#   - the resolved environment is recorded as the round's reference
+#     environment manifest evidence.
+#
+# The chain digests below are recorded context: the dispatched
+# candidate/wrapper/pinned-runtime/pp identities stay gated by the
+# orchestrator-exported digest variables (the existing p0 gates).
+
+reference.snapshot=20261210
+reference.repo.url=https://download.opensuse.org/history/20261210/tumbleweed/repo/oss/
+reference.repo.repomd.sha256=23e9afca8267cc8352c3464f7f7fce2f2c0c08310e4e5f01bec70f75450a1258
+reference.policy.sha256=7a9bb843ba932851778432c4d8e9373d37a49dd578239b3d5e87cb9ef5144e06
+reference.kernel.release=7.3.8-1-default
+reference.os.id=opensuse-tumbleweed
+reference.modules.product=docker-helper-fifo-rw-constraint,docker_helper
+reference.modules.nonproduct=docker-af-alg-deny
+reference.seta.packages=selinux-policy=20261208-1.1 selinux-policy-targeted=20261208-1.1 rootlesskit=3.3.0-1.2 slirp4netns=1.3.4-1.2
+reference.setb.packages=selinux-policy=20261203-1.2 selinux-policy-targeted=20261203-1.2 rootlesskit=3.3.0-1.1 slirp4netns=1.3.4-1.1
