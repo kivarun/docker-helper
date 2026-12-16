@@ -1145,14 +1145,16 @@ start_integrity_sampler() { # $1=outfile
         [ -d "$od" ] || continue
         for d in "$od"/*; do
           [ -d "$d" ] || continue
+          mhLIST="$( { cd "$d" 2>/dev/null && find . \( -type f -o -type d \) -printf '%p|%s\n' 2>/dev/null | LC_ALL=C sort; } 2>/dev/null || true)"
+          DB="$(basename "$d")"
           case " $SEEN " in *" $d "*) : ;;
             *)
               SEEN="$SEEN $d"
-              { cd "$d" 2>/dev/null && find . \( -type f -o -type d \) -printf '%p|%s\n' 2>/dev/null | LC_ALL=C sort; } \
-                > "$EVIDENCE_DIR/$ARM-dirlist-$(basename "$d").txt" 2>/dev/null || true
+              printf '%s\n' "$mhLIST" > "$EVIDENCE_DIR/$ARM-dirlist-$DB-first.txt" 2>/dev/null || true
               ;;
           esac
-          mh="$( { cd "$d" 2>/dev/null && find . \( -type f -o -type d \) -printf '%p|%s\n' 2>/dev/null | LC_ALL=C sort | sha256sum; } 2>/dev/null | awk '{print $1}' || true)"
+          printf '%s\n' "$mhLIST" > "$EVIDENCE_DIR/$ARM-dirlist-$DB-last.txt" 2>/dev/null || true
+          mh="$(printf '%s\n' "$mhLIST" | LC_ALL=C sort | sha256sum | awk '{print $1}' || true)"
           ih="$( { cd "$d" 2>/dev/null && find . \( -type f -o -type d \) -printf '%p|%i\n' 2>/dev/null | LC_ALL=C sort | sha256sum; } 2>/dev/null | awk '{print $1}' || true)"
           if [ -f "$d/p14/marker.txt" ]; then mk=1; else mk=0; fi
           fc="$(find "$d" -type f 2>/dev/null | wc -l || true)"
@@ -1293,12 +1295,18 @@ list_parent = ''
 list_extra = []
 try:
     import glob as _glob
-    listings = {}
-    for f in _glob.glob(src.replace('-integrity-sampler.txt', '-dirlist-*.txt')):
-        name = f.rsplit('-dirlist-', 1)[-1]
-        if name.endswith('.txt'):
-            name = name[:-4]
-        listings[name] = set(l.rstrip('\n') for l in open(f, errors='replace') if l.strip())
+    first_listings = {}
+    last_listings = {}
+    for f in _glob.glob(src.replace('-integrity-sampler.txt', '-dirlist-*-first.txt')):
+        name = f.rsplit('-dirlist-', 1)[-1][:-len('-first.txt')]
+        first_listings[name] = set(
+            l.rstrip('\n') for l in open(f, errors='replace') if l.strip())
+    for f in _glob.glob(src.replace('-integrity-sampler.txt', '-dirlist-*-last.txt')):
+        name = f.rsplit('-dirlist-', 1)[-1][:-len('-last.txt')]
+        # the LAST observed listing replaces earlier partial ones
+        last_listings[name] = set(
+            l.rstrip('\n') for l in open(f, errors='replace') if l.strip())
+    listings = first_listings
     if active:
         a_name = active.rsplit('/', 1)[-1]
         a_entries = listings.get(a_name, set())
@@ -1312,6 +1320,18 @@ try:
             p_name = d.rsplit('/', 1)[-1]
             p_entries = listings.get(p_name)
             if not p_entries or not a_entries:
+                continue
+            # ./etc/resolv.conf is the measured runtime-injected
+            # container-setup file (size 0, created by the container
+            # runtime in the active dir before the workload runs); the
+            # only allowed non-workload addition
+            # the true parent is CONTAINED in the active dir's first
+            # observed state (a child copy that inherited the active's
+            # content is a SUPERSET and is rejected: it carries entries
+            # the active's pristine state does not have)
+            p_entries = last_listings.get(p_name, p_entries)
+            missing = sorted(e for e in p_entries if e not in a_entries)
+            if missing:
                 continue
             # ./etc/resolv.conf is the measured runtime-injected
             # container-setup file (size 0, created by the container
