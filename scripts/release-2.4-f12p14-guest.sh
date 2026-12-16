@@ -631,6 +631,11 @@ build_arm() {
     echo "== $ARM BUILD (rc=$(arm_rc "$ARM")) =="
     cat "$EVIDENCE_DIR/$ARM.raw" 2>/dev/null || true
   } > "$EVIDENCE_DIR/$ARM.log"
+  if [ "$RC" != "0" ] && grep -aq 'failed to resolve source metadata for docker.io/' "$EVIDENCE_DIR/$ARM.raw" 2>/dev/null; then
+    # the transient-registry signature, surfaced on the console: the
+    # retry policy owns the retry decision and reads the console
+    echo "$PREFIX RETRY-INFRA: $ARM failed on a registry source-metadata resolve (transient infrastructure, not a diagnostic result)"
+  fi
   avc_window "$ARM" "$start"
 }
 key_rows() {
@@ -1515,14 +1520,16 @@ phase_s1() {
   } > "$EVIDENCE_DIR/s1-workload-securityt-rows.txt"
   expect_eq 's1delta.no-workload-securityt-authority' '0' "$(grep -acE '^allow ' "$EVIDENCE_DIR/s1-workload-securityt-rows.txt")"
 
-  # the P10 functional baseline arm — traced: the live VM image
-  # carries a newer distro base policy and the first diagnostic target
-  # is the builder-manager startup boundary, so this arm runs with the
-  # exec-surface strace attached
-  POLLER_PID="$(start_attr_poller "$EVIDENCE_DIR/f12p14-baseline-attr-poller.txt" "$EVIDENCE_DIR/f12p14-baseline-attr-poller-diag.txt")"
-  build_arm f12p14-baseline both baseline
-  kill "$POLLER_PID" 2>/dev/null || true
-  wait "$POLLER_PID" 2>/dev/null || true
+  # the P10 functional baseline arm — UNTRACED, matching the accepted
+  # P10/P12/P14A arm semantics: an attached strace fork-follows the
+  # builder into the container init and the ptrace check across the
+  # init's setexec transition fails from the tracer's domain, which
+  # fails the exec itself with EPERM WITHOUT any policy AVC (measured:
+  # the tracer's denied { ptrace } row toward the workload domain is
+  # the only related audit row). The builder-startup strace was the
+  # drift-era startup diagnostic; the reference environment is now
+  # enforced by the identity gate before any arm runs.
+  build_arm f12p14-baseline none baseline
   BL_T0="$(cat "$EVIDENCE_DIR/f12p14-baseline.t0" 2>/dev/null || date +%s)"
   extract_since /var/log/audit/audit.log "$((BL_T0 - 2))" "$EVIDENCE_DIR/f12p14-baseline-audit-since.txt"
   expect_eq 'baseline.build-completed' '0' "$(arm_rc f12p14-baseline)"
