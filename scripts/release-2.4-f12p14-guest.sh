@@ -1312,7 +1312,7 @@ try:
             extra = sorted(e for e in a_entries
                            if e not in p_entries
                            and not e.startswith('./p14')
-                           and e != './etc/resolv.conf')
+                           and e.split('|', 1)[0] != './etc/resolv.conf')
             if not extra:
                 list_copy = 1
                 list_parent = p_name
@@ -2395,7 +2395,7 @@ phase_s2() {
   expect_eq 'f14life.prepare-stage-observed' '1' "$([ -n "$NEWDIRS" ] && echo 1 || echo 0)"
   expect_eq 'f14life.mount-stage-observed' '1' \
     "$(grep -ah 'mountinfo-snapshots' "$EVIDENCE_DIR/f12p14-mut1-subject-sampler.txt" \
-       "$EVIDENCE_DIR/f12p14-mut2-subject-sampler.txt" 2>/dev/null | grep -ac . || true)"
+       "$EVIDENCE_DIR/f12p14-mut2-subject-sampler.txt" 2>/dev/null | grep -aq . && echo 1 || echo 0)"
   expect_eq 'f14life.workload-mutation-observed' '1' \
     "$([ "$(sed -n 's/^active.content-changed=//p' "$EVIDENCE_DIR/f12p14-mut1-integrity-analysis.txt" 2>/dev/null || echo 0)" = "1" ] \
        || [ "$(sed -n 's/^active.content-changed=//p' "$EVIDENCE_DIR/f12p14-mut2-integrity-analysis.txt" 2>/dev/null || echo 0)" = "1" ] && echo 1 || echo 0)"
