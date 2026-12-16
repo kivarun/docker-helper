@@ -2338,7 +2338,7 @@ phase_s2() {
     "$(awk '/^scan=/{n++} END{print n+0}' "$EVIDENCE_DIR/f12p14-mut1-integrity-sampler.txt" \
        "$EVIDENCE_DIR/f12p14-mut2-integrity-sampler.txt" 2>/dev/null)"
   expect_eq 'f14b.parent-copy-evidence-recorded' 'present' \
-    "$([ -s "$EVIDENCE_DIR/f14b-parent-copy-observed" ] && echo present || echo absent)"
+    "$([ -s "$EVIDENCE_DIR/f14b.parent-copy-observed" ] && echo present || echo absent)"
 
   # ---- the trusted-state gates (objective C) ----
   TRUST_UNION="$EVIDENCE_DIR/f14c-labels-union-raw.txt"
@@ -2376,7 +2376,7 @@ phase_s2() {
 
   # ---- the mutable-snapshot lifecycle ledger (§5) ----
   NEWDIRS="$({ grep -aoE 'snapshots/snapshots/new-[0-9]+' "$TRUST_UNION" "$EVIDENCE_DIR/f12p14-mut1-prepare-watcher.txt" "$EVIDENCE_DIR/f12p14-mut2-prepare-watcher.txt" 2>/dev/null | sort -u | head -3; } 2>/dev/null || true)"
-  PC_OBS="$(cat "$EVIDENCE_DIR/f14b-parent-copy-observed" 2>/dev/null || echo 0)"
+  PC_OBS="$(cat "$EVIDENCE_DIR/f14b.parent-copy-observed" 2>/dev/null || echo 0)"
   {
     echo '== the P14 measured snapshot lifecycle stages (each stage names its evidence; OBSERVED = measured in this run, SOURCE-DERIVED = the P13 pinned-source expectation carried explicitly) =='
     echo "1. prepare/new-*: $([ -n "$NEWDIRS" ] && echo OBSERVED || echo 'not-sampled') evidence: ${NEWDIRS:-none} (the poller's labeled inventory; the rename to <id> is the P12-measured rename under the mirrored rows)"
