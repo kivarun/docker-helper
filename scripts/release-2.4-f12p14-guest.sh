@@ -543,7 +543,7 @@ write_fixture() {
       # records the base busybox digest for the cross-arm base
       # stability corroboration. NO package manager, NO network, NO
       # USER directive.
-      printf 'FROM alpine:3.24\nRUN mkdir /p14 && echo p14-marker-%s > /p14/marker.txt && cat /p14/marker.txt\nRUN sha256sum /bin/busybox\n' "$3" > "$1/Dockerfile"
+      printf 'FROM alpine:3.24\nRUN mkdir /p14 && echo p14-marker-%s > /p14/marker.txt && cat /p14/marker.txt && sleep 3\nRUN sha256sum /bin/busybox\n' "$3" > "$1/Dockerfile"
       ;;
     none)
       # the context is pre-populated by the caller (the S3 walk arms)
@@ -1109,7 +1109,17 @@ for line in open(src, errors='replace'):
 res = []
 stable = changed = 0
 marker_dirs = [d for d, v in dirs.items() if any(m for _, _, _, m in v)]
-active = marker_dirs[0] if len(marker_dirs) == 1 else None
+# the active dir is the marker dir whose content the workload is
+# actually mutating; a later RUN's snapshot inherits the marker
+# through the copy-up, so marker membership alone is not unique
+changing_marker_dirs = [d for d in marker_dirs
+                        if len(set(c for _, c, _, _ in dirs[d])) > 1]
+if len(changing_marker_dirs) == 1:
+    active = changing_marker_dirs[0]
+elif len(marker_dirs) == 1:
+    active = marker_dirs[0]
+else:
+    active = None
 copy_seen = False
 if active:
     hist = dirs[active]
