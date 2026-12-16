@@ -182,7 +182,7 @@ func TestF12P14R2DiagnosticExecuteScope(t *testing.T) {
 		t.Fatal("the observer module writer is unterminated")
 	}
 	wbody = wbody[:wend]
-	for _, want := range []string{"(dir (getattr open read search))", "(file (getattr open read))", "(lnk_file (getattr read))"} {
+	for _, want := range []string{"(dir (getattr open read search))", "(file (getattr open read))", "(lnk_file (getattr read))", "(process (getattr))"} {
 		if !strings.Contains(wbody, want) {
 			t.Fatalf("the observer module is missing the row %q", want)
 		}

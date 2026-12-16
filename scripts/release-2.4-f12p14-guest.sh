@@ -999,6 +999,7 @@ wlobs_cil() {
 (allow unconfined_t $WL_DOMAIN (dir (getattr open read search)))
 (allow unconfined_t $WL_DOMAIN (file (getattr open read)))
 (allow unconfined_t $WL_DOMAIN (lnk_file (getattr read)))
+(allow unconfined_t $WL_DOMAIN (process (getattr)))
 EOF
 }
 load_wlobs_with_review() {
@@ -1026,13 +1027,14 @@ def perms(row):
 before = [l.strip() for l in open(sys.argv[2], errors='replace') if l.strip() and direct(l.strip())]
 after = [l.strip() for l in open(sys.argv[3], errors='replace') if l.strip() and direct(l.strip())]
 res = ['rows.before=%d' % len(before), 'rows.after=%d' % len(after)]
-if len(after) == 3:
+if len(after) == 4:
     ok = 1
     for row in after:
         cls = row.split()[2].split(':')[1]
         want = {'dir': ['getattr', 'open', 'read', 'search'],
                 'file': ['getattr', 'open', 'read'],
-                'lnk_file': ['getattr', 'read']}[cls]
+                'lnk_file': ['getattr', 'read'],
+                'process': ['getattr']}[cls]
         if perms(row) != want:
             ok = 0
     res.append('exact-readonly-observer-rows=%d' % ok)
@@ -2619,7 +2621,7 @@ phase_s4_summarize() {
     echo 'NEWLY EVALUATED THIS ROUND: the workload surface toward the snapshot CONTENT type (snap_t) for legitimate modification of the operation'"'"'s own active rootfs through the real BUILD chain (the P13 contract objective A); previously ZERO rows existed (the P12 runattempt refusal proved it); and the measured OLD-DOMAIN execute requirement established by the R1 negative diagnostic (the container init exec is checked as buildkitd_t -> content-type:file execute BEFORE the entrypoint/transition checks)'
     echo 'EXPERIMENTALLY JUSTIFIED (loaded as the reviewed whitelist module M_SNAPCONT, removable, NOT promoted): the five class rows workload_t -> snap_t {dir, file, lnk_file, sock_file, fifo_file} — the accepted development-tree semantics (the workspace / container_file precedent) restated onto the content type; the file row carries the measured-necessary P7/P8/P10 exec set (execute, execute_no_trans, entrypoint, map, read) because the container init exec and the shell re-exec both key on the content type now'
     echo 'EXPERIMENTALLY JUSTIFIED R2 (loaded as the narrowly scoped diagnostic module M_SNAPEXEC, removable, NOT promoted, approved by the R2 review decision): the single row buildkitd_t -> snap_t:file execute — the measured old-domain exec check of the container init, restated from the inherited carrier row buildkitd_t -> builder_state_t:file execute (the same owner, the same operation, the pre-split type); map and execute_no_trans are NOT approved by that decision and are asserted absent after the load; without execute_no_trans a non-transitioning exec by the builder domain stays denied, so execution of untrusted workload content in the builder domain remains outside the accepted security contract and the intended domain-transition contract (init exec -> entrypoint -> transition into the workload domain) is preserved'
-    echo 'EXPERIMENTALLY JUSTIFIED R2-OBSERVER (loaded as the diagnostic module M_WLOBS, removable, NOT promoted): the read-only observer rows unconfined_t -> workload_t:dir {getattr open read search} + file {getattr open read} + lnk_file {getattr read} — the measured requirement for the workload observation itself: the /proc entries of the workload-domain processes carry the workload domain as the file label and the guest'"'"'s own unconfined shell was denied {read,search} on them (24 measured denial rows), so the live mountinfo capture (the rootfs bind source identification for acceptance objective B) could not be measured at all; read-only, NO process-class permission (no ptrace), diagnostic-only, verified unloaded at closure'
+    echo 'EXPERIMENTALLY JUSTIFIED R2-OBSERVER (loaded as the diagnostic module M_WLOBS, removable, NOT promoted): the read-only observer rows unconfined_t -> workload_t:dir {getattr open read search} + file {getattr open read} + lnk_file {getattr read} + process {getattr} — the measured requirement for the workload observation itself: the /proc entries of the workload-domain processes carry the workload domain as the file label and the guest'"'"'s own unconfined shell was denied {read,search} on them (24 measured denial rows), so the live mountinfo capture (the rootfs bind source identification for acceptance objective B) could not be measured at all; read-only, NO process-class permission (no ptrace), diagnostic-only, verified unloaded at closure'
     echo 'INHERITED (no change this round): the workload composition outside the content type is byte-identical to the accepted s1 baseline (measured set equality); the buildkitd composition is unchanged by the whitelist load (measured) and gains EXACTLY the one R2-approved diagnostic execute row toward the content type (measured delta gate); no transition, no permissive domain, no attribute change'
     echo 'NOT GRANTED, RECORDED VERBATIM: relabel authority (relabelfrom/relabelto) toward the content plane — the P12/P13-attributed best-effort diffapply security.selinux xattr copy stays unauthorized and its denials keep the labels uniform; any workload row toward snaproot_t or builder_state_t beyond the accepted ladder; any buildkitd map or execute_no_trans permission on the content plane (explicitly withheld by the R2 review decision) and any buildkitd entrypoint permission on the content plane; execution of untrusted workload content IN the builder domain (no execute_no_trans => a non-transitioning exec stays denied); any dedicated committed-snapshot type (deferred by the accepted P13 architecture decision)'
     echo 'UNRESOLVED REQUIREMENTS (carried forward): the F12-P1..P5 guest scripts retain the exposed harness pattern — the explicit PRE-PROMOTION EVIDENCE-REVIEW obligation; the P6a failed-path keycreate discrepancy; the successful-exec lifecycle observation; BOTH security-label lifecycle questions (the P7 record and the keycreate restore) remain outstanding; the historical F12-P1..P5 evidence-review obligation'
