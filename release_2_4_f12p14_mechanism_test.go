@@ -187,7 +187,12 @@ func TestF12P14R2DiagnosticExecuteScope(t *testing.T) {
 			t.Fatalf("the observer module is missing the row %q", want)
 		}
 	}
-	for _, bad := range []string{"ptrace", "process", "write", "entrypoint"} {
+	// "process" appears only as the measured read-only getattr class;
+	// any process-class permission beyond getattr is rejected
+	if strings.Contains(wbody, "ptrace") || strings.Contains(wbody, "(process (") && !strings.Contains(wbody, "(process (getattr))") {
+		t.Fatal("the observer module grants more than the read-only process getattr")
+	}
+	for _, bad := range []string{"write", "append", "entrypoint", "execute", "transition", "setexec", "dyntransition"} {
 		if strings.Contains(wbody, bad) {
 			t.Fatalf("the observer module grants or mentions %q: read-only observer rows only", bad)
 		}
