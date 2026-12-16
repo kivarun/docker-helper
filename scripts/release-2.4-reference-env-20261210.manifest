@@ -56,4 +56,12 @@ reference.kernel.release=7.3.8-1-default
 reference.os.id=opensuse-tumbleweed
 reference.modules.product=docker-helper-fifo-rw-constraint,docker_helper
 reference.modules.nonproduct=docker-af-alg-deny
+# the identity keys the gate compares (the installed EVRs as rpm -q
+# prints them); reference.packages below is the restoration install
+# contract derived from these
+reference.pkg.selinux-policy=selinux-policy-20261208-1.1.noarch
+reference.pkg.selinux-policy-targeted=selinux-policy-targeted-20261208-1.1.noarch
+reference.pkg.rootlesskit=rootlesskit-3.3.0-1.2.x86_64
+reference.pkg.slirp4netns=slirp4netns-1.3.4-1.3.x86_64
+
 reference.packages=selinux-policy=20261208-1.1 selinux-policy-targeted=20261208-1.1 rootlesskit=3.3.0-1.2 slirp4netns=1.3.4-1.3
