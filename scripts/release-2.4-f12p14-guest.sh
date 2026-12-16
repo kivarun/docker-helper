@@ -1296,6 +1296,8 @@ try:
     listings = {}
     for f in _glob.glob(src.replace('-integrity-sampler.txt', '-dirlist-*.txt')):
         name = f.rsplit('-dirlist-', 1)[-1]
+        if name.endswith('.txt'):
+            name = name[:-4]
         listings[name] = set(l.rstrip('\n') for l in open(f, errors='replace') if l.strip())
     if active:
         a_name = active.rsplit('/', 1)[-1]
