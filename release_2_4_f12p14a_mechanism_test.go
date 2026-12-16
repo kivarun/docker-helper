@@ -28,8 +28,7 @@ func TestF12P14AReferenceManifestContract(t *testing.T) {
 		"reference.kernel.release=7.3.8-1-default",
 		"reference.modules.product=docker-helper-fifo-rw-constraint,docker_helper",
 		"reference.modules.nonproduct=docker-af-alg-deny",
-		"reference.seta.packages=selinux-policy=20261208-1.1 selinux-policy-targeted=20261208-1.1 rootlesskit=3.3.0-1.2 slirp4netns=1.3.4-1.2",
-		"reference.setb.packages=selinux-policy=20261203-1.2 selinux-policy-targeted=20261203-1.2 rootlesskit=3.3.0-1.1 slirp4netns=1.3.4-1.1",
+		"reference.packages=selinux-policy=20261208-1.1 selinux-policy-targeted=20261208-1.1 rootlesskit=3.3.0-1.2 slirp4netns=1.3.4-1.3",
 	} {
 		if !strings.Contains(m, want) {
 			t.Fatalf("the reference manifest is missing %q", want)

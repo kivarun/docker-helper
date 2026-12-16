@@ -773,7 +773,7 @@ REF_MANIFEST="${F12_REF_MANIFEST:-/tmp/r7-diag/reference-env.manifest}"
 REF_REPO_ID='refsnap20261210'
 REF_REJECTED_MSG='R7-F12P14A-ENVIRONMENT-REJECTED'
 IDENTITY_KEYS='policy.sha256 kernel.release os.id pkg.selinux-policy pkg.selinux-policy-targeted pkg.rootlesskit pkg.slirp4netns modules.product modules.nonproduct candidate.rpm.sha256 pp.sha256 wrapper.sha256 pinned-runtime.sha256'
-MANIFEST_KEYS='reference.snapshot reference.repo.url reference.repo.repomd.sha256 reference.policy.sha256 reference.kernel.release reference.os.id reference.modules.product reference.modules.nonproduct reference.seta.packages reference.setb.packages reference.candidate.rpm.sha256 reference.pp.sha256 reference.wrapper.sha256 reference.pinned-runtime.sha256'
+MANIFEST_KEYS='reference.snapshot reference.repo.url reference.repo.repomd.sha256 reference.policy.sha256 reference.kernel.release reference.os.id reference.modules.product reference.modules.nonproduct reference.packages reference.candidate.rpm.sha256 reference.pp.sha256 reference.wrapper.sha256 reference.pinned-runtime.sha256'
 
 manifest_get() { # $1=key; empty output when absent (the ERR trap must
   # not fire on an absent key: the callers treat absence as data)
@@ -919,11 +919,10 @@ reference_identity_gate() {
   ev p0.repo-provenance "verified"
   STATE_SET="$(cat "$STATE_DIR/restore-state" 2>/dev/null || echo none)"
   case "$STATE_SET" in
-    none) restore_provision reference.seta.packages; printf 'seta\n' > "$STATE_DIR/restore-state" ;;
-    seta) restore_provision reference.setb.packages; printf 'setb\n' > "$STATE_DIR/restore-state" ;;
-    *)
+    none) restore_provision reference.packages; printf 'attempted\n' > "$STATE_DIR/restore-state" ;;
+    attempted)
       printf '%s\n' "$REF_REJECTED_MSG"
-      fail "the reference restoration exhausted both documented candidate sets and the environment still does not match the manifest; diff:$DIFF"
+      fail "the pinned restoration already ran this boot cycle and the environment still does not match the manifest; diff:$DIFF"
       ;;
   esac
   identity_collect "$LIVE"
@@ -931,7 +930,7 @@ reference_identity_gate() {
   [ -z "$DIFF" ] \
     || { ev p0.identity-diff-after-restore "still mismatching:$DIFF"; printf '%s\n' "$REF_REJECTED_MSG"; \
          fail "the restoration did not converge to the reference identity; diff:$DIFF"; }
-  ev p0.identity-gate "restored via $STATE_SET from the pinned snapshot repository; the live environment now equals the reference manifest"
+  ev p0.identity-gate "restored via the pinned snapshot repository; the live environment now equals the reference manifest"
 }
 
 
@@ -1452,8 +1451,7 @@ phase_s4() {
     ev refsep.repo-removed-at-cleanup "the pinned snapshot repository was not present at closure (already absent or never added)"
   fi
   expect_match 'refsep.repo-removed-or-absent-recorded' "$(count_grep 'removed' "$EVIDENCE_DIR/refsep.repo-removed-at-cleanup")"
-  if [ -f "$EVIDENCE_DIR/restore-zypper-reference.seta.packages.log" ] \
-    || [ -f "$EVIDENCE_DIR/restore-zypper-reference.setb.packages.log" ]; then
+  if [ -f "$EVIDENCE_DIR/restore-zypper-reference.packages.log" ]; then
     ev refsep.restore-resolved-from-pinned "the restoration log records the pinned-repository-only resolution (--repo $REF_REPO_ID)"
   else
     ev refsep.restore-resolved-from-pinned "no restoration provisioning ran: the live environment already equaled the reference manifest"
