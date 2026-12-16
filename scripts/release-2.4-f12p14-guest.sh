@@ -543,7 +543,7 @@ write_fixture() {
       # records the base busybox digest for the cross-arm base
       # stability corroboration. NO package manager, NO network, NO
       # USER directive.
-      printf 'FROM alpine:3.24\nRUN mkdir /p14 && sleep 2 && echo p14-marker-%s > /p14/marker.txt && cat /p14/marker.txt && sleep 2\nRUN sha256sum /bin/busybox\n' "$3" > "$1/Dockerfile"
+      printf 'FROM alpine:3.24\nRUN sleep 2 && mkdir /p14 && sleep 2 && echo p14-marker-%s > /p14/marker.txt && cat /p14/marker.txt && sleep 2\nRUN sha256sum /bin/busybox\n' "$3" > "$1/Dockerfile"
       ;;
     none)
       # the context is pre-populated by the caller (the S3 walk arms)
@@ -565,45 +565,44 @@ build_arm() {
   pid_daemon="$( { systemctl show -p MainPID --value "$MAIN_UNIT" 2>/dev/null || true; } | tr -d '[:space:]')"
   pid_builder="$( { systemctl show -p MainPID --value "$BUILDER_UNIT" 2>/dev/null || true; } | tr -d '[:space:]')"
   {
-    local end=$((SECONDS+900)) i=0 WPIDS="" p wp KC
+    local end=$((SECONDS+900)) i=0 p KC CUR PD
     while [ "$SECONDS" -lt "$end" ]; do
       i=$((i+1))
-      for p in $(pgrep -f "buildkit-runc|/init|f12p14-stamp|p14-marker-$STAMP" 2>/dev/null || true); do
-        KC="$(cat "/proc/$p/attr/keycreate" 2>/dev/null || true)"
+      for p in $(pgrep -f 'buildkit-runc|/init|f12p14-stamp' 2>/dev/null || true); do
         printf 't=%s pid=%s exe=%s current=%s keycreate=%s prev=%s\n' \
           "$(date +%H:%M:%S)" "$p" \
           "$(readlink "/proc/$p/exe" 2>/dev/null || true)" \
           "$(cat "/proc/$p/attr/current" 2>/dev/null || true)" \
-          "$KC" \
+          "$(cat "/proc/$p/attr/keycreate" 2>/dev/null || true)" \
           "$(cat "/proc/$p/attr/prev" 2>/dev/null || true)"
-        # the init that is bound to the workload domain keeps its host
-        # pid across the exec; track it for the whole arm
-        case "$KC" in
-          *"$WL_DOMAIN"*) case " $WPIDS " in *" $p "*) : ;; *) WPIDS="$WPIDS $p" ;; esac ;;
-        esac
-        # the P14 mount-exposure capture: for every observed
+      done
+      # the P14 workload-domain observation: EVERY process whose
+      # keycreate or current attribute carries the workload domain.
+      # The container's own processes proved invisible to pgrep across
+      # the namespace boundary (their cmdline never matched), and the
+      # workload-bound init window is too short to rely on catching it
+      # once — so the sampler scans /proc directly every cycle. The
+      # keycreate context persists across the exec into the workload
+      # domain, so the scan observes both the bound init and the
+      # post-exec workload processes.
+      for PD in /proc/[0-9]*; do
+        p="${PD#/proc/}"
+        KC="$(cat "$PD/attr/keycreate" 2>/dev/null || true)"
+        case "$KC" in *"$WL_DOMAIN"*) : ;; *) continue ;; esac
+        CUR="$(cat "$PD/attr/current" 2>/dev/null || true)"
+        printf 't=%s pid=%s exe=%s current=%s keycreate=%s prev=%s\n' \
+          "$(date +%H:%M:%S)" "$p" \
+          "$(readlink "$PD/exe" 2>/dev/null || true)" \
+          "$CUR" "$KC" \
+          "$(cat "$PD/attr/prev" 2>/dev/null || true)"
+        # the mount-exposure capture: for every observed
         # workload-domain process, record the snapshot-tree lines of
         # its live mount namespace (the rootfs bind source
         # identification for acceptance objective B)
-        CUR="$(cat "/proc/$p/attr/current" 2>/dev/null || true)"
         case "$CUR" in
           *"$WL_DOMAIN"*)
-            { grep -a 'snapshots' "/proc/$p/mountinfo" 2>/dev/null | head -6 || true; } \
+            { grep -a 'snapshots' "$PD/mountinfo" 2>/dev/null | head -6 || true; } \
               | sed "s/^/mountinfo-snapshots t=${EPOCHSECONDS} pid=$p /"
-            ;;
-        esac
-      done
-      # the tracked workload-bound pids: re-sample every cycle (the
-      # container's own cmdline is invisible to pgrep across the
-      # namespace boundary; the tracked pid is not)
-      for wp in $WPIDS; do
-        [ -d "/proc/$wp" ] || continue
-        CUR="$(cat "/proc/$wp/attr/current" 2>/dev/null || true)"
-        printf 'w t=%s pid=%s current=%s\n' "$(date +%H:%M:%S)" "$wp" "$CUR"
-        case "$CUR" in
-          *"$WL_DOMAIN"*)
-            { grep -a 'snapshots' "/proc/$wp/mountinfo" 2>/dev/null | head -6 || true; } \
-              | sed "s/^/mountinfo-snapshots t=${EPOCHSECONDS} pid=$wp /"
             ;;
         esac
       done
