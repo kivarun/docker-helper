@@ -1302,7 +1302,13 @@ try:
     if active:
         a_name = active.rsplit('/', 1)[-1]
         a_entries = listings.get(a_name, set())
-        for d in stable_dirs:
+        # candidate parents: every other snapshot dir (not just the
+        # stable ones — a dir mutated LATER was stable at the copy
+        # time, and its first-sighting listing is the copy-relevant
+        # state; the inclusion test itself validates the copy)
+        for d in dirs:
+            if d == active:
+                continue
             p_name = d.rsplit('/', 1)[-1]
             p_entries = listings.get(p_name)
             if not p_entries or not a_entries:
