@@ -97,6 +97,14 @@ r7_diag_retry_decision() { # $1=verdict-line $2=attempt $3=attempts [$4=guest-co
       printf 'retry-infra\n'
       return
     fi
+    # the F12 guest's recorded registry-unreachability terminal: the
+    # image prewarm/pull paths fail() after their own bounded retries
+    # when the registry is unreachable — transient infrastructure,
+    # not a deterministic script failure
+    if tail -n 60 "$4" 2>/dev/null | grep -aq 'R7-F12-REGISTRY-UNREACHABLE'; then
+      printf 'retry-infra\n'
+      return
+    fi
     # The guest's own failure terminals are matched in the recent
     # console window: the error trap appends the QEMU serial-log tail
     # AFTER the guest output, so the terminal is frequently not the

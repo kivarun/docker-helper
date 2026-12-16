@@ -395,8 +395,16 @@ ensure_session() {
   rm -f "$RESP"
   export DOCKER_HELPER_SESSION_TOKEN="$SESS_TOKEN"
   ev session-created "yes (per-attempt; recorded token-free)"
-  docker-helper pull alpine:3.24 > "$EVIDENCE_DIR/session-pull.log" 2>&1 \
-    || { tail -6 "$EVIDENCE_DIR/session-pull.log"; fail "image prewarm pull failed"; }
+  local SP
+  for SP in 1 2 3; do
+    if docker-helper pull alpine:3.24 > "$EVIDENCE_DIR/session-pull.log" 2>&1; then SP=0; break; fi
+    [ "$SP" = "3" ] || sleep $((SP * 15))
+  done
+  if [ "$SP" != "0" ] && ! docker-helper pull alpine:3.24 > "$EVIDENCE_DIR/session-pull.log" 2>&1; then
+    tail -6 "$EVIDENCE_DIR/session-pull.log"
+    echo 'R7-F12-REGISTRY-UNREACHABLE: the image prewarm pull failed after the bounded retries (transient infrastructure)'
+    fail "image prewarm pull failed"
+  fi
 }
 write_probe() {
   local d="$1" n="$2"
@@ -611,6 +619,23 @@ build_arm() {
   RC=$?
   printf 'rc=%d\n' "$RC" > "$EVIDENCE_DIR/$ARM.rc"
   printf '%s\n' "$OUT" > "$EVIDENCE_DIR/$ARM.raw"
+  # the bounded registry-transient retry: a resolve failure (a 429 or
+  # an unreachable registry) is infrastructure, not a diagnostic
+  # result; the same arm re-runs up to two more times with a backoff
+  # and both outcomes are recorded (a deterministic refusal fails
+  # identically on every retry, so the retry cannot mask it)
+  if [ "$RC" != "0" ] && grep -aq 'failed to resolve source metadata for docker.io/' "$EVIDENCE_DIR/$ARM.raw" 2>/dev/null; then
+    local RT
+    for RT in 2 3; do
+      sleep $((RT * 30)) || true
+      cp "$EVIDENCE_DIR/$ARM.raw" "$EVIDENCE_DIR/$ARM.raw.prev-$RT" 2>/dev/null || true
+      OUT="$(docker-helper build "$ctx" --dockerfile Dockerfile --image "f12p14-$ARM-$STAMP:1" 2>&1)"
+      RC=$?
+      printf 'rc=%d\n' "$RC" > "$EVIDENCE_DIR/$ARM.rc"
+      printf '== registry-transient retry %d ==\n%s\n' "$RT" "$OUT" >> "$EVIDENCE_DIR/$ARM.raw"
+      [ "$RC" = "0" ] && break
+    done
+  fi
   if [ "$RC" != "0" ]; then
     # the failure diagnosis surface: the builder/daemon unit journals
     # (token-redacted) name the failing manager stage; the component
@@ -1030,14 +1055,14 @@ start_integrity_sampler() { # $1=outfile
         [ -d "$od" ] || continue
         for d in "$od"/*; do
           [ -d "$d" ] || continue
-          mh="$( { cd "$d" 2>/dev/null && find . \( -type f -o -type d \) -printf '%p|%s\n' 2>/dev/null | LC_ALL=C sort | sha256sum; } | awk '{print $1}')"
-          ih="$( { cd "$d" 2>/dev/null && find . \( -type f -o -type d \) -printf '%p|%i\n' 2>/dev/null | LC_ALL=C sort | sha256sum; } | awk '{print $1}')"
+          mh="$( { cd "$d" 2>/dev/null && find . \( -type f -o -type d \) -printf '%p|%s\n' 2>/dev/null | LC_ALL=C sort | sha256sum; } 2>/dev/null | awk '{print $1}' || true)"
+          ih="$( { cd "$d" 2>/dev/null && find . \( -type f -o -type d \) -printf '%p|%i\n' 2>/dev/null | LC_ALL=C sort | sha256sum; } 2>/dev/null | awk '{print $1}' || true)"
           if [ -f "$d/p14/marker.txt" ]; then mk=1; else mk=0; fi
           printf 'scan=%d t=%s dir=%s content=%s inodes=%s marker=%d\n' \
             "$n" "$(date +%H:%M:%S)" "$d" "$mh" "$ih" "$mk"
         done
       done
-      sleep 2
+      sleep 0.3
     done
     printf 'sampler-meta scans=%d exhausted=yes\n' "$n"
   } > "$1" 2>/dev/null &
@@ -1697,7 +1722,11 @@ phase_s1() {
     if docker pull alpine:3.24 > "$EVIDENCE_DIR/prepull-alpine.log" 2>&1; then PPULL=1; break; fi
     sleep $((PPULL_TRY * 10))
   done
-  [ "$PPULL" = "1" ] || { tail -4 "$EVIDENCE_DIR/prepull-alpine.log"; fail "the alpine:3.24 pre-pull failed after the bounded retries (infrastructure)"; }
+  if [ "$PPULL" != "1" ]; then
+    tail -4 "$EVIDENCE_DIR/prepull-alpine.log"
+    echo 'R7-F12-REGISTRY-UNREACHABLE: the reference-base pre-pull failed after the bounded retries (transient infrastructure)'
+    fail "the alpine:3.24 pre-pull failed after the bounded retries (infrastructure)"
+  fi
   ev prepull.reference-base "alpine:3.24 $(docker image inspect alpine:3.24 --format '{{.Id}}' 2>/dev/null || true)"
 
   # the P10 functional baseline arm — UNTRACED, matching the accepted
