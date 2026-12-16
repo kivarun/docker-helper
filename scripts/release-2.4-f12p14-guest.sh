@@ -585,11 +585,14 @@ build_arm() {
       # keycreate context persists across the exec into the workload
       # domain, so the scan observes both the bound init and the
       # post-exec workload processes.
+      NSCAN=0; NMATCH=0
       for PD in /proc/[0-9]*; do
         p="${PD#/proc/}"
-        KC="$(cat "$PD/attr/keycreate" 2>/dev/null || true)"
-        case "$KC" in *"$WL_DOMAIN"*) : ;; *) continue ;; esac
+        NSCAN=$((NSCAN+1))
         CUR="$(cat "$PD/attr/current" 2>/dev/null || true)"
+        KC="$(cat "$PD/attr/keycreate" 2>/dev/null || true)"
+        case "$CUR$KC" in *"$WL_DOMAIN"*) : ;; *) continue ;; esac
+        NMATCH=$((NMATCH+1))
         printf 't=%s pid=%s exe=%s current=%s keycreate=%s prev=%s\n' \
           "$(date +%H:%M:%S)" "$p" \
           "$(readlink "$PD/exe" 2>/dev/null || true)" \
@@ -606,7 +609,8 @@ build_arm() {
             ;;
         esac
       done
-      sleep 0.05
+      printf 'scan-meta cycle=%d scanned=%d workload-matches=%d\n' "$i" "$NSCAN" "$NMATCH"
+      sleep 0.2
     done
   } > "$EVIDENCE_DIR/$ARM-subject-sampler.txt" 2>/dev/null &
   local SAMPID=$!
@@ -1082,8 +1086,9 @@ start_integrity_sampler() { # $1=outfile
           mh="$( { cd "$d" 2>/dev/null && find . \( -type f -o -type d \) -printf '%p|%s\n' 2>/dev/null | LC_ALL=C sort | sha256sum; } 2>/dev/null | awk '{print $1}' || true)"
           ih="$( { cd "$d" 2>/dev/null && find . \( -type f -o -type d \) -printf '%p|%i\n' 2>/dev/null | LC_ALL=C sort | sha256sum; } 2>/dev/null | awk '{print $1}' || true)"
           if [ -f "$d/p14/marker.txt" ]; then mk=1; else mk=0; fi
-          printf 'scan=%d t=%s dir=%s content=%s inodes=%s marker=%d\n' \
-            "$n" "$(date +%H:%M:%S)" "$d" "$mh" "$ih" "$mk"
+          fc="$(find "$d" -type f 2>/dev/null | wc -l || true)"
+          printf 'scan=%d t=%s dir=%s content=%s inodes=%s marker=%d files=%s\n' \
+            "$n" "$(date +%H:%M:%S)" "$d" "$mh" "$ih" "$mk" "$fc"
         done
       done
       sleep 0.3
@@ -1119,12 +1124,17 @@ src, out = sys.argv[1], sys.argv[2]
 watcher = sys.argv[3] if len(sys.argv) > 3 else None
 scans = 0
 dirs = collections.defaultdict(list)  # dir -> list of (scan, content, inodes, marker)
+dirfiles = collections.defaultdict(set)  # dir -> set of observed file counts
 for line in open(src, errors='replace'):
     line = line.strip()
     if line.startswith('scan='):
         scans += 1
         f = dict(kv.split('=', 1) for kv in line.split() if '=' in kv)
         dirs[f['dir']].append((int(f['scan']), f['content'], f['inodes'], int(f['marker'])))
+        try:
+            dirfiles[f['dir']].add(int(f.get('files', '0') or 0))
+        except ValueError:
+            pass
 res = []
 stable = changed = 0
 marker_dirs = [d for d, v in dirs.items() if any(m for _, _, _, m in v)]
@@ -1160,6 +1170,11 @@ for d, v in dirs.items():
     if len(v) >= 2 and len(set(cs)) == 1:
         stable += 1
 res.append('sampler.scans=%d' % scans)
+for d in sorted(dirs):
+    fcs = sorted(dirfiles.get(d, set()))
+    res.append('dir.files=%s scans=%d distinct-manifests=%d file-counts=%s'
+               % (d.rsplit('/', 1)[-1], len(dirs[d]),
+                  len(set(c for _, c, _, _ in dirs[d])), fcs))
 res.append('sampler.dirs=%d' % len(dirs))
 res.append('active.dir=%s' % (active or 'unidentified'))
 res.append('active.content-changed=%d' % changed)
