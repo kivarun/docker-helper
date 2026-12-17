@@ -78,6 +78,7 @@ make_hook() { # $1=hookfile; the hook redefines run_phase only (the
 SUITE_SCRIPT="" SUITE_PREFIX="" SUITE_TAG="" SUITE_TABLE="" SUITE_STAGE4=""
 SUITE_C3_GATE="" SUITE_C3_PHASE="" SUITE_C3_DEMOTE=""
 SUITE_C6_S1_GATE="" SUITE_C6_S2_GATE="" SUITE_C6_S3_GATE=""
+SUITE_C6_PHASES="4"
 
 seed_ledger_clean() { # $1=evid; the suite's mandatory-gate seed list
   local E="$1"
@@ -275,8 +276,10 @@ run_phase() {
 HOOK
   guest_run "$E" "$S" "$H" "$E/run1.txt"
   guest_run "$E" "$S" "$H" "$E/run2.txt"
-  grep -ac 'already PASS' "$E/run2.txt" | grep -q '^4$' \
-    || { echo "C6: the four completed phases were not reported as re-entered"; return 1; }
+  # the completed-phase re-entry count: suites whose phase list is
+  # longer than the classic four report their own count
+  grep -ac 'already PASS' "$E/run2.txt" | grep -q "^${SUITE_C6_PHASES:-4}$" \
+    || { echo "C6: the completed phases were not reported as re-entered"; return 1; }
   grep -aq "$SUITE_TAG-VERDICT=PASS" "$E/run2.txt" \
     || { echo "C6: the resumed legitimate invocation did not read PASS"; return 1; }
   return 0
@@ -287,8 +290,9 @@ run_suite() { # $1=script $2=prefix $3=tag $4=table $5=seedlist $6=stage4 $7..=f
   SUITE_TABLE="$4"; SUITE_SEEDLIST="$5"; SUITE_STAGE4="$6"
   SUITE_C3_GATE="$7"; SUITE_C3_PHASE="$8"; SUITE_C3_DEMOTE="${9}"
   SUITE_C6_S1_GATE="${10}"; SUITE_C6_S2_GATE="${11}"; SUITE_C6_S3_GATE="${12}"
+  SUITE_C6_PHASES="${13:-4}"
   export SUITE_C3_GATE SUITE_C3_PHASE SUITE_C3_DEMOTE \
-         SUITE_C6_S1_GATE SUITE_C6_S2_GATE SUITE_C6_S3_GATE
+         SUITE_C6_S1_GATE SUITE_C6_S2_GATE SUITE_C6_S3_GATE SUITE_C6_PHASES
   [ -f "$SUITE_SCRIPT" ] || { echo "the guest script $SUITE_SCRIPT is missing" >&2; exit 2; }
   run_case "C1[$3]-failed-phase-not-marked-and-remeasured" c1_probe
   run_case "C2[$3]-stale-verdict-table-regenerated" c2_probe
@@ -715,6 +719,138 @@ run_suite release-2.4-f12p14-guest.sh F12P14_ R7-F12P14 f12p14-verdict-table.txt
   'fromonly.build-completed' 's1' 'LABELING-BASELINE-REPRODUCTION=MISMATCH' \
   'baseline.build-completed' 'f14mut1.build-completed' \
   'purge.new-type-subtrees-removed'
+run_suite release-2.4-f12p14r3-guest.sh F12P14_ R7-F12P14R3 f12p14r3-verdict-table.txt \
+  '   p0.candidate-sha-matches
+   p0.pp-digest-matches-accepted
+   p0.reference-manifest-complete
+   p0.repo-provenance-verified
+   p0.reference-identity-gate-recorded
+   s1env.reference-policy-sha
+   p0.product-and-constraint-modules-present
+   p0.enforcing
+   p0.no-permanent-key-authority-toward-workload
+   s1env.kernel-release-recorded
+   s1env.pp-digest-matches-accepted
+   s1env.enforcing
+   s1env.two-product-modules
+   s1env.membership.workload-type-listed
+   s1env.accepted-composition-captured
+   s1env.execute-no-trans-row-present
+   s1delta.no-workload-securityt-authority
+   baseline.build-completed
+   baseline.stamp-token-in-build-output
+   baseline.loop-completed-token-in-build-output
+   snaptype.no-preexisting-snapshots-transition
+   snaptype.snapshotter-root-transition-present
+   snaptype.content-container-transition-present
+   snaptype.buildkitd-mirror-rows-present
+   snaptype.manager-cleanup-rows-present
+   snaptype.no-execute-authority-on-content-plane
+   s1auth.no-workload-rows-toward-new-types
+   s1auth.workload-composition-unchanged
+   fromonly.build-completed
+   fromonly.export-reached-in-build-output
+   snapstate.label-poller-scans-positive
+   snapstate.observed-opdirs
+   snapstate.no-unexpected-content-plane-denial
+   snaplabel.content-tree-classified
+   snaplabel.snapshotter-root-classified
+   snaplabel.snapshotter-root-is-the-first-snapshots-dir
+   snaplabel.inner-container-is-the-second-snapshots-dir
+   snaplabel.two-level-chain-observed
+   snaplabel.runattempt-content-classified
+   snaplabel.extracted-content-snap-type
+   snaplabel.extracted-content-category-preserved
+   snaptype.category-preserved-on-all-content-entries
+   snaptype.category-preserved-on-all-snaproot-entries
+   snaptype.category-preserved-on-runattempt-content
+   trusted.snapshotter-metadata-db-snaproot
+   trusted.runc-native-dir-builder-state
+   trusted.containerdmeta-db-builder-state
+   trusted.no-snap-type-at-runc-native-level
+   s3auth.no-workload-rows-pre-arm
+   s3auth.no-buildkitd-execute-on-content
+   s3auth.no-workload-rows-post-arm
+   s3auth.workload-composition-unchanged-post-arm
+   s3auth.workload-domain-never-reached
+   runattempt.build-refused
+   denial.content-type-denial-present
+   denial.exec-chain-perm-named
+   denial.build-output-failure-recorded
+   f14prep.workload-snap-rows-present
+   f14prep.no-relabel-permission-on-content
+   f14prep.no-workload-rows-toward-snaproot
+   f14prep.no-workload-transition-toward-content
+   f14prep.composition-delta-exactly-the-whitelist
+   f14prep.buildkitd-composition-unchanged
+   f14exec.delta-exactly-one-execute-row
+   f14exec.no-map-or-execute-no-trans
+   f14exec.no-other-subject-gains-content-rows
+   f14obs.exact-readonly-observer-rows
+   f14c.no-new-workload-rows-toward-builder-state
+   f14r3.historical-rows-identified
+   f14r3.other-workload-rows-unchanged
+   f14r3.buildkitd-composition-unchanged
+   f14r3.minimized-single-file-row
+   f14r3.minimized-row-is-open-read-file-only
+   f14r3.exec-family-absent-toward-trusted-type
+   f14r3.no-dir-or-lnk-rows-toward-trusted-type
+   f14r3.no-workload-rows-toward-snaproot-after-min
+   f14r3.content-plane-whitelist-intact
+   f14r3.snapexec-row-intact
+   f14mut1.build-completed
+   f14mut1.marker-token-in-build-output
+   f14mut1.busybox-digest-recorded
+   f14mut1.op-tree-converged-at-terminal
+   f14mut2.build-completed
+   f14mut2.marker-token-in-build-output
+   f14mut2.busybox-digest-recorded
+   f14mut2.op-tree-converged-at-terminal
+   f14img.mut1-content-verified
+   f14img.mut1-no-selinux-xattrs-in-export
+   f14img.mut1-no-trusted-metadata-in-export
+   f14img.mut2-content-verified
+   f14img.mut2-no-selinux-xattrs-in-export
+   f14img.mut2-no-trusted-metadata-in-export
+   f14b.active-dir-identified-and-mutable
+   f14b.integrity-sampler-scans-positive
+   f14b.mountinfo-workload-snapshot-mounts-exactly-one
+   f14b.rootfs-bind-source-is-the-active-dir
+   f14b.parent-copy-evidence-recorded
+   f14c.metadata-db-stays-snaproot
+   f14c.containerdmeta-db-stays-builder-state
+   f14c.no-workload-audit-rows-toward-trusted-types
+   f14c.no-unexpected-workload-denial-family
+   f14d.cross-arm-base-busybox-digest-equal
+   f14d.mut1-image-lacks-mut2-marker
+   f14d.mut2-image-lacks-mut1-marker
+   f14d.separate-op-trees-observed
+   f14cat.category-preserved-on-mut1-content
+   f14cat.category-preserved-on-mut2-content
+   f14cat.category-preserved-on-mut1-snaproot
+   f14life.prepare-stage-observed
+   f14life.mount-stage-observed
+   f14life.workload-mutation-observed
+   f14life.export-stage-observed
+   f14life.cleanup-stage-observed
+   f14r3c.probe-preconditions-recorded
+   f14r3c.no-cross-read-success
+   f14r3c.concA-build-completed
+   f14r3c.concB-build-completed
+   f14r3c.both-op-trees-converged
+   f14r3c.content-classified-both-ops
+   f14r3c.concA-image-verified
+   f14r3c.concB-image-verified
+   s2c-policy-sha-restored
+   purge.new-type-subtrees-removed
+   policyr.deny-again-gate1-refusal
+   cleanup.diagnostic-modules-unloaded
+   cleanup.pure-store-assertion
+   s4-policy-sha' \
+  "expect_eq 'policyr.deny-again-gate1-refusal' 'refused' 'refused'; expect_eq 's4-policy-sha' 'ok' 'ok'; expect_eq 'cleanup.diagnostic-modules-unloaded' 'ok' 'ok'; expect_eq 'cleanup.pure-store-assertion' 'ok' 'ok'; expect_eq 'purge.new-type-subtrees-removed' '0' '0'; expect_eq 'f14r3c.probe-preconditions-recorded' 'ok' 'ok'; expect_eq 'f14r3c.no-cross-read-success' '0' '0'; expect_eq 'f14r3c.concA-build-completed' '0' '0'; expect_eq 'f14r3c.concB-build-completed' '0' '0'; expect_eq 'f14r3c.both-op-trees-converged' '0' '0'; expect_eq 'f14r3c.content-classified-both-ops' 'present' 'present'; expect_eq 'f14r3c.concA-image-verified' 'ok' 'ok'; expect_eq 'f14r3c.concB-image-verified' 'ok' 'ok'; expect_eq 's2c-policy-sha-restored' 'ok' 'ok'" \
+  'f14r3.minimized-single-file-row' 's2' 'WORKLOAD-AUTHORITY-MINIMIZATION=MISMATCH' \
+  'baseline.build-completed' 'f14r3c.no-cross-read-success' \
+  'purge.new-type-subtrees-removed' 5
 run_suite release-2.4-f12p14a-guest.sh F12P14A_ R7-F12P14A f12p14a-verdict-table.txt \
   '   p0.candidate-sha-matches
    p0.pp-digest-matches-accepted
