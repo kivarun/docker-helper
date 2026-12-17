@@ -2826,9 +2826,12 @@ phase_s2c() {
       OPB_ID="$(printf '%s' "$MB" | sed -n 's|.*/ops/\(op_[a-z0-9]*\)/.*|\1|p')"
       { grep -av '^poller-meta' "$EVIDENCE_DIR/$ARM-label-poller.txt" 2>/dev/null || true; } \
         | sort -u > "$EVIDENCE_DIR/s2c-labels-raw.txt"
-      OPA_CAT="$( { grep -a "ops/$OPA_ID/.*object_r:$SNAP_T:" "$EVIDENCE_DIR/s2c-labels-raw.txt" 2>/dev/null || true; } \
+      # the poller line format is CONTEXT|PATH, so the type sits in the
+      # context BEFORE the op path in the PATH; the regex must match that
+      # field order (reversing it previously made every match impossible)
+      OPA_CAT="$( { grep -a "object_r:$SNAP_T:.*ops/$OPA_ID/" "$EVIDENCE_DIR/s2c-labels-raw.txt" 2>/dev/null || true; } \
         | { sed -n 's/.*object_r:[^:]*:\(s0:c[0-9]*\)|.*/\1/p' || true; } | sort -u | tr '\n' ',' )"
-      OPB_CAT="$( { grep -a "ops/$OPB_ID/.*object_r:$SNAP_T:" "$EVIDENCE_DIR/s2c-labels-raw.txt" 2>/dev/null || true; } \
+      OPB_CAT="$( { grep -a "object_r:$SNAP_T:.*ops/$OPB_ID/" "$EVIDENCE_DIR/s2c-labels-raw.txt" 2>/dev/null || true; } \
         | { sed -n 's/.*object_r:[^:]*:\(s0:c[0-9]*\)|.*/\1/p' || true; } | sort -u | tr '\n' ',' )"
       {
         echo "opA=$OPA_ID categories=$OPA_CAT"
@@ -2849,15 +2852,15 @@ phase_s2c() {
       # and trusted entries measured from the live tree
       {
         echo "== opA content-plane classification =="
-        grep -a "ops/$OPA_ID/.*object_r:$SNAP_T:" "$EVIDENCE_DIR/s2c-labels-raw.txt" 2>/dev/null | head -2 || true
+        grep -a "object_r:$SNAP_T:.*ops/$OPA_ID/" "$EVIDENCE_DIR/s2c-labels-raw.txt" 2>/dev/null | head -2 || true
         echo "== opA snapshotter-root and trusted classification =="
-        grep -a "ops/$OPA_ID/.*object_r:$SNAPROOT_T:" "$EVIDENCE_DIR/s2c-labels-raw.txt" 2>/dev/null | head -3 || true
-        grep -a "ops/$OPA_ID/.*object_r:docker_helper_builder_state_t:" "$EVIDENCE_DIR/s2c-labels-raw.txt" 2>/dev/null | head -3 || true
+        grep -a "object_r:$SNAPROOT_T:.*ops/$OPA_ID/" "$EVIDENCE_DIR/s2c-labels-raw.txt" 2>/dev/null | head -3 || true
+        grep -a "object_r:docker_helper_builder_state_t:.*ops/$OPA_ID/" "$EVIDENCE_DIR/s2c-labels-raw.txt" 2>/dev/null | head -3 || true
         echo "== opB content-plane classification =="
-        grep -a "ops/$OPB_ID/.*object_r:$SNAP_T:" "$EVIDENCE_DIR/s2c-labels-raw.txt" 2>/dev/null | head -2 || true
+        grep -a "object_r:$SNAP_T:.*ops/$OPB_ID/" "$EVIDENCE_DIR/s2c-labels-raw.txt" 2>/dev/null | head -2 || true
         echo "== opB snapshotter-root and trusted classification =="
-        grep -a "ops/$OPB_ID/.*object_r:$SNAPROOT_T:" "$EVIDENCE_DIR/s2c-labels-raw.txt" 2>/dev/null | head -3 || true
-        grep -a "ops/$OPB_ID/.*object_r:docker_helper_builder_state_t:" "$EVIDENCE_DIR/s2c-labels-raw.txt" 2>/dev/null | head -3 || true
+        grep -a "object_r:$SNAPROOT_T:.*ops/$OPB_ID/" "$EVIDENCE_DIR/s2c-labels-raw.txt" 2>/dev/null | head -3 || true
+        grep -a "object_r:docker_helper_builder_state_t:.*ops/$OPB_ID/" "$EVIDENCE_DIR/s2c-labels-raw.txt" 2>/dev/null | head -3 || true
       } > "$EVIDENCE_DIR/f14r3c-classification.txt"
 
       # ---- the kernel-derived cross-category probes ----
@@ -2878,8 +2881,12 @@ phase_s2c() {
       run_probe() { # $1=name $2=context $3... = command
         local NAME="$1" CTX="$2" OUT RC
         shift 2
-        OUT="$(runcon "$CTX" "$@" 2>&1)"
-        RC=$?
+        # the runcon may fail (a denied transition or a traversal-blocked
+        # target read is a legitimate measurement, not a harness error);
+        # capture its rc WITHOUT tripping set -e, so every probe is
+        # recorded and the phase reaches the verdict instead of aborting
+        # on the first non-zero probe
+        if OUT="$(runcon "$CTX" "$@" 2>&1)"; then RC=0; else RC=$?; fi
         {
           printf 'probe=%s rc=%d ctx=%s\n' "$NAME" "$RC" "$CTX"
           printf 'out=%s\n' "$OUT"
