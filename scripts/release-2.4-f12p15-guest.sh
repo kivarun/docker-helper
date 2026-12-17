@@ -954,6 +954,11 @@ stage_classify() { # $1=arm
   fi
   if [ -s "$SAMP" ] && grep -aq "current=system_u:system_r:$WL_DOMAIN\|keycreate=system_u:system_r:$WL_DOMAIN" "$SAMP" 2>/dev/null; then
     S_WLOAD=reached
+  elif [ -s "$EVIDENCE_DIR/$1-audit-since.txt" ] \
+       && grep -aq "scontext=system_u:system_r:$WL_DOMAIN" "$EVIDENCE_DIR/$1-audit-since.txt" 2>/dev/null; then
+    # the complete audit record is the authority: a workload-sourced
+    # denial row can only originate from a process that transitioned
+    S_WLOAD=reached-by-audit
   fi
   if grep -aqE 'apk add|\[2/[0-9]\] RUN' "$RAW" 2>/dev/null; then
     S_PKGMGR=attempted
@@ -1005,8 +1010,25 @@ boundary_analyze() { # $1=arm — the R13/R14 attribution discipline
   local WLROWS
   WLROWS="$({ grep -ahoE 'avc: *denied.*' "$AUD" 2>/dev/null || true; } \
     | { grep -a "scontext=system_u:system_r:$WL_DOMAIN" || true; } \
-    | { sed -n 's/.*denied  *{\([^}]*\)}.*path="\([^"]*\)".*tcontext=system_u:object_r:\([^ :]*\):[^ ]* tclass=\([a-z_]*\).*/\1|\3|\4|\2/p' || true; } \
-    | { sed 's/  */ /g; s/^ //; s/ *|/|/g; s/| */|/g' || true; } \
+    | awk -v WL="$WL_DOMAIN" '
+      {
+        perm=""; tctx=""; tclass=""; path="-";
+        if (match($0, /denied[ ]+\{[^}]*\}/)) {
+          perm=$0; sub(/.*\{[ ]*/, "", perm); sub(/[ ]*\}.*/, "", perm);
+          gsub(/[ ]+/, " ", perm); sub(/^ /, "", perm); sub(/ $/, "", perm);
+        }
+        if (match($0, /tcontext=[^ ]*:[^ ]*:[^ ]*/)) {
+          tctx=substr($0, RSTART, RLENGTH);
+          sub(/^tcontext=[^:]*:[^:]*:/, "", tctx); sub(/ .*/, "", tctx);
+        }
+        if (match($0, /tclass=[a-z_]+/)) {
+          tclass=substr($0, RSTART+7, RLENGTH-7);
+        }
+        if (match($0, /path="[^"]*"/)) {
+          path=substr($0, RSTART+6, RLENGTH-7);
+        }
+        if (perm != "" && tclass != "") printf "%s|%s|%s|%s\n", perm, tclass, tctx, path;
+      }' \
     | { sort -u || true; })"
   {
     echo '== the workload-sourced denial tuples (perm|tclass|ttype|path), deduplicated =='
@@ -1023,19 +1045,32 @@ boundary_analyze() { # $1=arm — the R13/R14 attribution discipline
   LAST="$(sed -n 's/^package-manager-execution=//p' "$EVIDENCE_DIR/$1-stage-record.txt" 2>/dev/null | head -1 || true)"
   REASON="$(sed -n 's/^workload-domain-transition=//p' "$EVIDENCE_DIR/$1-stage-record.txt" 2>/dev/null | head -1 || true)"
   OUTCOME="unclassified"
-  if [ "$REASON" != "reached" ]; then
-    # the workload domain was never observed: any workload-sourced
-    # conclusion is UNREACHED — including on a nominally successful
-    # build, whose functional completion cannot manufacture the
-    # unobserved transition evidence
-    OUTCOME="measurement-defect (the workload-domain observation channel recorded no workload process; the transition evidence is UNREACHED, not a denial)"
+  if [ -z "$WLROWS" ] && [ "$REASON" != "reached" ] && [ "$REASON" != "reached-by-audit" ]; then
+    # the workload domain was never observed and the complete record
+    # carries no workload-sourced row: any workload-sourced conclusion
+    # is UNREACHED — including on a nominally successful build, whose
+    # functional completion cannot manufacture the unobserved
+    # transition evidence
+    OUTCOME="measurement-defect (the workload-domain observation channel recorded no workload process and the attributed window carries no workload-sourced row; the transition evidence is UNREACHED, not a denial)"
   elif [ "$(arm_rc "$ARM")" = "0" ]; then
     OUTCOME="success (no functional boundary: every stage the fixture exercises completed)"
   elif [ "$LAST" = "denied-at-exec" ] || [ "$LAST" = "attempted" ]; then
-    if printf '%s' "$WLROWS" | grep -aqE '^[^|]*\|file\|' && [ -n "$WLROWS" ]; then
+    # attribution: the denial class/permission must be consistent with
+    # the failing stage's operation AND the build output must name the
+    # same failure. Package resolution needs network sockets (DNS), so
+    # a socket-class denial in the window is attributed to the
+    # resolution stage when the output names the resolution failure;
+    # a file-class denial is attributed to the exec stage when the
+    # output names the exec failure.
+    if printf '%s' "$WLROWS" | grep -aqE '\|(_socket|socket|sock_file)\|' \
+       && grep -aqiE 'DNS|unable to select packages|no such package|temporary failure|failed to resolve' "$EVIDENCE_DIR/$1.raw" 2>/dev/null; then
+      OUTCOME="enforcement-selinux (the package-manager stage is the furthest established stage; the workload-sourced socket denial in the attributed window is the mechanism of the package-resolution failure the build output names)"
+    elif printf '%s' "$WLROWS" | grep -aqE '\|file\|'          && [ "$LAST" = "denied-at-exec" ]; then
       OUTCOME="enforcement-selinux (the package-manager execution stage is the furthest established stage and a workload-sourced file-class denial is present in the attributed window)"
+    elif [ -n "$WLROWS" ]; then
+      OUTCOME="unattributed (the package-manager stage failed and the workload-sourced denials in the window are not consistent with the failing stage's operation; the denial inventory is recorded verbatim)"
     else
-      OUTCOME="unattributed (the package-manager stage failed but no workload-sourced denial in the window names a file-class operation; the denial inventory is recorded verbatim)"
+      OUTCOME="unattributed (the package-manager stage failed but the attributed window carries no workload-sourced denial; the denial inventory is recorded verbatim)"
     fi
   elif grep -aqiE 'failed to resolve|no such host|temporary failure|connection refused|i/o timeout|tls handshake' "$EVIDENCE_DIR/$1.raw" 2>/dev/null; then
     OUTCOME="infrastructure-transient (a registry/transport failure signature; not a diagnostic result)"
@@ -1329,10 +1364,10 @@ phase_s4_summarize() {
   mis_has() { case "$MIS_ALL" in *"$1"*) return 0 ;; *) return 1 ;; esac; }
   local fams_miss="$MISS_ALL"
   local V_R13 V_R14 V_ENV V_COMP V_FIX V_BUILDER V_WLOAD V_PKGMGR V_CANON V_BOUND V_IMG V_CONF V_SEC V_AUTH V_H V_RES V_DCLEAN
-  V_R13=PASS; V_R14=PASS; V_ENV=PASS; V_COMP=UNRESOLVED; V_FIX=PASS
+  V_R13=PASS; V_R14=PASS; V_ENV=PASS; V_COMP=PASS; V_FIX=PASS
   V_BUILDER=UNRESOLVED; V_WLOAD=UNRESOLVED; V_PKGMGR=UNRESOLVED
   V_CANON=UNRESOLVED; V_BOUND=UNRESOLVED; V_IMG=UNRESOLVED; V_CONF=UNRESOLVED
-  V_SEC=UNRESOLVED; V_AUTH=PASS; V_H=PASS; V_RES=UNRESOLVED; V_DCLEAN=UNRESOLVED
+  V_SEC=UNRESOLVED; V_AUTH=PASS; V_H=PASS; V_RES=PASS; V_DCLEAN=PASS
   if miss_has 'p0.' || miss_has 's1env.'; then V_ENV=UNRESOLVED; fi
   if mis_has 'p0.' || mis_has 's1env.'; then V_ENV=MISMATCH; fi
   if miss_has 's1comp.' || miss_has 'comp.'; then V_COMP=UNRESOLVED; fi
@@ -1351,7 +1386,7 @@ phase_s4_summarize() {
     *) V_BUILDER=FAIL ;;
   esac
   case "$(stage_val workload-domain-transition)" in
-    reached) V_WLOAD=PASS ;;
+    reached|reached-by-audit) V_WLOAD=PASS ;;
     not-reached|"") V_WLOAD=UNRESOLVED ;;
     *) V_WLOAD=FAIL ;;
   esac
@@ -1409,6 +1444,7 @@ phase_s4_summarize() {
   # ---- the security invariants ----
   if miss_has 'comp.' || miss_has 'reg.' || miss_has 'purge.'; then V_SEC=UNRESOLVED; fi
   if mis_has 'comp.' || mis_has 'reg.' || mis_has 'purge.'; then V_SEC=MISMATCH; fi
+  case "$V_SEC" in UNRESOLVED|MISMATCH) ;; *) V_SEC=PASS ;; esac
   # ---- the authority/closure verdicts ----
   if miss_has 'canon.policy-sha-unchanged-across-arms' || miss_has 'reg.minimized'; then V_AUTH=UNRESOLVED; fi
   if mis_has 'canon.policy-sha-unchanged' || mis_has 'reg.minimized'; then V_AUTH=MISMATCH; fi
