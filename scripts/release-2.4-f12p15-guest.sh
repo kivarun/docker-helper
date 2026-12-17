@@ -374,66 +374,100 @@ diag_phase_normalize() {
 
 # ---- the P14a reference environment identity machinery (accepted) ----
 REF_MANIFEST="${F12_REF_MANIFEST:-/tmp/r7-diag/reference-env.manifest}"
+REF_REPO_ID='refsnap20261210'
 REF_REJECTED_MSG='R7-F12P14A-ENVIRONMENT-REJECTED'
+IDENTITY_KEYS='policy.sha256 kernel.release os.id pkg.selinux-policy pkg.selinux-policy-targeted pkg.rootlesskit pkg.slirp4netns modules.product modules.nonproduct candidate.rpm.sha256 pp.sha256 wrapper.sha256 pinned-runtime.sha256'
 MANIFEST_KEYS='reference.snapshot reference.repo.url reference.repo.repomd.sha256 reference.policy.sha256 reference.kernel.release reference.os.id reference.modules.product reference.modules.nonproduct reference.pkg.selinux-policy reference.pkg.selinux-policy-targeted reference.pkg.rootlesskit reference.pkg.slirp4netns reference.packages reference.candidate.rpm.sha256 reference.pp.sha256 reference.wrapper.sha256 reference.pinned-runtime.sha256'
-manifest_require_keys() { # $@=keys; echo the missing ones
-  local k miss=""
-  for k in "$@"; do
-    grep -aq "^$k=" "$REF_MANIFEST" || miss="$miss $k"
-  done
-  printf '%s' "$miss"
+
+manifest_get() { # $1=key; empty output when absent (the ERR trap must
+  # not fire on an absent key: the callers treat absence as data)
+  { grep -aE "^$1=" "$REF_MANIFEST" 2>/dev/null || true; } | head -1 | cut -d= -f2-
 }
+manifest_require_keys() { # $@=keys; echo the missing ones
+  local k missing=""
+  for k in "$@"; do
+    [ -n "$(manifest_get "$k")" ] || missing="$missing $k"
+  done
+  printf '%s' "$missing"
+}
+pkg_evr() { rpm -q "$1" 2>/dev/null || echo MISSING; }
 identity_collect() { # $1=outfile (the live environment manifest)
   {
-    echo "reference.candidate.rpm.sha256=$(sha256sum "$RPM" | awk '{print $1}')"
-    echo "reference.pp.sha256=$(sha256sum "$SHIP_PP" 2>/dev/null | awk '{print $1}')"
-    echo "reference.wrapper.sha256=$(sha256sum "$WRAP" 2>/dev/null | awk '{print $1}')"
-    echo "reference.pinned-runtime.sha256=$(sha256sum "$PINNED_RUNTIME" 2>/dev/null | awk '{print $1}')"
-    echo "reference.kernel.release=$(uname -r)"
-    echo "reference.policy.sha256=$(sha256sum "$POLICYPATH" | awk '{print $1}')"
-    echo "reference.os.id=$( { . /etc/os-release 2>/dev/null || true; } && printf '%s' "${ID:-unknown}-${VERSION_ID:-unknown}")"
-    echo "reference.modules.product=$(semodule -l 2>/dev/null | grep -acE '^docker_helper |^docker-helper-fifo-rw-constraint' || true)"
-    echo "reference.modules.nonproduct=$(semodule -l 2>/dev/null | grep -acE 'diag|f12p[0-9]|mnb4[0-9]_cap|probe' || true)"
-    echo "reference.pkg.selinux-policy=$(rpm -q selinux-policy 2>/dev/null || true)"
-    echo "reference.pkg.selinux-policy-targeted=$(rpm -q selinux-policy-targeted 2>/dev/null || true)"
-    echo "reference.pkg.rootlesskit=$(rpm -q rootlesskit 2>/dev/null || true)"
-    echo "reference.pkg.slirp4netns=$(rpm -q slirp4netns 2>/dev/null || true)"
-    echo "reference.snapshot=$(grep -a '^reference.snapshot=' "$REF_MANIFEST" 2>/dev/null | head -1 | cut -d= -f2-)"
-    echo "reference.repo.url=$(grep -a '^reference.repo.url=' "$REF_MANIFEST" 2>/dev/null | head -1 | cut -d= -f2-)"
+    printf 'reference.snapshot.live-os-version-id=%s\n' "$(grep -aE '^VERSION_ID=' /etc/os-release 2>/dev/null | head -1 | cut -d= -f2- | tr -d '"')"
+    printf 'policy.sha256=%s\n' "$(policy_sha)"
+    printf 'kernel.release=%s\n' "$(uname -r)"
+    printf 'os.id=%s\n' "$(grep -aE '^ID=' /etc/os-release 2>/dev/null | head -1 | cut -d= -f2- | tr -d '"')"
+    printf 'pkg.selinux-policy=%s\n' "$(pkg_evr selinux-policy)"
+    printf 'pkg.selinux-policy-targeted=%s\n' "$(pkg_evr selinux-policy-targeted)"
+    printf 'pkg.rootlesskit=%s\n' "$(pkg_evr rootlesskit)"
+    printf 'pkg.slirp4netns=%s\n' "$(pkg_evr slirp4netns)"
+    printf 'modules.product=%s\n' "$(semodule -l 2>/dev/null | grep -aE '^docker_helper$|^docker-helper-fifo-rw-constraint$' | sort | paste -sd, -)"
+    printf 'modules.nonproduct=%s\n' "$(semodule -l 2>/dev/null | grep -aq '^docker-af-alg-deny$' && echo docker-af-alg-deny || echo absent)"
+    printf 'candidate.rpm.sha256=%s\n' "$(sha256sum "$RPM" 2>/dev/null | awk '{print $1}')"
+    printf 'pp.sha256=%s\n' "$(sha256sum "$SHIP_PP" 2>/dev/null | awk '{print $1}')"
+    printf 'wrapper.sha256=%s\n' "$(sha256sum "$WRAP" 2>/dev/null | awk '{print $1}')"
+    printf 'pinned-runtime.sha256=%s\n' "$(sha256sum "$PINNED_RUNTIME" 2>/dev/null | awk '{print $1}')"
   } > "$1"
 }
 identity_diff() { # $1=live-manifest; echo the differing keys (empty = match)
-  local k lv rv d=""
-  while IFS= read -r k; do
-    [ -n "$k" ] || continue
-    lv="$(sed -n "s/^$k=//p" "$1" | head -1)"
-    rv="$(sed -n "s/^$k=//p" "$REF_MANIFEST" | head -1)"
-    [ "$lv" = "$rv" ] || d="$d $k"
-  done < <(grep -aoE '^[a-z.]+' "$1" | sort -u)
-  printf '%s' "$d"
+  # the manifest keys carry the "reference." prefix; the live manifest
+  # records the bare domain keys
+  local k ref live out=""
+  for k in $IDENTITY_KEYS; do
+    ref="$(manifest_get "reference.$k")"
+    live="$(grep -aE "^$k=" "$1" 2>/dev/null | head -1 | cut -d= -f2-)"
+    [ "$ref" = "$live" ] || out="$out $k(ref=$ref live=$live)"
+  done
+  printf '%s' "$out"
 }
 repo_provenance_verify() { # the pinned snapshot repository's repomd digest
-  local url rdigest
-  url="$(grep -a '^reference.repo.url=' "$REF_MANIFEST" | head -1 | cut -d= -f2-)"
-  rdigest="$(grep -a '^reference.repo.repomd.sha256=' "$REF_MANIFEST" | head -1 | cut -d= -f2-)"
-  [ -n "$url" ] && [ -n "$rdigest" ] || return 1
+  local url measured
+  url="$(manifest_get reference.repo.url)"
+  measured="$(curl -fsSL "$url/repodata/repomd.xml" 2>/dev/null | sha256sum | awk '{print $1}')" \
+    || { echo "repository unreachable: $url" > "$EVIDENCE_DIR/restore-provenance.txt"; return 1; }
   {
-    echo "url=$url"
-    echo "expected-repomd-sha256=$rdigest"
-    curl --max-time 20 -sfL "$url/repodata/repomd.xml" -o /tmp/r7-diag/repomd.xml 2>&1 || true
-  } > "$EVIDENCE_DIR/restore-provenance.txt" 2>&1
-  [ "$(sha256sum /tmp/r7-diag/repomd.xml 2>/dev/null | awk '{print $1}')" = "$rdigest" ]
+    echo "repo=$url"
+    echo "repomd.sha256.expected=$(manifest_get reference.repo.repomd.sha256)"
+    echo "repomd.sha256.measured=$measured"
+  } > "$EVIDENCE_DIR/restore-provenance.txt"
+  [ "$measured" = "$(manifest_get reference.repo.repomd.sha256)" ]
 }
 restore_provision() { # $1=set key; resolve ONLY from the pinned repository
-  local url
-  url="$(grep -a '^reference.repo.url=' "$REF_MANIFEST" | head -1 | cut -d= -f2-)"
+  local SET_KEY="$1" spec pkg ver
   {
-    echo "== restoration from the pinned snapshot repository ONLY =="
-    zypper --non-interactive ar -f "$url" r7-f12p15-restore 2>&1 || true
-    zypper --non-interactive --no-gpg-checks install -y --force --allow-vendor-change \
-      selinux-policy selinux-policy-targeted rootlesskit slirp4netns 2>&1 || true
-    zypper --non-interactive removerepo r7-f12p15-restore 2>&1 || true
-  } > "$EVIDENCE_DIR/p0-restore-provision.txt" 2>&1
+    echo "== the reference restoration (candidate set $SET_KEY) =="
+    echo "repo=$(manifest_get reference.repo.url)"
+    echo '== the repository list BEFORE the restore =='
+    zypper --non-interactive lr -u 2>/dev/null || true
+    echo "+ zypper ar --refresh <url> $REF_REPO_ID"
+    zypper --non-interactive ar --refresh "$(manifest_get reference.repo.url)" "$REF_REPO_ID" || true
+    echo "+ zypper refresh $REF_REPO_ID"
+    zypper --non-interactive refresh "$REF_REPO_ID" || fail "the pinned snapshot repository refresh failed"
+    for spec in $(manifest_get "$SET_KEY"); do
+      pkg="${spec%%=*}"; ver="${spec#*=}"
+      if rpm -q "$pkg" 2>/dev/null | grep -aq -- "-$ver\."; then
+        echo "pkg $pkg already at $ver (no action)"
+      elif rpm -q "$pkg" >/dev/null 2>&1; then
+        echo "+ zypper install --oldpackage --allow-downgrade --allow-vendor-change --repo $REF_REPO_ID $pkg=$ver (pinned repository only)"
+        zypper --non-interactive install --oldpackage --allow-downgrade --allow-vendor-change \
+          --repo "$REF_REPO_ID" "$pkg=$ver" \
+          || fail "the pinned downgrade of $pkg=$ver failed"
+      else
+        echo "+ zypper install --repo $REF_REPO_ID $pkg=$ver (pinned repository only)"
+        zypper --non-interactive install --repo "$REF_REPO_ID" "$pkg=$ver" \
+          || fail "the pinned install of $pkg=$ver failed"
+      fi
+    done
+    # the store rebuild: the restored distro base policy plus the
+    # unchanged local module set (the two product modules and the
+    # image's non-product module stay in the store)
+    semodule -B || fail "semodule -B failed after the reference restoration"
+    echo "restoration committed; loaded policy sha=$(policy_sha)"
+  } > "$EVIDENCE_DIR/restore-zypper-$SET_KEY.log" \
+    || { tail -12 "$EVIDENCE_DIR/restore-zypper-$SET_KEY.log"; fail "the reference restoration provisioning failed"; }
+  grep -aq '\-\-repo '"$REF_REPO_ID" "$EVIDENCE_DIR/restore-zypper-$SET_KEY.log" \
+    || { tail -12 "$EVIDENCE_DIR/restore-zypper-$SET_KEY.log"; fail "the restoration log does not record the pinned-repository resolution"; }
+  tail -3 "$EVIDENCE_DIR/restore-zypper-$SET_KEY.log"
 }
 reference_identity_gate() {
   [ -f "$REF_MANIFEST" ] \
@@ -443,6 +477,8 @@ reference_identity_gate() {
   [ -z "$MISSING" ] \
     || fail "the reference environment manifest is incomplete (missing:$MISSING)"
   ev p0.reference-manifest-complete "complete"
+  # the early-gate proof: the store is recorded BEFORE the gate, and it
+  # must be the pure provisioned state (no diagnostic module loaded yet)
   ev p0.gate-entry-store-listing "$(semodule -l 2>/dev/null | sort)"
   [ -z "$(diag_modules_present)" ] \
     || fail "the reference identity gate must run before any diagnostic module is loaded"
@@ -452,6 +488,9 @@ reference_identity_gate() {
   local DIFF STATE_SET
   DIFF="$(identity_diff "$LIVE")"
   if [ -z "$DIFF" ]; then
+    # the environment already matches: the repository provenance is
+    # recorded but not required (the identity is verified by direct
+    # measurement, the strongest evidence)
     if repo_provenance_verify; then
       ev p0.repo-provenance "verified"
     else
@@ -461,6 +500,10 @@ reference_identity_gate() {
     return 0
   fi
   ev p0.identity-diff "mismatch:$DIFF"
+  # the running kernel cannot be restored by package pinning without
+  # boot-configuration changes outside this round's bounded contract:
+  # a kernel-release delta is rejected explicitly, not silently
+  # substituted
   case "$DIFF" in
     *"kernel.release"*)
       printf '%s\n' "$REF_REJECTED_MSG"
@@ -471,8 +514,11 @@ reference_identity_gate() {
     printf '%s\n' "$REF_REJECTED_MSG"
     fail "the live environment does not match the reference manifest and reference restoration is not enabled (F12_REFERENCE_ENV=${F12_REFERENCE_ENV:-0}); diff:$DIFF"
   fi
+  # restoration is required: the pinned repository provenance is
+  # mandatory. A repository outage is an infrastructure failure, not an
+  # environment rejection: it is marked retryable for the orchestrator.
   repo_provenance_verify \
-    || { cat "$EVIDENCE_DIR/restore-provenance.txt" 2>/dev/null; printf '%s\n' 'R7-F12-REGISTRY-UNREACHABLE'; \
+    || { cat "$EVIDENCE_DIR/restore-provenance.txt" 2>/dev/null; printf '%s\n' 'R7-F12P14A-ENVIRONMENT-UNREACHABLE-REPO'; \
          fail "the pinned snapshot repository is unreachable or its repomd digest does not match the manifest"; }
   ev p0.repo-provenance "verified"
   STATE_SET="$(cat "$STATE_DIR/restore-state" 2>/dev/null || echo none)"
