@@ -1062,7 +1062,7 @@ boundary_analyze() { # $1=arm — the R13/R14 attribution discipline
     # resolution stage when the output names the resolution failure;
     # a file-class denial is attributed to the exec stage when the
     # output names the exec failure.
-    if printf '%s' "$WLROWS" | grep -aqE '\|(_socket|socket|sock_file)\|' \
+    if printf '%s' "$WLROWS" | grep -aqE '\|([a-z_]*socket|sock_file)\|' \
        && grep -aqiE 'DNS|unable to select packages|no such package|temporary failure|failed to resolve' "$EVIDENCE_DIR/$1.raw" 2>/dev/null; then
       OUTCOME="enforcement-selinux (the package-manager stage is the furthest established stage; the workload-sourced socket denial in the attributed window is the mechanism of the package-resolution failure the build output names)"
     elif printf '%s' "$WLROWS" | grep -aqE '\|file\|'          && [ "$LAST" = "denied-at-exec" ]; then
