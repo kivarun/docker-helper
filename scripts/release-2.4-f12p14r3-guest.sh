@@ -2746,6 +2746,17 @@ phase_s2c() {
     || fail "semodule -DB must preserve enforcing mode"
 
   # ---- the probe preconditions (recorded before any probe runs) ----
+  # R13 VEHICLE GATE: the unconfined_t -> workload_t process inventory
+  # is a GATE, not a record alone. Entering the workload domain from the
+  # harness shell requires a process transition the accepted
+  # composition deliberately does not grant — the only transition edge
+  # into the workload domain originates at buildkitd_t. When the gate
+  # is closed no workload-domain arm can execute its target, so every
+  # arm would record the same vehicle failure: a harness fact, never a
+  # security measurement. The superseded interpretation ("a denied
+  # transition or a traversal-blocked read is a legitimate
+  # measurement") is documented as superseded by the R3a
+  # reconciliation (outbox r7-f12-p14-r3a/probe-vehicle-reconciliation.md).
   {
     echo "harness-context=$(id -Z 2>/dev/null || cat /proc/self/attr/current 2>/dev/null || echo unknown)"
     echo "runcon-available=$(command -v runcon >/dev/null 2>&1 && echo yes || echo no)"
@@ -2754,6 +2765,13 @@ phase_s2c() {
     echo "== the workload entrypoint authority on the content type (the probe exec prerequisite) =="
     sesearch --allow -s "$WL_DOMAIN" -t "$SNAP_T" -c file -p entrypoint "$POLICYPATH" 2>&1 || true
   } > "$EVIDENCE_DIR/f14r3c-probe-preconditions.txt"
+  local WENTRY="unavailable-transition-row-absent"
+  if sesearch --allow -s unconfined_t -t "$WL_DOMAIN" -c process -p transition "$POLICYPATH" 2>/dev/null \
+       | grep -aq "allow unconfined_t $WL_DOMAIN"; then
+    WENTRY=available
+  fi
+  echo "vehicle-state=$WENTRY" >> "$EVIDENCE_DIR/f14r3c-probe-preconditions.txt"
+  ev f14r3c-vehicle-state "$WENTRY"
   cat "$EVIDENCE_DIR/f14r3c-probe-preconditions.txt"
   expect_eq 'f14r3c.probe-preconditions-recorded' 'ok' 'ok'
 
@@ -2864,28 +2882,31 @@ phase_s2c() {
       } > "$EVIDENCE_DIR/f14r3c-classification.txt"
 
       # ---- the kernel-derived cross-category probes ----
-      # the probe enters the workload domain through the SAME setexec
-      # mechanism the container init uses: the executed file is the
-      # operation's OWN content-plane busybox (workload_t entrypoint on
-      # snap_t:file), the target context is the measured per-operation
-      # category. NO new authority is involved: every checked
-      # permission (execute, entrypoint, transition or its absence,
-      # type-level read) is the accepted composition's own.
+      # VEHICLE GATE (R13): the arms run only when the harness can
+      # actually enter the intended subject domain. Entering the
+      # workload domain from the harness shell requires a process
+      # transition the accepted composition deliberately does not
+      # grant, so a closed gate means NO arm is a security measurement:
+      # the dependent comparison stays UNRESOLVED and no denial is
+      # classified. The superseded interpretation — that a denied
+      # transition or a traversal-blocked read is itself "a legitimate
+      # measurement" — produced the R3 false root cause and is
+      # documented as superseded by the R3a reconciliation
+      # (outbox r7-f12-p14-r3a/probe-vehicle-reconciliation.md).
       local PROBE_T0 PDIR_A OPA_META OPB_META OPB_SNAPMETA
       PROBE_T0="$(date +%s)"
       PDIR_A="$(dirname "$MA")"
       OPA_META="$(printf '%s' "$MA" | sed 's|\(/root/runc-native\)/snapshots/snapshots/.*|\1/containerdmeta.db|')"
       OPB_META="$(printf '%s' "$MB" | sed 's|\(/root/runc-native\)/snapshots/snapshots/.*|\1/containerdmeta.db|')"
       OPB_SNAPMETA="$(printf '%s' "$MB" | sed 's|\(/root/runc-native\)/snapshots/snapshots/.*|\1/snapshots/metadata.db|')"
-      : > "$EVIDENCE_DIR/f14r3c-probes.txt"
       run_probe() { # $1=name $2=context $3... = command
         local NAME="$1" CTX="$2" OUT RC
         shift 2
-        # the runcon may fail (a denied transition or a traversal-blocked
-        # target read is a legitimate measurement, not a harness error);
-        # capture its rc WITHOUT tripping set -e, so every probe is
-        # recorded and the phase reaches the verdict instead of aborting
-        # on the first non-zero probe
+        # R13: a non-zero rc is RECORDED, never interpreted here. The
+        # recording keeps the phase alive (set -e must not abort on a
+        # failed arm); the INTERPRETATION happens only in the classifier
+        # below, which requires the vehicle gate and a passing positive
+        # control before any denial is attributed.
         if OUT="$(runcon "$CTX" "$@" 2>&1)"; then RC=0; else RC=$?; fi
         {
           printf 'probe=%s rc=%d ctx=%s\n' "$NAME" "$RC" "$CTX"
@@ -2893,57 +2914,130 @@ phase_s2c() {
         } >> "$EVIDENCE_DIR/f14r3c-probes.txt"
       }
       local WCTX_A="system_u:system_r:$WL_DOMAIN:$OPA_ONE"
-      # v0: the observer-class cross read (records whether the harness
-      # shell's own type is MCS-exempt; diagnostic context only)
-      run_probe v0-observer-cross "system_u:system_r:unconfined_t:$OPA_ONE" /bin/cat "$MB"
-      # v1: the control — the workload domain of op A reading op A's
-      # own content: type-level authority present, same category
-      run_probe v1-control-own-content "$WCTX_A" "$PDIR_A/busybox" cat "$MA"
-      # v2: the content-plane cross read — type-level authority
-      # present, DIFFERENT category: the kernel must deny
-      run_probe v2-content-cross "$WCTX_A" "$PDIR_A/busybox" cat "$MB"
-      # v3: the trusted-plane cross read (the minimized residual open/
-      # read is the probe vehicle): the kernel must deny across the
-      # category boundary
-      run_probe v3-trusted-cross "$WCTX_A" "$PDIR_A/busybox" cat "$OPB_META"
-      # v4: the trusted-plane SAME-category control: the residual read
-      # reach within one operation's own category (the documented P3
-      # residual, measured verbatim)
-      run_probe v4-trusted-own "$WCTX_A" "$PDIR_A/busybox" cat "$OPA_META"
-      # v5: the snapshotter-root cross read: NO type-level authority —
-      # the denial is the TE boundary (classified as such, never
-      # claimed as MCS)
-      run_probe v5-snaproot-cross "$WCTX_A" "$PDIR_A/busybox" cat "$OPB_SNAPMETA"
-      cat "$EVIDENCE_DIR/f14r3c-probes.txt"
-      extract_since /var/log/audit/audit.log "$((PROBE_T0 - 2))" "$EVIDENCE_DIR/f14r3c-probe-audit.txt"
-      {
-        echo "== the probe-window audit rows naming the workload context (verbatim) =="
-        grep -ahoE 'avc: *denied.*' "$EVIDENCE_DIR/f14r3c-probe-audit.txt" 2>/dev/null \
-          | grep -a "scontext=system_u:system_r:$WL_DOMAIN" | head -12 || true
-        echo '== classification: the { read } denial workload_t:s0:cX -> snap_t:s0:cY (X != Y) is the kernel-enforced cross-category isolation on the content plane; the builder_state_t denial is the same constraint over the trusted plane; the snaproot_t denial is the TE boundary (no type-level authority) =='
-      } > "$EVIDENCE_DIR/f14r3c-probe-denials.txt"
-      cat "$EVIDENCE_DIR/f14r3c-probe-denials.txt"
-      # the security-critical negative gate: NO cross-category read
-      # may SUCCEED from the workload context
-      local CROSS_ROWS
-      CROSS_ROWS="$(grep -acE '^probe=(v2-content-cross|v3-trusted-cross) rc=0' "$EVIDENCE_DIR/f14r3c-probes.txt" || true)"
-      ev f14r3c.cross-read-success-count "$CROSS_ROWS"
-      # the denial-evidence values for the verdict composition
-      if grep -ahoE 'avc: *denied.*' "$EVIDENCE_DIR/f14r3c-probe-audit.txt" 2>/dev/null \
-           | grep -aqE "scontext=system_u:system_r:$WL_DOMAIN:s0:c[0-9]+ .*tcontext=system_u:object_r:$SNAP_T:s0:c[0-9]+ tclass=file"; then
-        ev f14r3c-mcs-content-denial "recorded"
+      if [ "$WENTRY" = "available" ]; then
+        ev f14r3c-vehicle-state "entered"
+        : > "$EVIDENCE_DIR/f14r3c-probes.txt"
+        # R13 defect 1: every workload-domain arm shares ONE exec
+        # vehicle (the operation's own content-plane busybox, which
+        # carries the workload entrypoint authority) and differs only in
+        # the cat read target; the record says so explicitly, so neither
+        # the classifier nor a reader can mistake five arms for five
+        # independent vehicles.
+        {
+          echo "vehicle-exec-target=$PDIR_A/busybox (shared by every workload-domain arm; the arms differ only in the cat read target)"
+          echo "vehicle-context=$WCTX_A"
+        } > "$EVIDENCE_DIR/f14r3c-probe-vehicle.txt"
+        # v0: the observer-class cross read (records whether the harness
+        # shell's own type is MCS-exempt; diagnostic context only)
+        run_probe v0-observer-cross "system_u:system_r:unconfined_t:$OPA_ONE" /bin/cat "$MB"
+        # v1: the control — the workload domain of op A reading op A's
+        # own content: type-level authority present, same category
+        run_probe v1-control-own-content "$WCTX_A" "$PDIR_A/busybox" cat "$MA"
+        # v2: the content-plane cross read — type-level authority
+        # present, DIFFERENT category: the kernel must deny
+        run_probe v2-content-cross "$WCTX_A" "$PDIR_A/busybox" cat "$MB"
+        # v3: the trusted-plane cross read (the minimized residual open/
+        # read is the read target): the kernel must deny across the
+        # category boundary
+        run_probe v3-trusted-cross "$WCTX_A" "$PDIR_A/busybox" cat "$OPB_META"
+        # v4: the trusted-plane SAME-category control: the residual read
+        # reach within one operation's own category (the documented P3
+        # residual, measured verbatim)
+        run_probe v4-trusted-own "$WCTX_A" "$PDIR_A/busybox" cat "$OPA_META"
+        # v5: the snapshotter-root cross read: NO type-level authority —
+        # the denial is the TE boundary (classified as such, never
+        # claimed as MCS)
+        run_probe v5-snaproot-cross "$WCTX_A" "$PDIR_A/busybox" cat "$OPB_SNAPMETA"
+        cat "$EVIDENCE_DIR/f14r3c-probes.txt"
+        extract_since /var/log/audit/audit.log "$((PROBE_T0 - 2))" "$EVIDENCE_DIR/f14r3c-probe-audit.txt"
+        # R14: the raw capture is digested BEFORE any classification
+        # consumes it; a denial verdict that cannot show its raw capture
+        # fails closed.
+        ev f14r3c-raw-capture-sha "$(sha256sum "$EVIDENCE_DIR/f14r3c-probe-audit.txt" 2>/dev/null | awk '{print $1}')"
+        # R13 defect 2: the classifier considers the COMPLETE record.
+        # The workload domain may appear as the SUBJECT (a measured
+        # in-domain denial) or as the TARGET (the vehicle-failure class:
+        # a process transition denial lands here). Classifying only the
+        # subject role is what hid the five transition denials in R3.
+        {
+          echo '== rows with the workload domain as SUBJECT (in-domain denials) =='
+          grep -ahoE 'avc: *denied.*' "$EVIDENCE_DIR/f14r3c-probe-audit.txt" 2>/dev/null \
+            | grep -a "scontext=system_u:system_r:$WL_DOMAIN" | head -12 || true
+          echo '== rows with the workload domain as TARGET (vehicle-failure class; a process transition denial lands here) =='
+          grep -ahoE 'avc: *denied.*' "$EVIDENCE_DIR/f14r3c-probe-audit.txt" 2>/dev/null \
+            | grep -a "tcontext=system_u:system_r:$WL_DOMAIN" | head -12 || true
+          echo '== classification: an in-domain { read } denial workload_t:s0:cX -> snap_t:s0:cY (X != Y) is the kernel-enforced cross-category isolation on the content plane, and only AFTER the vehicle gate and a passing positive control; a tcontext=workload transition denial is a vehicle failure, never a security property =='
+        } > "$EVIDENCE_DIR/f14r3c-probe-denials.txt"
+        cat "$EVIDENCE_DIR/f14r3c-probe-denials.txt"
+        # the security-critical negative gate: NO cross-category read
+        # may SUCCEED from the workload context
+        local CROSS_ROWS
+        CROSS_ROWS="$(grep -acE '^probe=(v2-content-cross|v3-trusted-cross) rc=0' "$EVIDENCE_DIR/f14r3c-probes.txt" || true)"
+        ev f14r3c.cross-read-success-count "$CROSS_ROWS"
+        # R13 defects 3+4 / R14: the denial classification. Denial-shaped
+        # evidence requires ALL of: the vehicle gate open, the
+        # same-category positive control ALLOWED, at least one ATTRIBUTED
+        # in-domain denial row, and a non-empty raw capture. Anything
+        # else is an unmeasured state ("unmeasured-…"), never a recorded
+        # denial and never a confirmed security property.
+        local V1_RC CTRL ATTR_ROWS
+        V1_RC="$(sed -n 's/^probe=v1-control-own-content rc=//p' "$EVIDENCE_DIR/f14r3c-probes.txt" | head -1)"
+        CTRL="failed-rc=${V1_RC:-unrecorded}"
+        if [ "$V1_RC" = "0" ]; then CTRL=allowed; fi
+        ev f14r3c-mcs-content-control "$CTRL"
+        ATTR_ROWS="$(grep -ahoE 'avc: *denied.*' "$EVIDENCE_DIR/f14r3c-probe-audit.txt" 2>/dev/null \
+          | grep -aE "scontext=system_u:system_r:$WL_DOMAIN.*tcontext=system_u:object_r:$SNAP_T.*tclass=file" | head -4 || true)"
+        if [ ! -s "$EVIDENCE_DIR/f14r3c-probe-audit.txt" ]; then
+          ev f14r3c-mcs-content-denial "unmeasured-raw-capture-missing"
+        elif [ "$CTRL" != "allowed" ]; then
+          ev f14r3c-mcs-content-denial "unmeasured-positive-control-failed"
+        elif [ -z "$ATTR_ROWS" ]; then
+          ev f14r3c-mcs-content-denial "absent"
+        else
+          ev f14r3c-mcs-content-denial "recorded"
+          {
+            echo '== attributed denial rows (subject=workload, target=content type, class=file) =='
+            printf '%s\n' "$ATTR_ROWS"
+          } > "$EVIDENCE_DIR/f14r3c-mcs-content-denial-rows.txt"
+        fi
       else
-        ev f14r3c-mcs-content-denial "absent"
-      fi
-      local V1_RC
-      V1_RC="$(sed -n 's/^probe=v1-control-own-content rc=//p' "$EVIDENCE_DIR/f14r3c-probes.txt" | head -1)"
-      if [ -n "$V1_RC" ] && [ "$V1_RC" = "0" ]; then
-        ev f14r3c-mcs-content-control "allowed"
-      else
-        ev f14r3c-mcs-content-control "failed-rc=${V1_RC:-unrecorded}"
+        ev f14r3c-vehicle-state "$WENTRY"
+        {
+          echo '== vehicle gate closed: no workload-domain arm was run =='
+          echo "vehicle-state=$WENTRY"
+          echo 'the unconfined_t -> workload_t process transition row is absent from the accepted'
+          echo 'composition, so a workload-domain probe cannot execute its target and no'
+          echo 'cross-category read was attempted. This is a harness fact, NOT a security'
+          echo 'measurement: the dependent comparison stays UNRESOLVED, no denial is classified,'
+          echo 'and no security property is claimed from this window.'
+        } > "$EVIDENCE_DIR/f14r3c-probes.txt"
+        cat "$EVIDENCE_DIR/f14r3c-probes.txt"
+        : > "$EVIDENCE_DIR/f14r3c-probe-denials.txt"
+        ev f14r3c-mcs-content-control "vehicle-failed"
+        ev f14r3c-mcs-content-denial "unmeasured-vehicle-failed"
+        ev f14r3c.cross-read-success-count "0"
       fi
     fi
   fi
+  # R14 traceability: measured operation -> subject -> target ->
+  # evidence window -> raw observation -> classified result -> verdict
+  # input. Recorded unconditionally at the end of the phase so the
+  # trace exists for every classification outcome, including the
+  # vehicle-gate-closed path; the completeness gate requires it.
+  {
+    echo "operation=${OPA_ID:-unrecorded}"
+    echo "evidence-window=probe-window-epoch=${PROBE_T0:-unrecorded}"
+    echo "subject=${WCTX_A:-unrecorded}"
+    echo "target-type=$SNAP_T"
+    echo "raw-capture=f14r3c-probe-audit.txt"
+    echo "raw-capture-sha256=$(cat "$EVIDENCE_DIR/f14r3c-raw-capture-sha" 2>/dev/null || echo unrecorded)"
+    echo "classified-result=$(cat "$EVIDENCE_DIR/f14r3c-mcs-content-denial" 2>/dev/null || echo unrecorded)"
+    echo "positive-control=$(cat "$EVIDENCE_DIR/f14r3c-mcs-content-control" 2>/dev/null || echo unrecorded)"
+    echo "vehicle-state=$(cat "$EVIDENCE_DIR/f14r3c-vehicle-state" 2>/dev/null || echo unrecorded)"
+    echo "verdict-input=f14r3c-mcs-content-denial"
+  } > "$EVIDENCE_DIR/f14r3c-mcs-trace.txt"
+  cat "$EVIDENCE_DIR/f14r3c-mcs-trace.txt"
+  expect_eq 'f14r3c.mcs-trace-recorded' 'ok' 'ok'
   # ---- both builds run to completion ----
   set +e
   wait "$BIDA" 2>/dev/null || true
@@ -3234,6 +3328,7 @@ phase_s4_summarize() {
             f14life.export-stage-observed \
             f14life.cleanup-stage-observed \
             f14r3c.probe-preconditions-recorded \
+            f14r3c.mcs-trace-recorded \
             f14r3c.no-cross-read-success \
             f14r3c.concA-build-completed \
             f14r3c.concB-build-completed \
@@ -3325,13 +3420,20 @@ phase_s4_summarize() {
   # PASS vs UNRESOLVED; the security-critical direction (a cross read
   # SUCCEEDING) is already a ledger mismatch via f14r3c.no-cross-read-
   # success
-  local COEX_V DCAT_V MCS_V CTR_V
+  local COEX_V DCAT_V MCS_V CTR_V VEH_V
   COEX_V="$(cat "$EVIDENCE_DIR/f14r3c-coexistence" 2>/dev/null || true)"
   DCAT_V="$(cat "$EVIDENCE_DIR/f14r3c-distinct-categories" 2>/dev/null || true)"
   MCS_V="$(cat "$EVIDENCE_DIR/f14r3c-mcs-content-denial" 2>/dev/null || true)"
   CTR_V="$(cat "$EVIDENCE_DIR/f14r3c-mcs-content-control" 2>/dev/null || true)"
+  # R13: the probe vehicle gate. A workload-domain MCS measurement is
+  # valid only when the vehicle actually entered the intended subject
+  # domain; a closed gate demotes the leg to UNRESOLVED whatever the
+  # probe recordings say (defect 4: a failed domain entry is a vehicle
+  # failure, never evidence of isolation or of its absence).
+  VEH_V="$(cat "$EVIDENCE_DIR/f14r3c-vehicle-state" 2>/dev/null || true)"
   case "$COEX_V" in observed*) V_COEX=PASS ;; *) V_COEX=UNRESOLVED ;; esac
   case "$DCAT_V" in yes*) V_DCAT=PASS ;; *) V_DCAT=UNRESOLVED ;; esac
+  if [ "$VEH_V" != "entered" ]; then V_MCS=UNRESOLVED; fi
   if [ "$COEX_V" != "${COEX_V#observed}" ] && [ "$CTR_V" = "allowed" ] \
     && [ "$MCS_V" = "recorded" ]; then
     V_MCS=PASS

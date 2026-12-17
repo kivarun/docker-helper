@@ -43,6 +43,7 @@ export F12P10_EXPECTED_PP_SHA256=n/a
 export F12P12_EXPECTED_PP_SHA256=n/a
 export F12P14_EXPECTED_PP_SHA256=n/a
 export F12P14A_EXPECTED_PP_SHA256=n/a
+export F12P15_EXPECTED_PP_SHA256=n/a
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 WORK="$(mktemp -d /tmp/f12-harness-regression.XXXXXX)"
 if [ -n "${F12_KEEP_WORK:-}" ]; then
@@ -834,6 +835,7 @@ run_suite release-2.4-f12p14r3-guest.sh F12P14_ R7-F12P14R3 f12p14r3-verdict-tab
    f14life.export-stage-observed
    f14life.cleanup-stage-observed
    f14r3c.probe-preconditions-recorded
+   f14r3c.mcs-trace-recorded
    f14r3c.no-cross-read-success
    f14r3c.concA-build-completed
    f14r3c.concB-build-completed
@@ -847,7 +849,7 @@ run_suite release-2.4-f12p14r3-guest.sh F12P14_ R7-F12P14R3 f12p14r3-verdict-tab
    cleanup.diagnostic-modules-unloaded
    cleanup.pure-store-assertion
    s4-policy-sha' \
-  "expect_eq 'policyr.deny-again-gate1-refusal' 'refused' 'refused'; expect_eq 's4-policy-sha' 'ok' 'ok'; expect_eq 'cleanup.diagnostic-modules-unloaded' 'ok' 'ok'; expect_eq 'cleanup.pure-store-assertion' 'ok' 'ok'; expect_eq 'purge.new-type-subtrees-removed' '0' '0'; expect_eq 'f14r3c.probe-preconditions-recorded' 'ok' 'ok'; expect_eq 'f14r3c.no-cross-read-success' '0' '0'; expect_eq 'f14r3c.concA-build-completed' '0' '0'; expect_eq 'f14r3c.concB-build-completed' '0' '0'; expect_eq 'f14r3c.both-op-trees-converged' '0' '0'; expect_eq 'f14r3c.content-classified-both-ops' 'present' 'present'; expect_eq 'f14r3c.concA-image-verified' 'ok' 'ok'; expect_eq 'f14r3c.concB-image-verified' 'ok' 'ok'; expect_eq 's2c-policy-sha-restored' 'ok' 'ok'" \
+  "expect_eq 'policyr.deny-again-gate1-refusal' 'refused' 'refused'; expect_eq 's4-policy-sha' 'ok' 'ok'; expect_eq 'cleanup.diagnostic-modules-unloaded' 'ok' 'ok'; expect_eq 'cleanup.pure-store-assertion' 'ok' 'ok'; expect_eq 'purge.new-type-subtrees-removed' '0' '0'; expect_eq 'f14r3c.probe-preconditions-recorded' 'ok' 'ok'; expect_eq 'f14r3c.mcs-trace-recorded' 'ok' 'ok'; expect_eq 'f14r3c.no-cross-read-success' '0' '0'; expect_eq 'f14r3c.concA-build-completed' '0' '0'; expect_eq 'f14r3c.concB-build-completed' '0' '0'; expect_eq 'f14r3c.both-op-trees-converged' '0' '0'; expect_eq 'f14r3c.content-classified-both-ops' 'present' 'present'; expect_eq 'f14r3c.concA-image-verified' 'ok' 'ok'; expect_eq 'f14r3c.concB-image-verified' 'ok' 'ok'; expect_eq 's2c-policy-sha-restored' 'ok' 'ok'" \
   'f14r3.minimized-single-file-row' 's2' 'WORKLOAD-AUTHORITY-MINIMIZATION=MISMATCH' \
   'baseline.build-completed' 'f14r3c.no-cross-read-success' \
   'purge.new-type-subtrees-removed' 5
@@ -925,6 +927,304 @@ run_suite release-2.4-f12p14a-guest.sh F12P14A_ R7-F12P14A f12p14a-verdict-table
   'fromonly.build-completed' 's2' 'LABELING-BASELINE-REPRODUCTION=MISMATCH' \
   'baseline.build-completed' 'runattempt.build-refused' \
   'purge.new-type-subtrees-removed'
+
+# ======================= f12p15 suite =======================
+# The P15 canonical BUILD functional boundary localization. The suite
+# identity mirror test extracts the mandatory gate list from the guest
+# script, so the seedlist below is kept in lockstep with
+# phase_s4_summarize. As in every suite the stage4 stages ONLY the
+# closure gates and the VALUE EVIDENCE the verdict composition reads;
+# the mandatory-evidence completeness gate stays real (C4 fails closed
+# over the un-emitted per-phase gates).
+run_suite release-2.4-f12p15-guest.sh F12P15_ R7-F12P15 f12p15-verdict-table.txt \
+  '   p0.candidate-sha-matches
+   p0.pp-digest-matches-accepted
+   p0.reference-manifest-complete
+   p0.repo-provenance-verified
+   p0.reference-identity-gate-recorded
+   p0.product-and-constraint-modules-present
+   p0.enforcing
+   p0.no-permanent-key-authority-toward-workload
+   s1env.kernel-release-recorded
+   s1env.pp-digest-matches-accepted
+   s1env.enforcing
+   s1env.two-product-modules
+   s1env.reference-policy-sha
+   s1env.membership.workload-type-listed
+   s1comp.composition-loaded
+   comp.minimized-single-file-row
+   comp.minimized-row-is-open-read-file-only
+   comp.exec-family-absent-toward-trusted-type
+   comp.no-dir-or-lnk-rows-toward-trusted-type
+   comp.no-workload-rows-toward-snaproot
+   comp.content-plane-whitelist-intact
+   comp.buildkitd-content-execute-row-exactly-one
+   comp.no-workload-securityt-authority
+   comp.transition-contract-present
+   comp.no-unconfined-workload-transition
+   ctrl.build-completed
+   ctrl.marker-token-in-build-output
+   ctrl.loop-completed-token-in-build-output
+   canon.fixture-three-instructions
+   canon.fixture-user-directive-verbatim
+   canon.fixture-run-instruction-verbatim
+   canon.build-outcome-recorded
+   canon.stage-classification-recorded
+   canon.boundary-classification-recorded
+   canon.mcs-trace-recorded
+   canon.image-verification-attempted
+   canon.policy-sha-unchanged-across-arms
+   canon.positive-control-recorded
+   bound.f12p15-canonical-raw-capture-present
+   bound.f12p15-canonical-stage-classification-recorded
+   bound.f12p15-canonical-outcome-classified
+   reg.build-completed
+   reg.marker-token-in-build-output
+   reg.minimized-single-file-row
+   reg.content-plane-whitelist-intact
+   reg.composition-unchanged-recorded
+   purge.new-type-subtrees-removed
+   s3-policy-sha-restored
+   policyr.deny-again-gate1-refusal
+   cleanup.diagnostic-modules-unloaded
+   cleanup.pure-store-assertion
+   s4-policy-sha
+' \
+  '
+  printf "passed\n" > "$EVIDENCE_DIR/canonmcs-positive-control";
+  printf "rc=0\n" > "$EVIDENCE_DIR/f12p15-canonical.rc";
+  printf "builder-startup=reached\nworkload-domain-transition=reached\npackage-manager-execution=attempted\nimage-export=reached\nimage-configuration=verified-by-host\ncleanup=converged\n" > "$EVIDENCE_DIR/f12p15-canonical-stage-record.txt";
+  printf "classified-result=success (no functional boundary)\n" > "$EVIDENCE_DIR/f12p15-canonical-boundary-trace.txt";
+  printf "curl-present-in-layers=1\nca-certificates-present-in-layers=1\nselinux-xattr-records=0\ntrusted-metadata-paths=0\nconfig-user=65534:65534 (expect 65534:65534)\n" > "$EVIDENCE_DIR/f12p15-canonical-img-verify.txt";
+  printf "ok\n" > "$EVIDENCE_DIR/canon.image-verified";
+expect_eq 'policyr.deny-again-gate1-refusal' 'refused' 'refused'; expect_eq 's4-policy-sha' 'ok' 'ok'; expect_eq 'cleanup.diagnostic-modules-unloaded' 'ok' 'ok'; expect_eq 'cleanup.pure-store-assertion' 'ok' 'ok'; expect_eq 'purge.new-type-subtrees-removed' '0' '0'; expect_eq 'completeness.mandatory-gates-all-present' 'no-missing' 'no-missing';
+  ' \
+  'comp.minimized-single-file-row' 's1' 'MINIMIZED-COMPOSITION-IDENTITY=MISMATCH' \
+  's1comp.composition-loaded' 'canon.mcs-trace-recorded' 'reg.composition-unchanged-recorded' 4
+# ================= f12p15 R13/R14 focused regression =================
+# Six cases against the REAL P15 machinery (the same hooks/seams the
+# suite uses). Each protects one property the R3a review established:
+#   D1 a successful functional outcome cannot manufacture an unobserved
+#      workload-domain transition (the observation failure is a
+#      measurement defect, not a pass)
+#   D2 a failed positive control invalidates the dependent comparison
+#   D3 an unreached operation stays UNRESOLVED (never PASS, never FAIL)
+#   D4 the denial classification considers the COMPLETE audit record
+#      (subject-sourced, target-sourced and background rows)
+#   D5 an unattributed denial is never classified as a confirmed
+#      functional requirement (the boundary verdict fails, the
+#      unattributed rows are recorded verbatim)
+#   D6 a missing raw audit capture fails closed (R14)
+p15_d_probe() { # $1=case-name $2=hook-file-content (heredoc body)
+  local tag="$1"; shift
+  local E="$WORK/p15d-$tag-ev" S="$WORK/p15d-$tag-st" H="$WORK/p15d-$tag-hook.sh"
+  mkdir -p "$E" "$S"
+  seed_ledger_clean "$E"
+  make_hook "$H"
+  cat >> "$H"
+  guest_run "$E" "$S" "$H" "$E/run.txt"
+}
+
+
+
+# D1: the workload domain was never observed while the build "succeeded"
+p15_d1_probe() {
+  p15_d_probe d1 <<'HOOK'
+run_phase() {
+  case "$1" in
+    s4)
+  expect_eq 'policyr.deny-again-gate1-refusal' 'refused' 'refused'
+  expect_eq 's4-policy-sha' 'ok' 'ok'
+  expect_eq 'cleanup.diagnostic-modules-unloaded' 'ok' 'ok'
+  expect_eq 'cleanup.pure-store-assertion' 'ok' 'ok'
+  expect_eq 'purge.new-type-subtrees-removed' '0' '0'
+      printf 'passed\n' > "$EVIDENCE_DIR/canonmcs-positive-control"
+      printf 'rc=0\n' > "$EVIDENCE_DIR/f12p15-canonical.rc"
+      printf 'builder-startup=reached\nworkload-domain-transition=not-reached\npackage-manager-execution=not-reached\nimage-export=not-reached\nimage-configuration=not-reached\ncleanup=converged\n' > "$EVIDENCE_DIR/f12p15-canonical-stage-record.txt"
+      # the raw capture exists but names NO workload-sourced row
+      printf 'type=AVC msg=audit(1.1): avc:  denied  { read } for  pid=99 comm=buildkitd scontext=system_u:system_r:container_runtime_t:s0 tcontext=system_u:object_r:var_lib_t:s0 tclass=file permissive=0\n' > "$EVIDENCE_DIR/f12p15-canonical-audit-since.txt"
+      boundary_analyze f12p15-canonical
+      phase_s4_summarize
+      ;;
+    *) return 0 ;;
+  esac
+}
+HOOK
+  grep -aq 'WORKLOAD-DOMAIN-TRANSITION=UNRESOLVED' "$WORK/p15d-d1-ev/f12p15-verdict-table.txt" \
+    || { echo "D1: the unobserved transition did not stay UNRESOLVED"; return 1; }
+  grep -aq 'WORKLOAD-DOMAIN-TRANSITION=PASS' "$WORK/p15d-d1-ev/f12p15-verdict-table.txt" \
+    && { echo "D1: a successful build manufactured the unobserved transition verdict"; return 1; }
+  grep -aq 'measurement-defect' "$WORK/p15d-d1-ev/f12p15-canonical-boundary-trace.txt" \
+    || { echo "D1: the unobserved-transition build was not classified as a measurement defect"; return 1; }
+  return 0
+}
+
+# D2: a failed positive control invalidates the dependent comparison
+p15_d2_probe() {
+  p15_d_probe d2 <<'HOOK'
+run_phase() {
+  case "$1" in
+    s4)
+  expect_eq 'policyr.deny-again-gate1-refusal' 'refused' 'refused'
+  expect_eq 's4-policy-sha' 'ok' 'ok'
+  expect_eq 'cleanup.diagnostic-modules-unloaded' 'ok' 'ok'
+  expect_eq 'cleanup.pure-store-assertion' 'ok' 'ok'
+  expect_eq 'purge.new-type-subtrees-removed' '0' '0'
+      printf 'vehicle-failed\n' > "$EVIDENCE_DIR/canonmcs-positive-control"
+      printf 'rc=0\n' > "$EVIDENCE_DIR/f12p15-canonical.rc"
+      printf 'builder-startup=reached\nworkload-domain-transition=reached\npackage-manager-execution=attempted\nimage-export=reached\nimage-configuration=verified-by-host\ncleanup=converged\n' > "$EVIDENCE_DIR/f12p15-canonical-stage-record.txt"
+      printf 'classified-result=success (no functional boundary)\n' > "$EVIDENCE_DIR/f12p15-canonical-boundary-trace.txt"
+  printf 'curl-present-in-layers=1\nca-certificates-present-in-layers=1\nselinux-xattr-records=0\ntrusted-metadata-paths=0\nconfig-user=65534:65534 (expect 65534:65534)\n' > "$EVIDENCE_DIR/f12p15-canonical-img-verify.txt"
+  printf 'ok\n' > "$EVIDENCE_DIR/canon.image-verified"
+      phase_s4_summarize
+      ;;
+    *) return 0 ;;
+  esac
+}
+HOOK
+  grep -aq 'CANONICAL-BUILD-FUNCTIONALITY=UNRESOLVED' "$WORK/p15d-d2-ev/f12p15-verdict-table.txt" \
+    || { echo "D2: the failed positive control did not invalidate the dependent comparison"; return 1; }
+  [ -s "$WORK/p15d-d2-ev/canon.dependent-comparison-invalidated" ] \
+    || { echo "D2: the invalidation was not recorded as evidence"; return 1; }
+  # the dependent comparison is invalidated: no enforcement attribution
+  # may be composed over it (the round itself still fails closed over
+  # the completeness gate)
+  grep -aq 'classified-result=enforcement-selinux' "$WORK/p15d-d2-ev/f12p15-canonical-boundary-trace.txt" \
+    && { echo "D2: an enforcement attribution was composed over an invalidated comparison"; return 1; }
+  grep -aq 'R7-F12P15-VERDICT=FAILED' "$WORK/p15d-d2-ev/run.txt" \
+    || { echo "D2: the round did not fail closed"; return 1; }
+  return 0
+}
+
+# D3: unreached operations stay UNRESOLVED while the localized negative
+# is FAIL
+p15_d3_probe() {
+  p15_d_probe d3 <<'HOOK'
+run_phase() {
+  case "$1" in
+    s4)
+  expect_eq 'policyr.deny-again-gate1-refusal' 'refused' 'refused'
+  expect_eq 's4-policy-sha' 'ok' 'ok'
+  expect_eq 'cleanup.diagnostic-modules-unloaded' 'ok' 'ok'
+  expect_eq 'cleanup.pure-store-assertion' 'ok' 'ok'
+  expect_eq 'purge.new-type-subtrees-removed' '0' '0'
+      printf 'passed\n' > "$EVIDENCE_DIR/canonmcs-positive-control"
+      printf 'rc=1\n' > "$EVIDENCE_DIR/f12p15-canonical.rc"
+      printf 'builder-startup=not-reached\nworkload-domain-transition=not-reached\npackage-manager-execution=not-reached\nimage-export=not-reached\nimage-configuration=not-reached\ncleanup=converged\n' > "$EVIDENCE_DIR/f12p15-canonical-stage-record.txt"
+      printf 'classified-result=measurement-defect (no workload process observed)\n' > "$EVIDENCE_DIR/f12p15-canonical-boundary-trace.txt"
+      printf 'ok\n' > "$EVIDENCE_DIR/canon.image-verified"
+      phase_s4_summarize
+      ;;
+    *) return 0 ;;
+  esac
+}
+HOOK
+  grep -aq 'BUILDER-STARTUP=UNRESOLVED' "$WORK/p15d-d3-ev/f12p15-verdict-table.txt" \
+    || { echo "D3: the unreached builder startup did not stay UNRESOLVED"; return 1; }
+  grep -aq 'IMAGE-CONTENT-VERIFICATION=UNRESOLVED' "$WORK/p15d-d3-ev/f12p15-verdict-table.txt" \
+    || { echo "D3: the unreached image verification did not stay UNRESOLVED"; return 1; }
+  grep -aq 'CANONICAL-BUILD-FUNCTIONALITY=FAIL' "$WORK/p15d-d3-ev/f12p15-verdict-table.txt" \
+    || { echo "D3: the localized negative was not recorded as FAIL"; return 1; }
+  return 0
+}
+
+# D4: the denial classification considers the COMPLETE audit record
+p15_d4_probe() {
+  p15_d_probe d4 <<'HOOK'
+run_phase() {
+  case "$1" in
+    s4)
+      printf 'type=SYSCALL msg=audit(1.1): avc:  denied  { open } for  pid=10 comm=apk path="/sbin/apk" scontext=system_u:system_r:docker_helper_builder_workload_t:s0:c1 tcontext=system_u:object_r:builder_state_t:s0:c1 tclass=file permissive=0\n' > "$EVIDENCE_DIR/d4-subject.txt"
+      printf 'type=SYSCALL msg=audit(1.2): avc:  denied  { getattr } for  pid=20 comm=runc scontext=system_u:system_r:container_runtime_t:s0 tcontext=system_u:object_r:docker_helper_builder_workload_t:s0:c1 tclass=dir permissive=0\n' > "$EVIDENCE_DIR/d4-target.txt"
+      printf 'type=SYSCALL msg=audit(1.3): avc:  denied  { read } for  pid=30 comm=other scontext=system_u:system_r:unconfined_t:s0 tcontext=system_u:object_r:var_lib_t:s0 tclass=file permissive=0\n' > "$EVIDENCE_DIR/d4-background.txt"
+      cat "$EVIDENCE_DIR/d4-subject.txt" "$EVIDENCE_DIR/d4-target.txt" "$EVIDENCE_DIR/d4-background.txt" > "$EVIDENCE_DIR/d4-audit.txt"
+      classify_denials_complete "$EVIDENCE_DIR/d4-audit.txt" "$EVIDENCE_DIR/d4-inventory.txt"
+      ;;
+    *) return 0 ;;
+  esac
+}
+HOOK
+  grep -aq 'as SUBJECT' "$WORK/p15d-d4-ev/d4-inventory.txt" \
+    || { echo "D4: the subject-sourced denial was not classified"; return 1; }
+  grep -aq 'tcontext=system_u:object_r:docker_helper_builder_workload_t' "$WORK/p15d-d4-ev/d4-inventory.txt" \
+    || { echo "D4: the tcontext-only row was dropped (the R3a scontext-only defect)"; return 1; }
+  grep -aq 'background' "$WORK/p15d-d4-ev/d4-inventory.txt" \
+    || { echo "D4: the background row was not classified"; return 1; }
+  return 0
+}
+
+# D5: an unattributed denial is never a confirmed property
+p15_d5_probe() {
+  p15_d_probe d5 <<'HOOK'
+run_phase() {
+  case "$1" in
+    s4)
+  expect_eq 'policyr.deny-again-gate1-refusal' 'refused' 'refused'
+  expect_eq 's4-policy-sha' 'ok' 'ok'
+  expect_eq 'cleanup.diagnostic-modules-unloaded' 'ok' 'ok'
+  expect_eq 'cleanup.pure-store-assertion' 'ok' 'ok'
+  expect_eq 'purge.new-type-subtrees-removed' '0' '0'
+      printf 'passed\n' > "$EVIDENCE_DIR/canonmcs-positive-control"
+      printf 'rc=1\n' > "$EVIDENCE_DIR/f12p15-canonical.rc"
+      printf 'builder-startup=reached\nworkload-domain-transition=reached\npackage-manager-execution=denied-at-exec\nimage-export=not-reached\nimage-configuration=not-reached\ncleanup=converged\n' > "$EVIDENCE_DIR/f12p15-canonical-stage-record.txt"
+      printf 'classified-result=placeholder\n' > "$EVIDENCE_DIR/f12p15-canonical-boundary-trace.txt"
+      printf 'ok\n' > "$EVIDENCE_DIR/canon.image-verified"
+      # the window holds ONLY a background (builder-side) denial
+      printf 'type=SYSCALL msg=audit(2.1): avc:  denied  { read } for  pid=40 comm=buildkitd scontext=system_u:system_r:container_runtime_t:s0 tcontext=system_u:object_r:var_lib_t:s0 tclass=file permissive=0\n' > "$EVIDENCE_DIR/f12p15-canonical-audit-since.txt"
+      boundary_analyze f12p15-canonical
+      phase_s4_summarize
+      ;;
+    *) return 0 ;;
+  esac
+}
+HOOK
+  grep -aq 'unattributed' "$WORK/p15d-d5-ev/f12p15-canonical-boundary-trace.txt" \
+    || { echo "D5: the background-only window was not classified unattributed"; return 1; }
+  grep -aq 'FUNCTIONAL-BOUNDARY-ATTRIBUTION=PASS' "$WORK/p15d-d5-ev/f12p15-verdict-table.txt" \
+    && { echo "D5: an unattributed denial read as a confirmed property"; return 1; }
+  grep -aq 'FUNCTIONAL-BOUNDARY-ATTRIBUTION=FAIL' "$WORK/p15d-d5-ev/f12p15-verdict-table.txt" \
+    || { echo "D5: the unattributed outcome did not fail the boundary verdict"; return 1; }
+  return 0
+}
+
+# D6: a missing raw audit capture fails closed (R14)
+p15_d6_probe() {
+  p15_d_probe d6 <<'HOOK'
+run_phase() {
+  case "$1" in
+    s4)
+  expect_eq 'policyr.deny-again-gate1-refusal' 'refused' 'refused'
+  expect_eq 's4-policy-sha' 'ok' 'ok'
+  expect_eq 'cleanup.diagnostic-modules-unloaded' 'ok' 'ok'
+  expect_eq 'cleanup.pure-store-assertion' 'ok' 'ok'
+  expect_eq 'purge.new-type-subtrees-removed' '0' '0'
+  printf 'curl-present-in-layers=1\nca-certificates-present-in-layers=1\nselinux-xattr-records=0\ntrusted-metadata-paths=0\nconfig-user=65534:65534 (expect 65534:65534)\n' > "$EVIDENCE_DIR/f12p15-canonical-img-verify.txt"
+  printf 'ok\n' > "$EVIDENCE_DIR/canon.image-verified"
+      printf 'builder-startup=reached\nworkload-domain-transition=reached\npackage-manager-execution=attempted\nimage-export=reached\nimage-configuration=verified-by-host\ncleanup=converged\n' > "$EVIDENCE_DIR/f12p15-canonical-stage-record.txt"
+      printf 'classified-result=success (no functional boundary)\n' > "$EVIDENCE_DIR/f12p15-canonical-boundary-trace.txt"
+      # NO f12p15-canonical-audit-since.txt at all
+      boundary_analyze f12p15-canonical
+      phase_s4_summarize
+      ;;
+    *) return 0 ;;
+  esac
+}
+HOOK
+  grep -aq 'bound.f12p15-canonical-raw-capture-present: .* MISMATCH' "$WORK/p15d-d6-ev/expectation-mismatches.txt" \
+    || { echo "D6: the missing raw capture did not fail the boundary gate"; return 1; }
+  grep -aq 'R14-EVIDENCE-COMPLETENESS=MISMATCH' "$WORK/p15d-d6-ev/f12p15-verdict-table.txt" \
+    || { echo "D6: the completeness verdict did not fail closed over the missing capture"; return 1; }
+  grep -aq 'R7-F12P15-VERDICT=FAILED' "$WORK/p15d-d6-ev/run.txt" \
+    || { echo "D6: the round did not fail closed over the missing raw capture"; return 1; }
+  return 0
+}
+
+run_case "D1[p15]-success-cannot-manufacture-unobserved-transition" p15_d1_probe
+run_case "D2[p15]-failed-positive-control-invalidates-comparison" p15_d2_probe
+run_case "D3[p15]-unreached-stays-unresolved" p15_d3_probe
+run_case "D4[p15]-complete-record-classification" p15_d4_probe
+run_case "D5[p15]-unattributed-denial-not-a-confirmed-property" p15_d5_probe
+run_case "D6[p15]-missing-raw-capture-fails-closed" p15_d6_probe
 
 if [ -n "$FAILED_CASES" ]; then
   echo "FAIL:$FAILED_CASES"

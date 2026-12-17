@@ -137,7 +137,7 @@ func TestF12P14AWiring(t *testing.T) {
 	o := string(orch)
 	for _, want := range []string{
 		"f12p14a) GUEST_SCRIPT='release-2.4-f12p14a-guest.sh' ;;",
-		"R7-F12P(6|6A|7|8|9|10|12|14|14A)-VERDICT",
+		"R7-F12P(6|6A|7|8|9|10|12|14|14A|14R3|15)-VERDICT",
 		"export F12P14A_EXPECTED_PP_SHA256=",
 		"export F12_REFERENCE_ENV=",
 		"export F12_REF_MANIFEST=",
@@ -214,6 +214,11 @@ func TestF12P14AHarnessSeedlistMatchesMandatoryGates(t *testing.T) {
 		t.Fatal("the harness does not run the F12-P14A suite")
 	}
 	send := strings.Index(h[sstart:], "if [ -n \"$FAILED_CASES\" ]; then")
+	// the F12-P15 suite follows: bound the extraction at the next
+	// suite block so the seed comparison covers only this suite
+	if next := strings.Index(h[sstart+1:], "\nrun_suite "); next >= 0 && next+1 < send {
+		send = next + 1
+	}
 	if send < 0 {
 		t.Fatal("the harness suite block is unterminated")
 	}

@@ -509,8 +509,19 @@ case "$R7_MODE" in
   # modulo the measured injected extras; 15 original verdicts plus 11
   # closure verdicts; NO new authority, NO permanent policy
   # integration, NO Release-GO UAT.
-  f12p14r3) GUEST_SCRIPT='release-2.4-f12p14r3-guest.sh' ;;
-  *) fail "unknown R7_MODE '$R7_MODE' (diag | mcs-audit | exeseal | bprime | p21a | p21b | p21c | p21d | p21e | p21e3 | p21e3probe | p21e3proc-sys | p21e3proc-file | p21e3proc-keys | p21e3diag-keys | mnb30 | mnb32 | mnb33 | mnb36 | mnb38 | mnb39 | mnb40a | mnb40b | mnb41 | f12p1 | f12p2 | f12p3 | f12p4 | f12p5 | f12p6 | f12p6a | f12p7 | f12p8 | f12p9 | f12p12 | f12p14 | f12p14a | f12p14r3)" ;;
+  # f12p15 = the R7-F12-P15 canonical BUILD functional boundary localization
+  # (SELinux consumer only): the accepted minimized R3 composition
+  # reconstructed and verified against R3/R3a, the accepted P14a
+  # reference-environment identity gate, the network-independent positive
+  # control run FIRST, then the ORIGINAL canonical consumer fixture
+  # (scripts/uat-blackbox.sh phase 6, byte-identical) through the real
+  # production chain with NO additional authority, the stage
+  # classification, the COMPLETE-record denial inventory (R13), the R14
+  # raw-capture digest and traceability chain, the attribution
+  # discipline, the post-canonical regression and the convergence purge,
+  # and byte-exact restoration with a two-product-module store
+  f12p15) GUEST_SCRIPT='release-2.4-f12p15-guest.sh' ;;
+  *) fail "unknown R7_MODE '$R7_MODE' (diag | mcs-audit | exeseal | bprime | p21a | p21b | p21c | p21d | p21e | p21e3 | p21e3probe | p21e3proc-sys | p21e3proc-file | p21e3proc-keys | p21e3diag-keys | mnb30 | mnb32 | mnb33 | mnb36 | mnb38 | mnb39 | mnb40a | mnb40b | mnb41 | f12p1 | f12p2 | f12p3 | f12p4 | f12p5 | f12p6 | f12p6a | f12p7 | f12p8 | f12p9 | f12p12 | f12p14 | f12p14a | f12p14r3 | f12p15)" ;;
 esac
 
 log()  { printf '%s %s\n' "$PREFIX" "$*"; }
@@ -595,7 +606,7 @@ if [ "$R7_MODE" = "f12p4" ] || [ "$R7_MODE" = "f12p5" ] || [ "$R7_MODE" = "f12p6
   # matrix (and the F12-P9 envelope renders).
   vm_scp "$SCRIPT_DIR/mnb39-probe.c" opc@127.0.0.1:/tmp/r7-diag/mnb39-probe.c
 fi
-if [ "$R7_MODE" = "f12p14" ] || [ "$R7_MODE" = "f12p14a" ] || [ "$R7_MODE" = "f12p14r3" ]; then
+if [ "$R7_MODE" = "f12p14" ] || [ "$R7_MODE" = "f12p14a" ] || [ "$R7_MODE" = "f12p14r3" ] || [ "$R7_MODE" = "f12p15" ]; then
   # The checked-in reference environment manifest rides along: the
   # guest's identity gate compares the live environment key-by-key
   # against it, and the restoration resolves ONLY from the pinned
@@ -697,7 +708,7 @@ if [ "$R7_MODE" = "f12p7" ]; then
   # the same re-entry budget.
   ATTEMPTS=8
 fi
-if [ "$R7_MODE" = "f12p8" ] || [ "$R7_MODE" = "f12p9" ] || [ "$R7_MODE" = "f12p10" ] || [ "$R7_MODE" = "f12p12" ] || [ "$R7_MODE" = "f12p14" ] || [ "$R7_MODE" = "f12p14a" ] || [ "$R7_MODE" = "f12p14r3" ]; then
+if [ "$R7_MODE" = "f12p8" ] || [ "$R7_MODE" = "f12p9" ] || [ "$R7_MODE" = "f12p10" ] || [ "$R7_MODE" = "f12p12" ] || [ "$R7_MODE" = "f12p14" ] || [ "$R7_MODE" = "f12p14a" ] || [ "$R7_MODE" = "f12p14r3" ] || [ "$R7_MODE" = "f12p15" ]; then
   # The initialization-closure / external-command round is five phases
   # behind one provisioning install; the observed boot-length
   # interruption gets the same re-entry budget.
@@ -760,6 +771,7 @@ export F12P12_EXPECTED_PP_SHA256="${F12P12_EXPECTED_PP_SHA256:-${F12P1_EXPECTED_
 export F12P14_EXPECTED_PP_SHA256="${F12P14_EXPECTED_PP_SHA256:-${F12P1_EXPECTED_PP_SHA256:-${MNB41_EXPECTED_PP_SHA256:-}}}"
 export F12P14A_EXPECTED_PP_SHA256="${F12P14A_EXPECTED_PP_SHA256:-${F12P1_EXPECTED_PP_SHA256:-${MNB41_EXPECTED_PP_SHA256:-}}}"
 export F12P14R3_EXPECTED_PP_SHA256="${F12P14R3_EXPECTED_PP_SHA256:-${F12P1_EXPECTED_PP_SHA256:-${MNB41_EXPECTED_PP_SHA256:-}}}"
+export F12P15_EXPECTED_PP_SHA256="${F12P15_EXPECTED_PP_SHA256:-${F12P1_EXPECTED_PP_SHA256:-${MNB41_EXPECTED_PP_SHA256:-}}}"
 # the F12P14A reference-environment contract: the guest's identity gate
 # reads the checked-in manifest (transferred to the guest above) and,
 # with restoration enabled, restores the accepted environment ONLY from
@@ -767,7 +779,7 @@ export F12P14R3_EXPECTED_PP_SHA256="${F12P14R3_EXPECTED_PP_SHA256:-${F12P1_EXPEC
 # a mismatched environment is rejected non-retriably (the gate protects
 # any F12P14A dispatch even without reference mode).
 export F12_REF_MANIFEST='/tmp/r7-diag/reference-env.manifest'
-export F12_REFERENCE_ENV=$( { [ "$R7_MODE" = f12p14 ] || [ "$R7_MODE" = f12p14a ] || [ "$R7_MODE" = f12p14r3 ]; } && echo 1 || echo 0 )
+export F12_REFERENCE_ENV=$( { [ "$R7_MODE" = f12p14 ] || [ "$R7_MODE" = f12p14a ] || [ "$R7_MODE" = f12p14r3 ] || [ "$R7_MODE" = f12p15 ]; } && echo 1 || echo 0 )
 bash /tmp/r7-diag/release-2.4-r7-diag-guest.sh
 RMT
   GUEST_RC=$?
@@ -1104,7 +1116,7 @@ RMT
         log "attempt $attempt produced no verdict (guest exit $GUEST_RC); retrying"
         ;;
     esac
-  elif [ "$R7_MODE" = "f12p6" ] || [ "$R7_MODE" = "f12p6a" ] || [ "$R7_MODE" = "f12p7" ] || [ "$R7_MODE" = "f12p8" ] || [ "$R7_MODE" = "f12p9" ] || [ "$R7_MODE" = "f12p10" ] || [ "$R7_MODE" = "f12p12" ] || [ "$R7_MODE" = "f12p14" ] || [ "$R7_MODE" = "f12p14a" ] || [ "$R7_MODE" = "f12p14r3" ]; then
+  elif [ "$R7_MODE" = "f12p6" ] || [ "$R7_MODE" = "f12p6a" ] || [ "$R7_MODE" = "f12p7" ] || [ "$R7_MODE" = "f12p8" ] || [ "$R7_MODE" = "f12p9" ] || [ "$R7_MODE" = "f12p10" ] || [ "$R7_MODE" = "f12p12" ] || [ "$R7_MODE" = "f12p14" ] || [ "$R7_MODE" = "f12p14a" ] || [ "$R7_MODE" = "f12p14r3" ] || [ "$R7_MODE" = "f12p15" ]; then
     # The F12P6/F12P6A/F12P7 verdict on the composed expectation
     # ledger. The retry policy (the single owner in
     # release-2.4-r7-diag-retry-policy.sh) distinguishes a COMPLETED
@@ -1115,7 +1127,7 @@ RMT
     # verdict: retry within the budget; a mid-phase boot interruption
     # never prints a verdict). Fail-closed semantics are preserved: a
     # terminal FAILED verdict still reports FAILED.
-    VERDICT="$(grep -aoE "R7-F12P(6|6A|7|8|9|10|12|14|14A)-VERDICT=(PASS|FAILED.*)" "$RUNNER_TEMP/r7-diag-guest.log" | tail -1 || true)"
+    VERDICT="$(grep -aoE "R7-F12P(6|6A|7|8|9|10|12|14|14A|14R3|15)-VERDICT=(PASS|FAILED.*)" "$RUNNER_TEMP/r7-diag-guest.log" | tail -1 || true)"
     DECISION="$(r7_diag_retry_decision "$VERDICT" "$attempt" "$ATTEMPTS" "$RUNNER_TEMP/r7-diag-guest.log")"
     case "$DECISION" in
       complete)
@@ -1192,8 +1204,8 @@ set -e
 # (Observed cost: the F12 loop terminated on a FAILED verdict but the
 # script fell through to exit 0, so the evidence upload masked the
 # negative diagnostic in a green job conclusion.)
-if [ "$R7_MODE" = "f12p6" ] || [ "$R7_MODE" = "f12p6a" ] || [ "$R7_MODE" = "f12p7" ] || [ "$R7_MODE" = "f12p8" ] || [ "$R7_MODE" = "f12p9" ] || [ "$R7_MODE" = "f12p10" ] || [ "$R7_MODE" = "f12p12" ] || [ "$R7_MODE" = "f12p14" ] || [ "$R7_MODE" = "f12p14a" ] || [ "$R7_MODE" = "f12p14r3" ]; then
-  FINAL_VERDICT="$(grep -aoE 'R7-F12P(6|6A|7|8|9|10|12|14|14A)-VERDICT=.*' "$RUNNER_TEMP/r7-diag-guest.log" | tail -1 || true)"
+if [ "$R7_MODE" = "f12p6" ] || [ "$R7_MODE" = "f12p6a" ] || [ "$R7_MODE" = "f12p7" ] || [ "$R7_MODE" = "f12p8" ] || [ "$R7_MODE" = "f12p9" ] || [ "$R7_MODE" = "f12p10" ] || [ "$R7_MODE" = "f12p12" ] || [ "$R7_MODE" = "f12p14" ] || [ "$R7_MODE" = "f12p14a" ] || [ "$R7_MODE" = "f12p14r3" ] || [ "$R7_MODE" = "f12p15" ]; then
+  FINAL_VERDICT="$(grep -aoE 'R7-F12P(6|6A|7|8|9|10|12|14|14A|14R3|15)-VERDICT=.*' "$RUNNER_TEMP/r7-diag-guest.log" | tail -1 || true)"
   case "$(r7_diag_final_exit "$FINAL_VERDICT")" in
     fail)
       log "F12 round verdict is a negative diagnostic; failing the job conclusion: $FINAL_VERDICT"
