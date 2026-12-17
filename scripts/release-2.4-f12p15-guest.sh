@@ -171,6 +171,13 @@ expect_eq() {
     if [ "$2" = "$3" ]; then echo MATCH; else echo MISMATCH; fi
   } >> "$MISMATCH_FILE"
 }
+expect_match() {
+  if [ "$2" = "0" ]; then
+    printf '%s: expected=present measured=absent MISMATCH\n' "$1" >> "$MISMATCH_FILE"
+  else
+    printf '%s: expected=present measured=present MATCH\n' "$1" >> "$MISMATCH_FILE"
+  fi
+}
 # expect_one_of: a gate whose measured value is legitimate only inside a
 # recorded set. Unlike expect_eq this cannot be satisfied by an
 # UNREACHED operation silently: the caller passes the expected value and
@@ -274,6 +281,12 @@ kv_cil() { printf '(allow docker_helper_buildkitd_t %s (key (view)))\n' "$WL_DOM
 ksp_cil() { printf '(allow docker_helper_buildkitd_t %s (key (setattr)))\n' "$WL_DOMAIN"; }
 fork_cil() { printf '(allow %s self (process (fork)))\n' "$WL_DOMAIN"; }
 selfch_cil() { printf '(allow %s self (fifo_file (read write)))\n' "$WL_DOMAIN"; }
+w7_cil() {
+  cat <<EOF
+(allow $WL_DOMAIN docker_helper_buildkitd_t (fd (use)))
+(allow $WL_DOMAIN docker_helper_buildkitd_t (fifo_file (read write)))
+EOF
+}
 null_cil() { printf '(allow %s null_device_t (chr_file (read write open)))\n' "$WL_DOMAIN"; }
 snaptype_cil() {
   cat <<EOF
@@ -895,10 +908,10 @@ phase_s1() {
     "$(case "$WROW_TEXT" in *':file '*open*read*) echo ok ;; *) echo "measured=$WROW_TEXT" ;; esac)"
   expect_eq 'comp.exec-family-absent-toward-trusted-type' '0' \
     "$({ sesearch --allow -s "$WL_DOMAIN" -t "$TRUSTED_T" "$POLICYPATH" 2>/dev/null || true; } \
-       | grep -acE 'entrypoint|execute|execute_no_trans|map')"
+       | { grep -acE 'entrypoint|execute|execute_no_trans|map' || true; })"
   expect_eq 'comp.no-dir-or-lnk-rows-toward-trusted-type' '0' \
     "$({ sesearch --allow -s "$WL_DOMAIN" -t "$TRUSTED_T" "$POLICYPATH" 2>/dev/null || true; } \
-       | grep -acE ':dir |:lnk_file ')"
+       | { grep -acE ':dir |:lnk_file ' || true; })"
   expect_eq 'comp.no-workload-rows-toward-snaproot' '0' \
     "$({ sesearch --allow -s "$WL_DOMAIN" -t "$SNAPROOT_T" "$POLICYPATH" 2>/dev/null || true; } | { grep -acE '^allow ' || true; })"
   expect_eq 'comp.content-plane-whitelist-intact' '5' \
