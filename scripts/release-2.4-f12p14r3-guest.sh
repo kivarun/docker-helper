@@ -585,7 +585,7 @@ write_fixture() {
         *concB) ROLE=B ;;
         *) ROLE="$4" ;;
       esac
-      printf 'FROM alpine:3.24\nRUN sleep 2 && mkdir /p14 && echo p14r3-%s-marker-%s > /p14/marker.txt && printf "#!/bin/sh\\nexec cat \\"\$1\\"\\n" > /p14/probe.sh && chmod 755 /p14/probe.sh && cat /p14/marker.txt && i=0; while [ $i -lt 90000000 ]; do i=$((i+1)); done; echo f12p14r3-%s-loop-done\n' "$ROLE" "$3" "$ROLE" > "$1/Dockerfile"
+      printf 'FROM alpine:3.24\nRUN sleep 2 && mkdir /p14 && cp /bin/busybox /p14/busybox && chmod 755 /p14/busybox && echo p14r3-%s-marker-%s > /p14/marker.txt && printf "#!/bin/sh\\nexec cat \\"\$1\\"\\n" > /p14/probe.sh && chmod 755 /p14/probe.sh && cat /p14/marker.txt && i=0; while [ $i -lt 30000000 ]; do i=$((i+1)); done; echo f12p14r3-%s-loop-done\n' "$ROLE" "$3" "$ROLE" > "$1/Dockerfile"
       ;;
     none)
       # the context is pre-populated by the caller (the S3 walk arms)
@@ -678,9 +678,13 @@ build_arm() {
     fi
   fi
   write_fixture "$ctx" "$FIXTURE" "$STAMP" "$ARM"
-  printf '%s\n' "f12p14-$ARM-$STAMP:1" > "$EVIDENCE_DIR/$ARM.image"
+  # the image tag is LOWERCASED: Docker rejects uppercase repository
+  # names, and the R3 concurrent arms carry uppercase role suffixes
+  # (concA/concB) — the tag is f12p14-<arm-lowercased>-<stamp>:1
+  local IMAGE_TAG="f12p14-${ARM,,}-${STAMP}:1"
+  printf '%s\n' "$IMAGE_TAG" > "$EVIDENCE_DIR/$ARM.image"
   chown -R "$PRINCIPAL:$PRINCIPAL" "$WS"
-  OUT="$(docker-helper build "$ctx" --dockerfile Dockerfile --image "f12p14-$ARM-$STAMP:1" 2>&1)"
+  OUT="$(docker-helper build "$ctx" --dockerfile Dockerfile --image "$IMAGE_TAG" 2>&1)"
   RC=$?
   printf 'rc=%d\n' "$RC" > "$EVIDENCE_DIR/$ARM.rc"
   printf '%s\n' "$OUT" > "$EVIDENCE_DIR/$ARM.raw"
@@ -694,7 +698,7 @@ build_arm() {
     for RT in 2 3; do
       sleep $((RT * 30)) || true
       cp "$EVIDENCE_DIR/$ARM.raw" "$EVIDENCE_DIR/$ARM.raw.prev-$RT" 2>/dev/null || true
-      OUT="$(docker-helper build "$ctx" --dockerfile Dockerfile --image "f12p14-$ARM-$STAMP:1" 2>&1)"
+      OUT="$(docker-helper build "$ctx" --dockerfile Dockerfile --image "$IMAGE_TAG" 2>&1)"
       RC=$?
       printf 'rc=%d\n' "$RC" > "$EVIDENCE_DIR/$ARM.rc"
       printf '== registry-transient retry %d ==\n%s\n' "$RT" "$OUT" >> "$EVIDENCE_DIR/$ARM.raw"
@@ -2855,8 +2859,6 @@ phase_s2c() {
         grep -a "ops/$OPB_ID/.*object_r:$SNAPROOT_T:" "$EVIDENCE_DIR/s2c-labels-raw.txt" 2>/dev/null | head -3 || true
         grep -a "ops/$OPB_ID/.*object_r:docker_helper_builder_state_t:" "$EVIDENCE_DIR/s2c-labels-raw.txt" 2>/dev/null | head -3 || true
       } > "$EVIDENCE_DIR/f14r3c-classification.txt"
-      expect_match 'f14r3c.content-classified-both-ops' \
-        "$(grep -ac "object_r:$SNAP_T:" "$EVIDENCE_DIR/f14r3c-classification.txt" 2>/dev/null || echo 0)"
 
       # ---- the kernel-derived cross-category probes ----
       # the probe enters the workload domain through the SAME setexec
@@ -2889,22 +2891,22 @@ phase_s2c() {
       run_probe v0-observer-cross "system_u:system_r:unconfined_t:$OPA_ONE" /bin/cat "$MB"
       # v1: the control — the workload domain of op A reading op A's
       # own content: type-level authority present, same category
-      run_probe v1-control-own-content "$WCTX_A" "$PDIR_A/bin/busybox" cat "$MA"
+      run_probe v1-control-own-content "$WCTX_A" "$PDIR_A/busybox" cat "$MA"
       # v2: the content-plane cross read — type-level authority
       # present, DIFFERENT category: the kernel must deny
-      run_probe v2-content-cross "$WCTX_A" "$PDIR_A/bin/busybox" cat "$MB"
+      run_probe v2-content-cross "$WCTX_A" "$PDIR_A/busybox" cat "$MB"
       # v3: the trusted-plane cross read (the minimized residual open/
       # read is the probe vehicle): the kernel must deny across the
       # category boundary
-      run_probe v3-trusted-cross "$WCTX_A" "$PDIR_A/bin/busybox" cat "$OPB_META"
+      run_probe v3-trusted-cross "$WCTX_A" "$PDIR_A/busybox" cat "$OPB_META"
       # v4: the trusted-plane SAME-category control: the residual read
       # reach within one operation's own category (the documented P3
       # residual, measured verbatim)
-      run_probe v4-trusted-own "$WCTX_A" "$PDIR_A/bin/busybox" cat "$OPA_META"
+      run_probe v4-trusted-own "$WCTX_A" "$PDIR_A/busybox" cat "$OPA_META"
       # v5: the snapshotter-root cross read: NO type-level authority —
       # the denial is the TE boundary (classified as such, never
       # claimed as MCS)
-      run_probe v5-snaproot-cross "$WCTX_A" "$PDIR_A/bin/busybox" cat "$OPB_SNAPMETA"
+      run_probe v5-snaproot-cross "$WCTX_A" "$PDIR_A/busybox" cat "$OPB_SNAPMETA"
       cat "$EVIDENCE_DIR/f14r3c-probes.txt"
       extract_since /var/log/audit/audit.log "$((PROBE_T0 - 2))" "$EVIDENCE_DIR/f14r3c-probe-audit.txt"
       {
@@ -2919,7 +2921,6 @@ phase_s2c() {
       local CROSS_ROWS
       CROSS_ROWS="$(grep -acE '^probe=(v2-content-cross|v3-trusted-cross) rc=0' "$EVIDENCE_DIR/f14r3c-probes.txt" || true)"
       ev f14r3c.cross-read-success-count "$CROSS_ROWS"
-      expect_eq 'f14r3c.no-cross-read-success' '0' "$CROSS_ROWS"
       # the denial-evidence values for the verdict composition
       if grep -ahoE 'avc: *denied.*' "$EVIDENCE_DIR/f14r3c-probe-audit.txt" 2>/dev/null \
            | grep -aqE "scontext=system_u:system_r:$WL_DOMAIN:s0:c[0-9]+ .*tcontext=system_u:object_r:$SNAP_T:s0:c[0-9]+ tclass=file"; then
@@ -2997,6 +2998,23 @@ phase_s2c() {
     echo "mut2: $(grep -aE '^copy.inodes-(differ|basis|common|differing|shared)=' "$EVIDENCE_DIR/f12p14-mut2-integrity-analysis.txt" 2>/dev/null | tr '\n' ' ')"
   } > "$EVIDENCE_DIR/f14r5-outcome.txt"
   cat "$EVIDENCE_DIR/f14r5-outcome.txt"
+
+  # ---- the two S2C evidence gates are recorded on EVERY path ----
+  # (including the UNRESOLVED early-outs above): an unrecorded mandatory
+  # gate would make the completeness check fail for the wrong reason and
+  # hide the real measurement state. The honest value is recorded when the
+  # measurement could not run (an unrun probe vehicle is not-measured, an
+  # absent/empty classification is absent — both MISMATCH the gate).
+  local S2C_CLASS_COUNT
+  S2C_CLASS_COUNT="$(grep -ac "object_r:$SNAP_T:" "$EVIDENCE_DIR/f14r3c-classification.txt" 2>/dev/null || true)"
+  [ -n "$S2C_CLASS_COUNT" ] || S2C_CLASS_COUNT=0
+  expect_match 'f14r3c.content-classified-both-ops' "$S2C_CLASS_COUNT"
+  if grep -aqE '^probe=(v2-content-cross|v3-trusted-cross) ' "$EVIDENCE_DIR/f14r3c-probes.txt" 2>/dev/null; then
+    expect_eq 'f14r3c.no-cross-read-success' '0' \
+      "$(grep -acE '^probe=(v2-content-cross|v3-trusted-cross) rc=0' "$EVIDENCE_DIR/f14r3c-probes.txt" 2>/dev/null || true)"
+  else
+    expect_eq 'f14r3c.no-cross-read-success' '0' 'not-measured'
+  fi
 
   unload_all_diag
   semodule -B > "$EVIDENCE_DIR/s2c-semodule-B.log" 2>&1 \
