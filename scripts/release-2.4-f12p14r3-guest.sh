@@ -2986,8 +2986,12 @@ phase_s2c() {
   # operation's dirs appear as stable non-active dirs — cross-operation
   # committed stability measured under concurrency)
   local OPA_ID_F OPB_ID_F SID
-  OPA_ID_F="$( { grep -aoE '/ops/op_[a-z0-9]+' "$EVIDENCE_DIR/$ARM-label-poller.txt" 2>/dev/null || true; } | sort -u | head -1)"
-  OPB_ID_F="$( { grep -aoE '/ops/op_[a-z0-9]+' "$EVIDENCE_DIR/$ARM-label-poller.txt" 2>/dev/null || true; } | sort -u | tail -1)"
+  # the per-op selector is the BARE operation id: the loop below builds the
+  # sampler filter "ops/$OPX/" and a filesystem-safe SID suffix from it, so
+  # the "/ops/" prefix the poller grep captures would corrupt both into
+  # "ops//ops/" and a SID containing a path separator (fatal under set -e)
+  OPA_ID_F="$({ grep -aoE '/ops/op_[a-z0-9]+' "$EVIDENCE_DIR/$ARM-label-poller.txt" 2>/dev/null || true; } | sort -u | head -1 | sed 's|^/ops/||')"
+  OPB_ID_F="$({ grep -aoE '/ops/op_[a-z0-9]+' "$EVIDENCE_DIR/$ARM-label-poller.txt" 2>/dev/null || true; } | sort -u | tail -1 | sed 's|^/ops/||')"
   for OPX in "$OPA_ID_F" "$OPB_ID_F"; do
     [ -n "$OPX" ] || continue
     SID="f12p14r3-conc-$(printf '%s' "$OPX" | cut -c4-8)"
