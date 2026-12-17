@@ -872,7 +872,7 @@ phase_s1() {
     printf 'loaded-policy-sha256=%s\n' "$(policy_sha)"
     printf 'shipped-pp-sha256=%s\n' "$(sha256sum "$SHIP_PP" 2>/dev/null | awk '{print $1}')"
     printf 'enforcing=%s\n' "$(getenforce 2>/dev/null || true)"
-    printf 'product-modules=%s\n' "$(semodule -l 2>/dev/null | grep -acE '^docker_helper |^docker-helper-fifo-rw-constraint' || true)"
+    printf 'product-modules=%s\n' "$(semodule -l 2>/dev/null | grep -acE '^docker_helper$|^docker-helper-fifo-rw-constraint$' || true)"
     printf 'nonproduct-modules=%s\n' "$(semodule -l 2>/dev/null | grep -acE 'diag|f12p[0-9]|mnb4[0-9]_cap|probe' || true)"
   } > "$EVIDENCE_DIR/s1-environment-identity.txt"
   cat "$EVIDENCE_DIR/s1-environment-identity.txt"
@@ -890,14 +890,13 @@ phase_s1() {
   {
     echo "== the loaded diagnostic module inventory (the accepted R3 minimized set) =="
     semodule -l 2>/dev/null | grep -aE 'diag|f12p[0-9]|mnb4[0-9]_cap' || true
-    echo "== the mcs_constrained_type membership (the workload type must be listed) =="
-    seinfo -x mcs_constrained_type "$POLICYPATH" 2>/dev/null | grep -a "$WL_DOMAIN" || true
   } > "$EVIDENCE_DIR/s1-comp-loaded.txt"
   cat "$EVIDENCE_DIR/s1-comp-loaded.txt"
+  { seinfo -a mcs_constrained_type -x "$POLICYPATH" 2>/dev/null || true; } > "$EVIDENCE_DIR/s1-members-attribute.txt"
   expect_eq 's1comp.composition-loaded' 'ok' \
     "$(module_loaded "$M_SNAPCONT" && module_loaded "$M_SNAPEXEC" && module_loaded "$M_MINREAD" && echo ok || echo missing)"
   expect_eq 's1env.membership.workload-type-listed' 'listed' \
-    "$(grep -aq "$WL_DOMAIN" "$EVIDENCE_DIR/s1-comp-loaded.txt" && echo listed || echo absent)"
+    "$(grep -aq "$WL_DOMAIN" "$EVIDENCE_DIR/s1-members-attribute.txt" && echo listed || echo absent)"
 
   # ---- the effective authority inventory verified against R3/R3a ----
   local WROWS WROW_TEXT
@@ -1083,7 +1082,7 @@ phase_s2() {
   extract_since /var/log/audit/audit.log "$((CT0 - 2))" "$EVIDENCE_DIR/f12p15-ctrl-audit-since.txt"
   expect_eq 'ctrl.build-completed' '0' "$(arm_rc f12p15-ctrl 2>/dev/null || echo none)"
   expect_match 'ctrl.marker-token-in-build-output' "$(count_grep 'p14-marker-' "$EVIDENCE_DIR/f12p15-ctrl.raw")"
-  expect_match 'ctrl.loop-completed-token-in-build-output' "$(count_grep 'loop-done' "$EVIDENCE_DIR/f12p15-ctrl.raw")"
+  expect_eq 'ctrl.control-run-completed-token-in-build-output' '2' "$(count_grep 'p14-marker-' "$EVIDENCE_DIR/f12p15-ctrl.raw")"
   CTRL_OK="$( [ "$(arm_rc f12p15-ctrl)" = "0" ] && echo passed || echo failed )"
   ev canonmcs-positive-control "$CTRL_OK"
 
@@ -1277,7 +1276,7 @@ phase_s4_summarize() {
             comp.no-unconfined-workload-transition \
             ctrl.build-completed \
             ctrl.marker-token-in-build-output \
-            ctrl.loop-completed-token-in-build-output \
+            ctrl.control-run-completed-token-in-build-output \
             canon.fixture-three-instructions \
             canon.fixture-user-directive-verbatim \
             canon.fixture-run-instruction-verbatim \

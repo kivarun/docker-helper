@@ -964,7 +964,7 @@ run_suite release-2.4-f12p15-guest.sh F12P15_ R7-F12P15 f12p15-verdict-table.txt
    comp.no-unconfined-workload-transition
    ctrl.build-completed
    ctrl.marker-token-in-build-output
-   ctrl.loop-completed-token-in-build-output
+   ctrl.control-run-completed-token-in-build-output
    canon.fixture-three-instructions
    canon.fixture-user-directive-verbatim
    canon.fixture-run-instruction-verbatim
