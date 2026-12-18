@@ -650,7 +650,7 @@ p17_resolv_restore() {
 trap 'p17_resolv_restore' EXIT
 p17_dns_responder_start() { # $1=forwarder-ip $2=answer-ip
   cat > "$STATE_DIR/p17-dnsd.py" <<PYDNS
-import socket, struct, sys, threading
+import socket, struct, sys, threading, time
 FWD_IP = sys.argv[1]
 ANS_IP = socket.inet_aton(sys.argv[2])
 SUFFIX = 'p17ctl.test'
@@ -685,19 +685,20 @@ def handle(data, addr):
         print('controlled-answer ' + name)
         sys.stdout.flush()
     else:
-        outcome = 'forwarded-ok'
+        outcome = 'forward-fail:unreachable'
         for attempt in (1, 2):
             try:
+                t0 = time.time()
                 f = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
                 f.settimeout(3.0)
                 f.sendto(data, (FWD_IP, 53))
                 r, _ = f.recvfrom(4096)
                 srv.sendto(r, addr)
-                outcome = 'forwarded-ok'
+                outcome = 'forwarded-ok rcode=%d ms=%d' % (r[3] & 0xF, int((time.time() - t0) * 1000))
                 break
             except Exception as exc:
                 outcome = 'forward-fail:' + repr(exc)
-        print('query ' + name + ' qtype=' + str(qtype) + ' ' + outcome)
+        print('%.3f query %s qtype=%d %s' % (time.time(), name, qtype, outcome))
         sys.stdout.flush()
 sys.stderr.write('p17-dnsd ready\n')
 sys.stderr.flush()
@@ -1093,6 +1094,15 @@ build_arm() {
   date +%s > "$EVIDENCE_DIR/$ARM.tend"
   printf 'rc=%d\n' "$RC" > "$EVIDENCE_DIR/$ARM.rc"
   printf '%s\n' "$OUT" > "$EVIDENCE_DIR/$ARM.raw"
+  # the dnsd's query log is append-only across all arms; the per-arm
+  # line delta attributes the resolver traffic to the arm window
+  if [ -f "$EVIDENCE_DIR/p17-dnsd.log" ]; then
+    local DNOW DPREV
+    DNOW="$(wc -l < "$EVIDENCE_DIR/p17-dnsd.log" 2>/dev/null || echo 0)"
+    DPREV="$(cat "$STATE_DIR/dnsd-lines" 2>/dev/null || echo 0)"
+    printf 'dnsd-lines-delta=%d\n' "$((DNOW - DPREV))" > "$EVIDENCE_DIR/$ARM.dnsd-delta"
+    printf '%s\n' "$DNOW" > "$STATE_DIR/dnsd-lines"
+  fi
   # the accepted single retry-policy owner: a registry resolve failure
   # is infrastructure, not a diagnostic result; the same arm re-runs up
   # to two more times with a backoff and both outcomes are recorded
@@ -1700,6 +1710,7 @@ CANONEOF
     # is the LAST command's, and head always succeeds) and then prints
     # the captured output through head
     echo "RUN (out=\$(nslookup $P17_CTL_NAME 2>&1); echo DNS-RC=\$?; printf '%s\\n' \"\$out\" | head -3; grep -q ${P17_BRIDGE_IP} /tmp/dns-check 2>/dev/null || printf '%s\\n' \"\$out\" > /tmp/dns-check; grep -q ${P17_BRIDGE_IP} /tmp/dns-check && echo DNS-ANSWER=controlled || echo DNS-ANSWER=missing) || true"
+    echo "RUN (out=\$(nslookup dl-cdn.alpinelinux.org 2>&1); echo REALNS-RC=\$?; printf '%s\\n' \"\$out\" | head -3) || true"
     echo "RUN (out=\$(cat /etc/resolv.conf 2>&1); echo RESOLV-RC=\$?; printf '%s\\n' \"\$out\" | head -3) || true"
     echo "RUN (out=\$(stat -c %C /etc/resolv.conf 2>&1); echo RESOLVL-RC=\$?; printf '%s\\n' \"\$out\" | head -1) || true"
     echo "RUN (out=\$(wget -T 3 -q -O- http://127.0.0.1:$P17_LOOP_PORT/observer.txt 2>&1); echo LOOP-RC=\$?; printf '%s\\n' \"\$out\" | head -2) || true"
@@ -1719,6 +1730,15 @@ CANONEOF
   p17_netns_poller_start
 
   # ---- the attribution ladder ----
+  # the rung arms resolve the repository through the ORIGINAL resolver
+  # path (the VM's own fast path, proven by every package install in
+  # this round): dispatches 9-14 showed the container's DNS queries are
+  # mostly lost or answered too late when the dnsd sits in the path,
+  # which starved the ladder of attributable rows even with the socket
+  # rows granted. The switch returns ONLY around the probe arm, whose
+  # controlled-name resolution needs the responder in the path.
+  p17_resolv_restore
+  ev r18-resolv-restored-before-ladder 'the rung arms use the original resolver path; the switch returns around the probe arm'
   wlnet_reset
   local RUNG=0 LADDER_DONE=0 LADDER_CONFLICT=0 LADDER_STALL=0 FINAL_ARM=''
   {
@@ -1859,6 +1879,8 @@ CANONEOF
 
   # ---- the DNS/R18 + isolation probe arm (post-ladder) ----
   build_arm f12p17-probe probe
+  p17_resolv_restore
+  ev r18-resolv-restored-after-probe 'the probe arm ran in the switched window; the resolver is restored before the isolation/cross-op arms'
   local PT0
   PT0="$(cat "$EVIDENCE_DIR/f12p17-probe.t0" 2>/dev/null || date +%s)"
   extract_since /var/log/audit/audit.log "$((PT0 - 2))" "$EVIDENCE_DIR/f12p17-probe-audit-since.txt"
