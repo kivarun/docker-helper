@@ -464,6 +464,16 @@ wlnet_load() {
   module_loaded "$V_MIN" || fail 'wlnet_load: the workload type module is not loaded'
   [ -s "$WLNET_CIL" ] || fail 'wlnet_load: the ladder CIL is empty'
   write_cil_module "$M_WLNET" "$(cat "$WLNET_CIL")"
+  if ! module_loaded "$M_WLNET"; then
+    # under the audit-storm load the module-listing query itself can
+    # fail with an empty store view; re-verify once, then re-load once,
+    # before failing the round
+    if ! module_loaded "$M_WLNET"; then
+      sleep 2
+      write_cil_module "$M_WLNET" "$(cat "$WLNET_CIL")"
+    fi
+  fi
+  module_loaded "$M_WLNET" || fail 'wlnet_load: the ladder module is not listed after load (retried)'
 }
 wlnet_unload() {
   if module_loaded "$M_WLNET"; then unload_verified "$M_WLNET"; fi
