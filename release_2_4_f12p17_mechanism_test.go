@@ -155,10 +155,13 @@ func TestF12P17LadderAuthorityContract(t *testing.T) {
 	if !strings.Contains(s, "P17_LADDER_CLASSES='udp_socket tcp_socket'") {
 		t.Fatal("the ladder class allowlist is missing or changed")
 	}
-	// the conflict stop: a denied withheld permission must stop the
-	// ladder, never be granted
-	if !strings.Contains(s, "CONFLICT: a measured workload denial requests a withheld listener/listen-permission") {
-		t.Fatal("the withheld-permission conflict stop is missing")
+	// the conflict stops: a listener-authority request (or a port-
+	// binding-sense bind) must stop the ladder, never be granted
+	if !strings.Contains(s, "CONFLICT: a measured workload denial requests withheld listener authority") {
+		t.Fatal("the listener-permission conflict stop is missing")
+	}
+	if !strings.Contains(s, "CONFLICT: a measured workload bind denial names a non-self target") {
+		t.Fatal("the port-binding-sense conflict stop is missing")
 	}
 	// the grant paths only ever emit the workload subject
 	for _, want := range []string{
