@@ -696,7 +696,9 @@ def compact_reply(q, up):
     # larger than 512 bytes or with the truncation bit set (the runner
     # resolver's DNSSEC/large answers starve the apk's DNS exactly that
     # way). This proxy answers with a minimal, always-small reply: the
-    # question verbatim plus the first kept A/AAAA/CNAME records.
+    # question verbatim plus the first kept A/AAAA/CNAME records, with
+    # ANCOUNT matching the record count (resolvers honor ANCOUNT and
+    # silently ignore any records beyond it).
     try:
         name, off = parse_name(up, 12)
         off += 4
@@ -704,8 +706,7 @@ def compact_reply(q, up):
         ancount = struct.unpack('>H', up[6:8])[0]
         if rcode != 0 or ancount == 0:
             return None
-        out = q[:2] + b'\x81\x80' + q[4:6] + b'\x00\x01\x00\x00\x00\x00'
-        out += up[12:off]
+        body = b''
         kept = 0
         i = off
         while i + 10 <= len(up) and kept < 6:
@@ -713,12 +714,12 @@ def compact_reply(q, up):
             typ, cls, ttl, rdlen = struct.unpack('>HHIH', up[noff:noff + 10])
             rd = up[noff + 10:noff + 10 + rdlen]
             if typ in (1, 5, 28):
-                out += enc_name(rn) + struct.pack('>HHIH', typ, cls, ttl, len(rd)) + rd
+                body += enc_name(rn) + struct.pack('>HHIH', typ, cls, ttl, len(rd)) + rd
                 kept += 1
             i = noff + 10 + rdlen
         if kept == 0:
             return None
-        return out
+        return q[:2] + b'\x81\x80' + q[4:6] + struct.pack('>H', kept) + b'\x00\x00\x00\x00' + up[12:off] + body
     except Exception:
         return None
 
