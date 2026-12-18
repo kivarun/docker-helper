@@ -1315,10 +1315,6 @@ phase_p0() {
   # best-effort runtime noise management: widen the kernel audit backlog
   # so the builder's denial bursts cannot drop the round's attribution
   # rows (audit runtime state only; not part of the reference identity)
-  { seinfo -a mcs_constrained_type -x "$POLICYPATH" 2>/dev/null || true; } \
-    | sed 's/^[[:space:]]*//' | { grep -aE '_t$' || true; } | sort \
-    > "$STATE_DIR/p0-members-attribute-sorted.txt" || true
-  cp "$STATE_DIR/p0-members-attribute-sorted.txt" "$EVIDENCE_DIR/p0-members-attribute-sorted.txt" 2>/dev/null || true
   if command -v auditctl >/dev/null 2>&1; then
     AUDIT_B0="$( { auditctl -s 2>/dev/null || true; } | grep -aoE 'backlog_limit [0-9]+' | awk '{print $2}' | head -1)"
     auditctl -b 32768 >/dev/null 2>&1 || auditctl -b 16384 >/dev/null 2>&1 || true
@@ -1379,6 +1375,15 @@ phase_p0() {
   expect_eq 'p0.no-permanent-key-authority-toward-workload' '0' "$PA_ROWS"
   ev p0-policy-sha "$(policy_sha)"
   printf '%s\n' "$(policy_sha)" > "$STATE_DIR/policy-sha-base"
+  # the membership baseline must render the SAME policy state the arms
+  # restore to: the installed policy sha recorded above (an early render
+  # would read the pre-install policy and miss the product types, which
+  # are mcs_constrained — dispatch 20's membership invariant mismatched
+  # exactly on those six product types)
+  { seinfo -a mcs_constrained_type -x "$POLICYPATH" 2>/dev/null || true; } \
+    | sed 's/^[[:space:]]*//' | { grep -aE '_t$' || true; } | sort \
+    > "$STATE_DIR/p0-members-attribute-sorted.txt" || true
+  cp "$STATE_DIR/p0-members-attribute-sorted.txt" "$EVIDENCE_DIR/p0-members-attribute-sorted.txt" 2>/dev/null || true
   {
     uname -a
     printf 'kernel.release=%s\n' "$(uname -r)"
@@ -1762,14 +1767,14 @@ phase_s2() {
   ev dns-forward-host-probe "address=${DNSFWD:-unresolved}"
   # the loopback listener's own positive control
   local LCURL RCURL MGURL MGUURL
-  LCURL="$( { curl -fsS -m 5 "http://127.0.0.1:$P17_LOOP_PORT/observer.txt" || true; } | head -1)"
+  LCURL="$( { curl --noproxy "*" -fsS -m 5 "http://127.0.0.1:$P17_LOOP_PORT/observer.txt" || true; } | head -1)"
   expect_eq 'iso.loopback-listener-host-positive' 'p17-host-observer-token' "$LCURL"
-  RCURL="$( { curl -fsS -m 5 "http://${P17_BRIDGE_IP:-$P17_PRIMARY_IP}:$P17_HOSTIP_PORT/observer.txt" || true; } | head -1)"
+  RCURL="$( { curl --noproxy "*" -fsS -m 5 "http://${P17_BRIDGE_IP:-$P17_PRIMARY_IP}:$P17_HOSTIP_PORT/observer.txt" || true; } | head -1)"
   expect_eq 'iso.hostip-listener-host-positive' 'p17-host-observer-token' "$RCURL"
-  MGURL="$( { curl -fsS -m 5 "http://127.0.0.1:52375/health" || true; } | head -c 40)"
+  MGURL="$( { curl --noproxy "*" -fsS -m 5 "http://127.0.0.1:52375/health" || true; } | head -c 40)"
   ev p17-mgmt-tcp-host-probe "$MGURL"
   expect_match 'iso.mgmt-tcp-endpoint-host-positive' "$( [ -n "$MGURL" ] && echo 1 || echo 0 )"
-  MGUURL="$( { curl -fsS -m 5 --unix-socket /run/docker-helper/docker-helper.sock "http://localhost/health" || true; } | head -c 40)"
+  MGUURL="$( { curl --noproxy "*" -fsS -m 5 --unix-socket /run/docker-helper/docker-helper.sock "http://localhost/health" || true; } | head -c 40)"
   ev p17-mgmt-unix-host-probe "$MGUURL"
   expect_match 'iso.mgmt-unix-endpoint-host-positive' "$( [ -n "$MGUURL" ] && echo 1 || echo 0 )"
   local LOOP_HITS0
@@ -2102,6 +2107,11 @@ CANONEOF
   ev r18.mgmt-unix-socket-probe-rc "$SOCKVAL"
 
   # ---- the cross-operation isolation arms (two concurrent builds) ----
+  # the product's admission ceiling admits at most TWO concurrent
+  # builds (HTTP 429 capacity_unavailable beyond it), so the arms run
+  # as two waves of exactly two concurrent builds: the canonical pair
+  # first, then the sleeping p14mut pair whose multi-second RUN steps
+  # give the overlap sampler its windows
   say 'S2: the cross-operation isolation arms (two concurrent builds)'
   : > "$EVIDENCE_DIR/p17-netns-observations.txt"
   : > "$EVIDENCE_DIR/p17-overlap-observations.txt"
@@ -2110,15 +2120,12 @@ CANONEOF
   local CONCA_PID=$!
   build_arm f12p17-concB f12canon &
   local CONCB_PID=$!
-  # the canonical pair's workload processes live under a second (the
-  # fast cached fetch); the p14mut pair's RUN steps sleep, giving the
-  # overlap sampler a multi-second window per workload process
+  wait "$CONCA_PID" || true
+  wait "$CONCB_PID" || true
   build_arm f12p17-isoA p14mut &
   local ISOA_PID=$!
   build_arm f12p17-isoB p14mut &
   local ISOB_PID=$!
-  wait "$CONCA_PID" || true
-  wait "$CONCB_PID" || true
   wait "$ISOA_PID" || true
   wait "$ISOB_PID" || true
   p17_pollers_stop
