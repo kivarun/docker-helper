@@ -652,10 +652,10 @@ import socket, struct, sys, threading, time
 FWD_IP = sys.argv[1]
 ANS_IP = socket.inet_aton(sys.argv[2])
 SUFFIX = 'p17ctl.test'
+CACHE = {}
+CACHE_TTL = 300
 
 def parse_name(data, off):
-    # full label parsing WITH compression-pointer support (the upstream
-    # reply's answer names are routinely compressed)
     labels = []
     end = off
     jumped = False
@@ -689,37 +689,30 @@ def enc_name(name):
         out += bytes([len(lab)]) + lab.encode('latin1')
     return out + b'\x00'
 
-def compact_reply(q, up):
-    # musl's stub resolver is UDP-only, sends no EDNS, and drops replies
-    # larger than 512 bytes or with the truncation bit set (the runner
-    # resolver's DNSSEC/large answers starve the apk's DNS exactly that
-    # way). This proxy answers with a minimal, always-small reply: the
-    # question verbatim plus the first kept A/AAAA/CNAME records, with
-    # ANCOUNT matching the record count (resolvers honor ANCOUNT and
-    # silently ignore any records beyond it).
-    try:
-        name, off = parse_name(up, 12)
-        off += 4
-        rcode = up[3] & 0xF
-        ancount = struct.unpack('>H', up[6:8])[0]
-        if rcode != 0 or ancount == 0:
-            return None
-        body = b''
-        kept = 0
-        i = off
-        while i + 10 <= len(up) and kept < 6:
-            rn, noff = parse_name(up, i)
-            typ, cls, ttl, rdlen = struct.unpack('>HHIH', up[noff:noff + 10])
-            rd = up[noff + 10:noff + 10 + rdlen]
-            if typ in (1, 5, 28):
-                body += enc_name(rn) + struct.pack('>HHIH', typ, cls, ttl, len(rd)) + rd
-                kept += 1
-            i = noff + 10 + rdlen
-        if kept == 0:
-            return None
-        return q[:2] + b'\x81\x80' + q[4:6] + struct.pack('>H', kept) + b'\x00\x00\x00\x00' + up[12:off] + body
-    except Exception:
-        return None
+def extract_rrs(up):
+    # returns (question_end, rcode, kept A/AAAA/CNAME records)
+    name, off = parse_name(up, 12)
+    off += 4
+    rcode = up[3] & 0xF
+    ancount = struct.unpack('>H', up[6:8])[0]
+    rrs = []
+    i = off
+    while i + 10 <= len(up) and len(rrs) < 6:
+        rn, noff = parse_name(up, i)
+        typ, cls, ttl, rdlen = struct.unpack('>HHIH', up[noff:noff + 10])
+        rd = up[noff + 10:noff + 10 + rdlen]
+        if typ in (1, 5, 28):
+            rrs.append((rn, typ, cls, ttl, rd))
+        i = noff + 10 + rdlen
+    return off, rcode, rrs
+
+def render(query, qend, rrs):
+    # minimal, always-small reply: the container query's id and question
+    # verbatim plus the kept records, with ANCOUNT matching the count
+    body = b''
+    for rn, typ, cls, ttl, rd in rrs:
+        body += enc_name(rn) + struct.pack('>HHIH', typ, cls, ttl, len(rd)) + rd
+    return query[:2] + b'\x81\x80' + query[4:6] + struct.pack('>H', len(rrs)) + b'\x00\x00\x00\x00' + query[12:qend] + body
 
 def handle(data, addr):
     if len(data) < 12:
@@ -729,10 +722,11 @@ def handle(data, addr):
         qtype = struct.unpack('>H', data[off:off + 2])[0]
     except Exception:
         return
+    qend = off + 4
     if name.endswith(SUFFIX):
         if qtype == 1:
             resp = data[:2] + b'\x85\x80' + data[4:6] + b'\x00\x01\x00\x00\x00\x00'
-            resp += data[12:off + 4]
+            resp += data[12:qend]
             resp += b'\xc0\x0c' + b'\x00\x01' + b'\x00\x01' + struct.pack('>I', 30) + b'\x00\x04' + ANS_IP
             try:
                 srv.sendto(resp, addr)
@@ -744,7 +738,7 @@ def handle(data, addr):
             # AAAA; forwarding it would return the upstream's NXDOMAIN
             # (or silence) and starve clients that wait for both replies
             resp = data[:2] + b'\x81\x80' + data[4:6] + b'\x00\x00\x00\x00\x00\x00'
-            resp += data[12:off + 4]
+            resp += data[12:qend]
             try:
                 srv.sendto(resp, addr)
             except Exception as exc:
@@ -753,30 +747,44 @@ def handle(data, addr):
         else:
             return
         sys.stdout.flush()
-    else:
-        outcome = 'forward-fail:unreachable'
-        comp = None
-        for attempt in (1, 2):
-            try:
-                t0 = time.time()
-                f = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-                f.settimeout(3.0)
-                f.sendto(data, (FWD_IP, 53))
-                r, _ = f.recvfrom(8192)
-                comp = compact_reply(data, r)
-                outcome = 'forwarded-ok rcode=%d len=%d ms=%d comp=%d' % (
-                    r[3] & 0xF, len(r), int((time.time() - t0) * 1000),
-                    0 if comp is None else len(comp))
-                break
-            except Exception as exc:
-                outcome = 'forward-fail:' + repr(exc)
-        if comp is not None:
-            try:
-                srv.sendto(comp, addr)
-            except Exception as exc:
-                outcome += ' reply-fail:' + repr(exc)
-        print('%.3f query %s qtype=%d %s from=%s' % (time.time(), name, qtype, outcome, addr))
+        return
+    # the caching forwarder: musl's stub resolver gives each lookup a
+    # single 5s window, while the upstream's cold lookups measured
+    # >3s (dispatch 21: the retry after the 3s timeout returned in
+    # 0ms) — so the dnsd answers every later lookup from its own cache
+    # in well under a millisecond (the first arm warms it)
+    key = (name.lower(), qtype)
+    now = time.time()
+    hit = CACHE.get(key)
+    if hit and hit[0] > now:
+        try:
+            srv.sendto(render(data, qend, hit[1]), addr)
+        except Exception as exc:
+            print('cache-reply-fail ' + repr(exc) + ' to=' + repr(addr))
+        print('%.3f cache-hit %s qtype=%d n=%d' % (now, name, qtype, len(hit[1])))
         sys.stdout.flush()
+        return
+    outcome = 'forward-fail:unreachable'
+    sent = False
+    for attempt in (1, 2):
+        try:
+            t0 = time.time()
+            f = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            f.settimeout(3.0)
+            f.sendto(data, (FWD_IP, 53))
+            r, _ = f.recvfrom(8192)
+            roff, rcode, rrs = extract_rrs(r)
+            outcome = 'forwarded-ok rcode=%d len=%d ms=%d n=%d' % (
+                rcode, len(r), int((time.time() - t0) * 1000), len(rrs))
+            if rcode == 0 and rrs:
+                CACHE[key] = (time.time() + CACHE_TTL, rrs)
+                srv.sendto(render(data, qend, rrs), addr)
+                sent = True
+            break
+        except Exception as exc:
+            outcome = 'forward-fail:' + repr(exc)
+    print('%.3f query %s qtype=%d %s sent=%d from=%s' % (time.time(), name, qtype, outcome, sent, addr))
+    sys.stdout.flush()
 
 srv = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 srv.bind(('127.0.0.1', 53))
