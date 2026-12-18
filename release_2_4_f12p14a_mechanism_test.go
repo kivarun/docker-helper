@@ -137,7 +137,7 @@ func TestF12P14AWiring(t *testing.T) {
 	o := string(orch)
 	for _, want := range []string{
 		"f12p14a) GUEST_SCRIPT='release-2.4-f12p14a-guest.sh' ;;",
-		"R7-F12P(6|6A|7|8|9|10|12|14|14A|14R3|15)-VERDICT",
+		"R7-F12P(6|6A|7|8|9|10|12|14|14A|14R3|15|17)-VERDICT",
 		"export F12P14A_EXPECTED_PP_SHA256=",
 		"export F12_REFERENCE_ENV=",
 		"export F12_REF_MANIFEST=",

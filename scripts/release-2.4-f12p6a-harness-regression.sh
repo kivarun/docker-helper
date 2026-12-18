@@ -44,6 +44,7 @@ export F12P12_EXPECTED_PP_SHA256=n/a
 export F12P14_EXPECTED_PP_SHA256=n/a
 export F12P14A_EXPECTED_PP_SHA256=n/a
 export F12P15_EXPECTED_PP_SHA256=n/a
+export F12P17_EXPECTED_PP_SHA256=n/a
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 WORK="$(mktemp -d /tmp/f12-harness-regression.XXXXXX)"
 if [ -n "${F12_KEEP_WORK:-}" ]; then
@@ -1226,6 +1227,127 @@ run_case "D4[p15]-complete-record-classification" p15_d4_probe
 run_case "D5[p15]-unattributed-denial-not-a-confirmed-property" p15_d5_probe
 run_case "D6[p15]-missing-raw-capture-fails-closed" p15_d6_probe
 
+# ======================= f12p17 suite =======================
+# The P17 workload client-network ladder round. The suite identity
+# mirror test extracts the mandatory gate list from the guest script,
+# so the seedlist below is kept in lockstep with phase_s4_summarize.
+# As in every suite the stage4 stages ONLY the closure gates and the
+# VALUE EVIDENCE the verdict composition reads; the mandatory-evidence
+# completeness gate stays real (C4 fails closed over the un-emitted
+# per-phase gates).
+run_suite release-2.4-f12p17-guest.sh F12P17_ R7-F12P17 f12p17-verdict-table.txt \
+' \
+   p0.candidate-sha-matches \
+   p0.pp-digest-matches-accepted \
+   p0.reference-manifest-complete \
+   p0.repo-provenance-verified \
+   p0.reference-identity-gate-recorded \
+   p0.product-and-constraint-modules-present \
+   p0.enforcing \
+   p0.no-permanent-key-authority-toward-workload \
+   s1env.kernel-release-recorded \
+   s1env.pp-digest-matches-accepted \
+   s1env.enforcing \
+   s1env.two-product-modules \
+   s1env.reference-policy-sha \
+   s1env.membership.workload-type-listed \
+   s1comp.composition-loaded \
+   comp.minimized-single-file-row \
+   comp.minimized-row-is-open-read-file-only \
+   comp.exec-family-absent-toward-trusted-type \
+   comp.no-dir-or-lnk-rows-toward-trusted-type \
+   comp.no-workload-rows-toward-snaproot \
+   comp.content-plane-whitelist-intact \
+   comp.buildkitd-content-execute-row-exactly-one \
+   comp.no-workload-securityt-authority \
+   comp.transition-contract-present \
+   comp.no-unconfined-workload-transition \
+   baseline.build-failed-under-pure-composition \
+   baseline.workload-denials-captured \
+   baseline.socket-class-workload-denial-present \
+   baseline.policy-sha-still-base \
+   s1net.authority-delta-empty-recorded \
+   s1net.wlnet-module-not-loaded-at-baseline \
+   ctrl.build-completed \
+   ctrl.marker-token-in-build-output \
+   ctrl.control-run-completed-token-in-build-output \
+   iso.loopback-listener-host-positive \
+   iso.hostip-listener-host-positive \
+   iso.mgmt-tcp-endpoint-host-positive \
+   iso.mgmt-unix-endpoint-host-positive \
+   iso.loopback-listener-hit-count-baseline \
+   dns.controlled-responder-host-positive \
+   canon.fixture-three-instructions \
+   canon.fixture-user-directive-verbatim \
+   canon.fixture-run-instruction-verbatim \
+   canon.build-outcome-recorded \
+   canon.stage-classification-recorded \
+   canon.boundary-classification-recorded \
+   canon.mcs-trace-recorded \
+   canon.policy-sha-unchanged-across-arms \
+   canon.positive-control-recorded \
+   probe.reached-run-stage \
+   dns.controlled-name-resolved \
+   dns.controlled-answer-in-output \
+   r18.resolv-conf-readable \
+   r18.resolv-provenance-recorded \
+   r18.resolv-restored-post-phase \
+   r18.oci-namespace-recorded \
+   ladder.attribution-completed-or-conflict-or-stall \
+   ladder.no-forbidden-permission-rows \
+   ladder.no-forbidden-classes \
+   ladder.rows-only-workload-subject \
+   ladder.module-loaded-at-final \
+   ladder.image-verification-attempted \
+   iso.egress-host-interface-reachable \
+   iso.host-loopback-unreachable \
+   iso.mgmt-plane-unreachable \
+   iso.gateway-loopback-unreachable \
+   iso.loopback-listener-no-build-traffic \
+   iso.inbound-listen-refused \
+   iso.inbound-listen-denial-recorded \
+   iso.crossop-both-builds-completed \
+   iso.crossop-concatenate-markers-observed \
+   iso.crossop-distinct-netns-identities \
+   iso.crossop-categories-recorded \
+   iso.crossop-categories-distinct \
+   withdraw.build-failed \
+   withdraw.boundary-denial-returned \
+   wlnet.module-absent-before-withdrawal \
+   restore-control.module-reloaded \
+   restore-control.granted-rows-unchanged \
+   restore-control.build-completed \
+   restore-control.package-stage-marker \
+   reg.build-completed \
+   reg.marker-token-in-build-output \
+   reg.minimized-single-file-row \
+   reg.content-plane-whitelist-intact \
+   reg.no-workload-securityt-authority \
+   reg.transition-contract-present \
+   reg.composition-unchanged-recorded \
+   purge.new-type-subtrees-removed \
+   s3-policy-sha-restored \
+   policyr.deny-again-gate1-refusal \
+   policyr.deny-again-socket-boundary-persists \
+   cleanup.diagnostic-modules-unloaded \
+   cleanup.pure-store-assertion \
+   cleanup.no-workload-socket-authority \
+   s4.fifo-constraint-recognized \
+   s4.mcs-membership-unchanged \
+   s4-policy-sha
+' \
+  '
+  printf "f12p17-rung1\n" > "$STATE_DIR/final-arm.txt";
+  printf "ok\n" > "$STATE_DIR/sufficiency";
+  printf "rc=0\n" > "$EVIDENCE_DIR/f12p17-rung1.rc";
+  printf "builder-startup=reached\nworkload-domain-transition=reached-by-audit\npackage-manager-execution=attempted\npackage-resolution-retrieval=observed\npackage-installation=observed\nimage-export=observed\nimage-configuration=verified-by-host\ncleanup=converged\n" > "$EVIDENCE_DIR/f12p17-rung1-stage-record.txt";
+  printf "curl-present-in-layers=1\nca-certificates-present-in-layers=1\nselinux-xattr-records=0\ntrusted-metadata-paths=0\nconfig-user=65534:65534 (expect 65534:65534)\n" > "$EVIDENCE_DIR/f12p17-rung1-img-verify.txt";
+  printf "ok\n" > "$EVIDENCE_DIR/ladder.image-verified";
+  printf "0\n" > "$EVIDENCE_DIR/iso-egress-positive";
+expect_eq 'policyr.deny-again-gate1-refusal' 'refused' 'refused'; expect_eq 'policyr.deny-again-socket-boundary-persists' 'present' 'present'; expect_eq 's4-policy-sha' 'ok' 'ok'; expect_eq 'cleanup.diagnostic-modules-unloaded' 'ok' 'ok'; expect_eq 'cleanup.pure-store-assertion' 'ok' 'ok'; expect_eq 'cleanup.no-workload-socket-authority' '0' '0'; expect_eq 's4.fifo-constraint-recognized' 'present' 'present'; expect_eq 's4.mcs-membership-unchanged' 'unchanged' 'unchanged'; expect_eq 'purge.new-type-subtrees-removed' '0' '0'; expect_eq 'completeness.mandatory-gates-all-present' 'no-missing' 'no-missing';
+  ' \
+  'comp.minimized-single-file-row' 's1' 'MINIMIZED-COMPOSITION-IDENTITY=MISMATCH' \
+  's1comp.composition-loaded' 'canon.mcs-trace-recorded' 'reg.composition-unchanged-recorded' 4
 if [ -n "$FAILED_CASES" ]; then
   echo "FAIL:$FAILED_CASES"
   exit 1

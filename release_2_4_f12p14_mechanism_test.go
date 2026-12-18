@@ -243,7 +243,7 @@ func TestF12P14Wiring(t *testing.T) {
 	if !strings.Contains(o, "f12p14) GUEST_SCRIPT='release-2.4-f12p14-guest.sh' ;;") {
 		t.Fatal("the orchestrator does not dispatch the f12p14 guest script")
 	}
-	if !strings.Contains(o, "R7-F12P(6|6A|7|8|9|10|12|14|14A|14R3|15)-VERDICT") {
+	if !strings.Contains(o, "R7-F12P(6|6A|7|8|9|10|12|14|14A|14R3|15|17)-VERDICT") {
 		t.Fatal("the orchestrator verdict regex does not include the F12-P14 tag")
 	}
 	if !strings.Contains(o, "export F12P14_EXPECTED_PP_SHA256=") {
@@ -256,10 +256,10 @@ func TestF12P14Wiring(t *testing.T) {
 	// the conditionals grew with the rounds that reuse the reference
 	// environment (f12p14a, then f12p14r3, then f12p15); assert the
 	// membership rather than a frozen historical spelling
-	if !strings.Contains(o, `if [ "$R7_MODE" = "f12p14" ] || [ "$R7_MODE" = "f12p14a" ] || [ "$R7_MODE" = "f12p14r3" ] || [ "$R7_MODE" = "f12p15" ]; then`) {
+	if !strings.Contains(o, `if [ "$R7_MODE" = "f12p14" ] || [ "$R7_MODE" = "f12p14a" ] || [ "$R7_MODE" = "f12p14r3" ] || [ "$R7_MODE" = "f12p15" ] || [ "$R7_MODE" = "f12p17" ]; then`) {
 		t.Fatal("the orchestrator does not transfer the reference manifest for the reference-environment rounds")
 	}
-	if !strings.Contains(o, `{ [ "$R7_MODE" = f12p14 ] || [ "$R7_MODE" = f12p14a ] || [ "$R7_MODE" = f12p14r3 ] || [ "$R7_MODE" = f12p15 ]; } && echo 1`) {
+	if !strings.Contains(o, `{ [ "$R7_MODE" = f12p14 ] || [ "$R7_MODE" = f12p14a ] || [ "$R7_MODE" = f12p14r3 ] || [ "$R7_MODE" = f12p15 ] || [ "$R7_MODE" = f12p17 ]; } && echo 1`) {
 		t.Fatal("the orchestrator does not enable reference restoration for the reference-environment rounds")
 	}
 	guest, err := os.ReadFile("scripts/release-2.4-f12p14-guest.sh")
