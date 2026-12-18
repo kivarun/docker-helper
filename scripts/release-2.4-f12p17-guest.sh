@@ -423,6 +423,19 @@ P17_LADDER_CLASSES='udp_socket tcp_socket'
 # requires listen/accept (TCP) or name_bind on a named port (UDP), and
 # every one of those stays an unconditional conflict.
 P17_LISTENER_PERMS='listen accept name_bind'
+# the round's own attribution-noise management: the extraction relabel
+# storm (buildkitd relabelfrom bursts — 563 rows in one second measured
+# in dispatch 10) fills the 32768-slot audit queue and drops the
+# RUN-phase socket denial rows the ladder attribution needs. The
+# suppression lives IN the removable ladder module: it grants no
+# authority (dontaudit changes audit logging only, never enforcement)
+# and never touches a workload subject or a socket class. The
+# suppression is active exactly while the ladder is loaded — the
+# baseline and withdrawal arms run without it and have repeatedly
+# captured their rows without it.
+WLNET_NOISE_CIL='(dontaudit docker_helper_buildkitd_t docker_helper_builder_snap_t (file (relabelfrom)))
+(dontaudit docker_helper_buildkitd_t docker_helper_builder_snap_t (dir (relabelfrom)))
+(dontaudit docker_helper_buildkitd_t docker_helper_builder_snap_t (lnk_file (relabelfrom)))'
 wlnet_reset() {
   : > "$WLNET_CIL"
   : > "$WLNET_GRANTED"
@@ -468,7 +481,7 @@ wlnet_load() {
   # state that produced the round's measured outcome even when the
   # ladder stalls instead of reaching sufficiency
   cp "$WLNET_CIL" "$WLNET_FINAL"
-  write_cil_module "$M_WLNET" "$(cat "$WLNET_CIL")"
+  write_cil_module "$M_WLNET" "$WLNET_NOISE_CIL$(cat "$WLNET_CIL")"
   if ! module_loaded "$M_WLNET"; then
     # under the audit-storm load the module-listing query itself can
     # fail with an empty store view; re-verify once, then re-load once,
@@ -1170,7 +1183,9 @@ phase_p0() {
   # so the builder's denial bursts cannot drop the round's attribution
   # rows (audit runtime state only; not part of the reference identity)
   { seinfo -a mcs_constrained_type -x "$POLICYPATH" 2>/dev/null || true; } \
-    | sort > "$STATE_DIR/p0-members-attribute-sorted.txt" || true
+    | sed 's/^[[:space:]]*//' | { grep -aE '_t$' || true; } | sort \
+    > "$STATE_DIR/p0-members-attribute-sorted.txt" || true
+  cp "$STATE_DIR/p0-members-attribute-sorted.txt" "$EVIDENCE_DIR/p0-members-attribute-sorted.txt" 2>/dev/null || true
   if command -v auditctl >/dev/null 2>&1; then
     AUDIT_B0="$( { auditctl -s 2>/dev/null || true; } | grep -aoE 'backlog_limit [0-9]+' | awk '{print $2}' | head -1)"
     auditctl -b 32768 >/dev/null 2>&1 || auditctl -b 16384 >/dev/null 2>&1 || true
@@ -1565,22 +1580,6 @@ phase_s2() {
   load_accepted_r3_composition
   local SHA_BEFORE
   SHA_BEFORE="$(policy_sha)"
-
-  # the pull/extract relabel storm floods the 32768-slot audit queue
-  # with relabel AVCs (517 relabel rows in one 20s RUN window measured
-  # in dispatch 9) and can drop the very socket denial rows the ladder
-  # attribution needs; the relabel AVCs are setxattr-syscall events and
-  # are pure noise for this round's socket attribution, so they are
-  # excluded at the audit rule level for the round. Enforcement is
-  # untouched; the exact rule is deleted again at the closure.
-  if command -v auditctl >/dev/null 2>&1; then
-    if auditctl -a never,exclude -F arch=b64 -S setxattr,fsetxattr,lsetxattr \
-      >> "$EVIDENCE_DIR/auditctl-exclude.log" 2>&1; then
-      ev audit-relabel-exclude "arch=b64 setxattr,fsetxattr,lsetxattr (deleted at the closure)"
-    else
-      ev audit-relabel-exclude "unavailable (the attribution relies on the backlog alone)"
-    fi
-  fi
 
   # ---- the positive control (the accepted P14 mut fixture) ----
   build_arm f12p17-ctrl p14mut
@@ -2153,15 +2152,18 @@ phase_s4() {
   # the shipped FIFO read/write MCS constraint is still recognized
   seinfo --constrain fifo_file "$POLICYPATH" > "$EVIDENCE_DIR/s4-fifo-constraints.txt" 2>&1 || true
   cat "$EVIDENCE_DIR/s4-fifo-constraints.txt"
-  sed 's/^[[:space:]]*//' "$EVIDENCE_DIR/s4-fifo-constraints.txt" | { grep -Fqx 'mlsconstrain fifo_file { read write } (h1 dom h2 or t1 != mcs_constrained_type);' || true; } \
+  sed 's/^[[:space:]]*//' "$EVIDENCE_DIR/s4-fifo-constraints.txt" | { grep -Fx 'mlsconstrain fifo_file { read write } (h1 dom h2 or t1 != mcs_constrained_type);' || true; } \
     > "$EVIDENCE_DIR/s4-fifo-canonical-match.txt" || true
   expect_eq 's4.fifo-constraint-recognized' 'canonical' \
     "$( [ -s "$EVIDENCE_DIR/s4-fifo-canonical-match.txt" ] && echo canonical || echo not-recognized )"
   # the MCS membership attribute is unchanged by the round: the closure
   # render matches the p0 PURE-store render (the s1 render carries the
-  # diagnostic composition's own workload-type membership)
+  # diagnostic composition's own workload-type membership); both renders
+  # are filtered to type lines only so the seinfo header lines cannot
+  # perturb the comparison
   { seinfo -a mcs_constrained_type -x "$POLICYPATH" 2>/dev/null || true; } \
-    | sort > "$EVIDENCE_DIR/s4-members-attribute-sorted.txt" || true
+    | sed 's/^[[:space:]]*//' | { grep -aE '_t$' || true; } | sort \
+    > "$EVIDENCE_DIR/s4-members-attribute-sorted.txt" || true
   expect_eq 's4.mcs-membership-unchanged' 'unchanged' \
     "$( { diff -q "$STATE_DIR/p0-members-attribute-sorted.txt" "$EVIDENCE_DIR/s4-members-attribute-sorted.txt" >/dev/null 2>&1 && echo unchanged || echo changed; } )"
   ev s4-enforcing-final "$(getenforce 2>/dev/null || true)"
@@ -2431,11 +2433,11 @@ phase_s4_summarize() {
     echo "REFERENCE-ENVIRONMENT-IDENTITY=$V_ENV (the accepted P14a environment restoration and identity gate BEFORE any diagnostic policy load or functional measurement)"
     echo "BASELINE-FAILURE-REPRODUCTION=$V_BASE (the P15 ground truth reproduced under the pure composition: the canonical fixture fails at the workload's socket-class denial with NO network authority; the ladder is not loaded at the baseline)"
     echo "MINIMIZED-COMPOSITION-IDENTITY=$V_COMP (the accepted minimized R3 composition reconstructed and its effective authority inventory verified against R3/R3a)"
-    echo "NETWORK-AUTHORITY-NECESSITY=$V_NEC (every ladder row measured-first: the baseline denial opened the ladder, every rung's rows were granted only from attributed workload-sourced denials in the same window, and the withdrawal control returned the boundary exactly where it was)"
-    echo "NETWORK-AUTHORITY-SUFFICIENCY=$V_SUF (the final ladder composition let the canonical fixture complete through the real chain, and the restoration control reproduced the completion with the SAME composition)"
-    echo "WORKLOAD-DNS-RESOLUTION=$V_DNS (the workload resolved the controlled name through the slirp relay via the controlled responder: the measured row set is sufficient for the UDP client path)"
-    echo "PACKAGE-REPOSITORY-ACQUISITION=$V_PKG (the canonical fixture's apk add completed package resolution, retrieval and installation in the final arm's stage record)"
-    echo "CANONICAL-BUILD-FUNCTIONALITY=$V_CANON (the canonical fixture FROM alpine:3.24 / RUN apk add --no-cache curl ca-certificates / USER 65534:65534 completed through the real production chain under the measured minimal ladder composition)"
+    echo "NETWORK-AUTHORITY-NECESSITY=$V_NEC (the measured claim: every ladder row is measured-first — the baseline denial opened the ladder, every rung's rows were granted only from attributed workload-sourced denials in the same window, and the withdrawal control returned the boundary exactly where it was)"
+    echo "NETWORK-AUTHORITY-SUFFICIENCY=$V_SUF (the measured claim: the final ladder composition lets the canonical fixture complete through the real chain, and the restoration control reproduces the completion with the SAME composition)"
+    echo "WORKLOAD-DNS-RESOLUTION=$V_DNS (the measured claim: the workload resolves the controlled name through the slirp relay via the controlled responder — the measured row set is sufficient for the UDP client path)"
+    echo "PACKAGE-REPOSITORY-ACQUISITION=$V_PKG (the measured claim: the canonical fixture's apk add completes package resolution, retrieval and installation in the final arm's stage record)"
+    echo "CANONICAL-BUILD-FUNCTIONALITY=$V_CANON (the measured claim: the canonical fixture FROM alpine:3.24 / RUN apk add --no-cache curl ca-certificates / USER 65534:65534 completes through the real production chain under the measured minimal ladder composition)"
     echo "IMAGE-CONTENT-VERIFICATION=$V_IMG (the independent docker-save channel on the final arm's image: the requested packages in the exported layers, no internal security labels, no trusted metadata)"
     echo "IMAGE-CONFIGURATION-VERIFICATION=$V_CONF (the final image configuration: the User 65534:65534 directive verified in the exported image config)"
     echo "HOST-LOOPBACK-ISOLATION=$V_LOOP (the workload could not reach the host loopback endpoint from build RUN; the host listener recorded no build traffic; the negative is attributable only because the egress path itself demonstrably worked)"
@@ -2477,13 +2479,6 @@ phase_s4_summarize() {
     sed 's/^/   /' "$EVIDENCE_DIR/s4-authority-ledger.txt" 2>/dev/null || true
     sed 's/^/   /' "$MISMATCH_FILE" 2>/dev/null || true
   } > "$EVIDENCE_DIR/f12p17-verdict.txt"
-  # delete the exact relabel-storm exclude rule added at the s2 setup
-  # (audit runtime state restored; enforcement was never involved)
-  if command -v auditctl >/dev/null 2>&1; then
-    auditctl -d never,exclude -F arch=b64 -S setxattr,fsetxattr,lsetxattr \
-      >> "$EVIDENCE_DIR/auditctl-exclude.log" 2>&1 || true
-    ev audit-relabel-exclude-removed "the s2 exclude rule deleted"
-  fi
   say 'S4: closure evidence complete'
 }
 
