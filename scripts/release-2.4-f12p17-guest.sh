@@ -1031,6 +1031,7 @@ build_arm() {
   chown -R "$PRINCIPAL:$PRINCIPAL" "$WS"
   OUT="$(docker-helper build "$ctx" --dockerfile Dockerfile --image "$IMAGE_TAG" 2>&1)"
   RC=$?
+  date +%s > "$EVIDENCE_DIR/$ARM.tend"
   printf 'rc=%d\n' "$RC" > "$EVIDENCE_DIR/$ARM.rc"
   printf '%s\n' "$OUT" > "$EVIDENCE_DIR/$ARM.raw"
   # the accepted single retry-policy owner: a registry resolve failure
@@ -1666,7 +1667,7 @@ CANONEOF
     local ARM="f12p17-rung$RUNG"
     say "S2: ladder rung $RUNG ($(cat "$WLNET_GRANTED" 2>/dev/null | wc -l) rows granted)"
     build_arm "$ARM" f12canon
-    local RT0
+    local RT0 RTEND
     RT0="$(cat "$EVIDENCE_DIR/$ARM.t0" 2>/dev/null || date +%s)"
     extract_since /var/log/audit/audit.log "$((RT0 - 2))" "$EVIDENCE_DIR/$ARM-audit-since.txt"
     stage_classify "$ARM"
@@ -1682,14 +1683,51 @@ CANONEOF
       } >> "$EVIDENCE_DIR/network-authority-ledger.txt"
       break
     fi
+    # the RUN-phase attribution window: the package-manager RUN is the
+    # LAST phase of the arm, while the pull/extract relabel storm floods
+    # the audit queue earlier in the build and can drop the very rows
+    # the attribution needs; the narrow tail window carries the RUN's
+    # own denials with a far smaller storm behind them
+    RTEND="$(cat "$EVIDENCE_DIR/$ARM.tend" 2>/dev/null || date +%s)"
+    extract_since /var/log/audit/audit.log "$((RTEND - 20))" "$EVIDENCE_DIR/$ARM-audit-run.txt"
     local NEW
-    NEW="$(wlnet_collect_new_denials "$ARM" "$EVIDENCE_DIR/$ARM-audit-since.txt" "rung$RUNG")"
+    NEW="$(wlnet_collect_new_denials "$ARM" "$EVIDENCE_DIR/$ARM-audit-run.txt" "rung$RUNG")"
     if [ "$NEW" = "conflict" ]; then
       LADDER_CONFLICT=1
       {
         echo "rung=$RUNG outcome=conflict-withheld-permission-requested"
       } >> "$EVIDENCE_DIR/network-authority-ledger.txt"
       break
+    fi
+    if [ "$NEW" = "0" ] && grep -aqiE 'DNS: transient|temporary failure|unable to select' "$EVIDENCE_DIR/$ARM.raw" 2>/dev/null; then
+      # the same rung re-measures ONCE: the audit storm can drop the
+      # denial rows of the RUN phase; a second identical arm with the
+      # same granted set gives the attribution a second window
+      say "S2: ladder rung $RUNG stalled with no attributable rows (transient DNS signature); one identical re-measure"
+      build_arm "$ARM-retry" f12canon
+      RTEND="$(cat "$EVIDENCE_DIR/$ARM-retry.tend" 2>/dev/null || date +%s)"
+      extract_since /var/log/audit/audit.log "$((RTEND - 20))" "$EVIDENCE_DIR/$ARM-retry-audit-run.txt"
+      {
+        echo "rung=$RUNG re-measure arm=$ARM-retry build-rc=$(arm_rc "$ARM-retry")"
+      } >> "$EVIDENCE_DIR/network-authority-ledger.txt"
+      if [ "$(arm_rc "$ARM-retry")" = "0" ]; then
+        stage_classify "$ARM-retry"
+        boundary_analyze "$ARM-retry"
+        FINAL_ARM="$ARM-retry"
+        LADDER_DONE=1
+        {
+          echo "rung=$RUNG outcome=sufficiency-reached (re-measure)"
+        } >> "$EVIDENCE_DIR/network-authority-ledger.txt"
+        break
+      fi
+      NEW="$(wlnet_collect_new_denials "$ARM-retry" "$EVIDENCE_DIR/$ARM-retry-audit-run.txt" "rung$RUNG-retry")"
+      if [ "$NEW" = "conflict" ]; then
+        LADDER_CONFLICT=1
+        {
+          echo "rung=$RUNG outcome=conflict-withheld-permission-requested"
+        } >> "$EVIDENCE_DIR/network-authority-ledger.txt"
+        break
+      fi
     fi
     if [ "$NEW" = "0" ]; then
       LADDER_STALL=1
@@ -1961,12 +1999,15 @@ phase_s3() {
   build_arm f12p17-withdraw f12canon
   local WT0 WDEN
   WT0="$(cat "$EVIDENCE_DIR/f12p17-withdraw.t0" 2>/dev/null || date +%s)"
+  WEND="$(cat "$EVIDENCE_DIR/f12p17-withdraw.tend" 2>/dev/null || date +%s)"
   extract_since /var/log/audit/audit.log "$((WT0 - 2))" "$EVIDENCE_DIR/f12p17-withdraw-audit-since.txt"
+  extract_since /var/log/audit/audit.log "$((WEND - 20))" "$EVIDENCE_DIR/f12p17-withdraw-audit-run.txt"
   expect_eq 'withdraw.build-failed' 'failed' \
     "$( [ "$(arm_rc f12p17-withdraw)" = 0 ] && echo succeeded || echo failed )"
-  WDEN="$({ grep -ahoE 'avc: *denied.*' "$EVIDENCE_DIR/f12p17-withdraw-audit-since.txt" 2>/dev/null || true; } \
+  WDEN="$({ cat "$EVIDENCE_DIR/f12p17-withdraw-audit-run.txt" "$EVIDENCE_DIR/f12p17-withdraw-audit-since.txt" 2>/dev/null || true; } \
+    | { grep -ahoE 'avc: *denied.*' || true; } \
     | { grep -a "scontext=system_u:system_r:$WL_DOMAIN" || true; } \
-    | { grep -aE 'tclass=(udp_socket|tcp_socket)' || true; } | wc -l )"
+    | { grep -aE 'tclass=(udp_socket|tcp_socket)' || true; } | sort -u | wc -l )"
   expect_match 'withdraw.boundary-denial-returned' "$WDEN"
   if [ "$(arm_rc f12p17-withdraw)" = 0 ]; then
     fail 'withdraw: the canonical build SUCCEEDED without the ladder; the granted authority is not necessary and the sufficiency evidence is invalid'
