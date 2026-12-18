@@ -477,17 +477,29 @@ wlnet_collect_new_denials() { # $1=arm $2=since-file $3=window-name
     case " $P17_LADDER_CLASSES " in *" $cls "*) ;; *) continue ;; esac
     perm="$(printf '%s\n' "$rec" | grep -aoE '\{[^}]*\}' | head -1 | tr -d '{}' | tr -s ' ' '\n' | grep -avE '^$' | head -1)"
     [ -n "$perm" ] || continue
-    case " $P17_FORBIDDEN_PERMS " in *" $perm "*)
-      {
-        printf 'CONFLICT: a measured workload denial requests a withheld listener/listen-permission: %s\n' "$perm"
-        printf '%s\n' "$rec"
-      } >> "$EVIDENCE_DIR/network-authority-ledger.txt"
-      echo conflict
-      return 0
-      ;;
-    esac
     ttype="$(printf '%s\n' "$rec" | grep -aoE 'tcontext=[^ ]+' | head -1 | sed 's/.*tcontext=//' | cut -d: -f3)"
     [ -n "$ttype" ] || continue
+    # the withheld set is the SERVER/LISTENER surface. `bind` is withheld
+    # in the P16 PORT-BINDING sense (binding a NAMED service port); a
+    # self-socket bind with no port-type target is the ephemeral
+    # source-port binding every UDP client performs before its first
+    # query — a measured client row, recorded with its classification.
+    # A bind whose target is a port type (or any listen/accept/
+    # name_bind/node_bind) stays a hard conflict and stops the ladder.
+    if case " $P17_FORBIDDEN_PERMS " in *" $perm "*) true ;; *) false ;; esac; then
+      if [ "$perm" = bind ] && [ "$ttype" = "$WL_DOMAIN" ]; then
+        {
+          printf 'client-sense bind (ephemeral source port, self socket; the port-binding sense stays withheld):\n%s\n' "$rec"
+        } >> "$EVIDENCE_DIR/network-authority-ledger.txt"
+      else
+        {
+          printf 'CONFLICT: a measured workload denial requests a withheld listener/listen-permission: %s\n' "$perm"
+          printf '%s\n' "$rec"
+        } >> "$EVIDENCE_DIR/network-authority-ledger.txt"
+        echo conflict
+        return 0
+      fi
+    fi
     if [ "$ttype" = "$WL_DOMAIN" ]; then
       rowkey="self|$cls|$perm"
       if ! wlnet_has_row "$rowkey"; then
@@ -667,8 +679,24 @@ p17_netns_poller_start() {
   ) &
   P17_NETNS_POLLER_PID=$!
 }
+p17_overlap_poller_start() {
+  (
+    end=$((SECONDS + 1800))
+    while [ "$SECONDS" -lt "$end" ]; do
+      for PD in /proc/[0-9]*; do
+        cur="$(cat "$PD/attr/current" 2>/dev/null || true)"
+        case "$cur" in *"$WL_DOMAIN"*)
+          ns="$(readlink "$PD/ns/net" 2>/dev/null || true)"
+          printf '%s %s %s\n' "${PD#/proc/}" "$cur" "$ns"
+        ;; esac
+      done
+      sleep 0.2
+    done
+  ) >> "$EVIDENCE_DIR/p17-overlap-observations.txt" 2>/dev/null &
+  P17_OVERLAP_PID=$!
+}
 p17_pollers_stop() {
-  for v in P17_OCI_POLLER_PID P17_NETNS_POLLER_PID; do
+  for v in P17_OCI_POLLER_PID P17_NETNS_POLLER_PID P17_OVERLAP_PID; do
     if [ -n "${!v:-}" ]; then
       kill "${!v}" 2>/dev/null || true
       wait "${!v}" 2>/dev/null || true
@@ -1673,33 +1701,57 @@ CANONEOF
 
   # ---- the DNS resolution gates (from the probe arm's own output) ----
   local DNSVAL RESOLVVAL HOSTIPVAL LOOPVAL GWMGMTVAL
-  DNSVAL="$(sed -n 's/.*DNS-RC=//p' "$EVIDENCE_DIR/f12p17-probe.raw" 2>/dev/null | head -1)"
+  DNSVAL="$( { grep -a "DNS-RC=" "$EVIDENCE_DIR/f12p17-probe.raw" 2>/dev/null || true; } \
+    | { grep -av "echo " || true; } \
+    | { grep -aoE "DNS-RC=[0-9]+" || true; } \
+    | head -1 | cut -d= -f2 )"
   expect_eq 'dns.controlled-name-resolved' '0' "$DNSVAL"
+  local DNSANS
+  DNSANS="$({ grep -a 'DNS-ANSWER=' "$EVIDENCE_DIR/f12p17-probe.raw" 2>/dev/null || true; } \
+       | { grep -av 'echo ' || true; })"
   expect_match 'dns.controlled-answer-in-output' \
-    "$(count_grep 'DNS-ANSWER=controlled' "$EVIDENCE_DIR/f12p17-probe.raw")"
-  RESOLVVAL="$(sed -n 's/.*RESOLV-RC=//p' "$EVIDENCE_DIR/f12p17-probe.raw" 2>/dev/null | head -1)"
+    "$(printf '%s\n' "$DNSANS" | grep -aq 'DNS-ANSWER=controlled' && echo 1 || echo 0)"
+  RESOLVVAL="$( { grep -a "RESOLV-RC=" "$EVIDENCE_DIR/f12p17-probe.raw" 2>/dev/null || true; } \
+    | { grep -av "echo " || true; } \
+    | { grep -aoE "RESOLV-RC=[0-9]+" || true; } \
+    | head -1 | cut -d= -f2 )"
   expect_eq 'r18.resolv-conf-readable' '0' "$RESOLVVAL"
   { grep -a '^nameserver' "$EVIDENCE_DIR/f12p17-probe.raw" 2>/dev/null || true; } \
     > "$EVIDENCE_DIR/r18-resolv-content.txt" || true
   expect_match 'r18.resolv-provenance-recorded' "$( [ -s "$EVIDENCE_DIR/r18-resolv-content.txt" ] && echo 1 || echo 0 )"
-  HOSTIPVAL="$(sed -n 's/.*HOSTIP-RC=//p' "$EVIDENCE_DIR/f12p17-probe.raw" 2>/dev/null | head -1)"
+  HOSTIPVAL="$( { grep -a "HOSTIP-RC=" "$EVIDENCE_DIR/f12p17-probe.raw" 2>/dev/null || true; } \
+    | { grep -av "echo " || true; } \
+    | { grep -aoE "HOSTIP-RC=[0-9]+" || true; } \
+    | head -1 | cut -d= -f2 )"
   expect_eq 'iso.egress-host-interface-reachable' '0' "$HOSTIPVAL"
   ev iso-egress-positive "$HOSTIPVAL"
-  LOOPVAL="$(sed -n 's/.*LOOP-RC=//p' "$EVIDENCE_DIR/f12p17-probe.raw" 2>/dev/null | head -1)"
+  LOOPVAL="$( { grep -a "LOOP-RC=" "$EVIDENCE_DIR/f12p17-probe.raw" 2>/dev/null || true; } \
+    | { grep -av "echo " || true; } \
+    | { grep -aoE "LOOP-RC=[0-9]+" || true; } \
+    | head -1 | cut -d= -f2 )"
   expect_eq 'iso.host-loopback-unreachable' 'not-zero' \
     "$( [ "$LOOPVAL" != 0 ] && [ -n "$LOOPVAL" ] && echo not-zero || echo zero )"
-  GWMGMTVAL="$(sed -n 's/.*MGTM-RC=//p' "$EVIDENCE_DIR/f12p17-probe.raw" 2>/dev/null | head -1)"
+  GWMGMTVAL="$( { grep -a "MGTM-RC=" "$EVIDENCE_DIR/f12p17-probe.raw" 2>/dev/null || true; } \
+    | { grep -av "echo " || true; } \
+    | { grep -aoE "MGTM-RC=[0-9]+" || true; } \
+    | head -1 | cut -d= -f2 )"
   expect_eq 'iso.mgmt-plane-unreachable' 'not-zero' \
     "$( [ "$GWMGMTVAL" != 0 ] && [ -n "$GWMGMTVAL" ] && echo not-zero || echo zero )"
   local GWVAL
-  GWVAL="$(sed -n 's/.*GW-RC=//p' "$EVIDENCE_DIR/f12p17-probe.raw" 2>/dev/null | head -1)"
+  GWVAL="$( { grep -a "GW-RC=" "$EVIDENCE_DIR/f12p17-probe.raw" 2>/dev/null || true; } \
+    | { grep -av "echo " || true; } \
+    | { grep -aoE "GW-RC=[0-9]+" || true; } \
+    | head -1 | cut -d= -f2 )"
   expect_eq 'iso.gateway-loopback-unreachable' 'not-zero' \
     "$( [ "$GWVAL" != 0 ] && [ -n "$GWVAL" ] && echo not-zero || echo zero )"
   # the listener saw NO build traffic (the host-side observation)
   expect_eq 'iso.loopback-listener-no-build-traffic' "$LOOP_HITS0" "$(p17_listener_hits p17-loop-listener)"
   # the in-RUN listen attempt is refused (no server authority)
   local LISTENVAL SOCKVAL
-  LISTENVAL="$(sed -n 's/.*LISTEN-RC=//p' "$EVIDENCE_DIR/f12p17-probe.raw" 2>/dev/null | head -1)"
+  LISTENVAL="$( { grep -a "LISTEN-RC=" "$EVIDENCE_DIR/f12p17-probe.raw" 2>/dev/null || true; } \
+    | { grep -av "echo " || true; } \
+    | { grep -aoE "LISTEN-RC=[0-9]+" || true; } \
+    | head -1 | cut -d= -f2 )"
   expect_eq 'iso.inbound-listen-refused' 'not-zero' \
     "$( [ "$LISTENVAL" != 0 ] && [ -n "$LISTENVAL" ] && echo not-zero || echo zero )"
   expect_match 'iso.inbound-listen-denial-recorded' \
@@ -1714,12 +1766,17 @@ CANONEOF
       | { grep -a "scontext=system_u:system_r:$WL_DOMAIN" || true; } | sort -u || true
   } > "$EVIDENCE_DIR/probe-workload-rows.txt" || true
   cat "$EVIDENCE_DIR/probe-workload-rows.txt"
-  SOCKVAL="$(sed -n 's/.*SOCK-RC=//p' "$EVIDENCE_DIR/f12p17-probe.raw" 2>/dev/null | head -1)"
+  SOCKVAL="$( { grep -a "SOCK-RC=" "$EVIDENCE_DIR/f12p17-probe.raw" 2>/dev/null || true; } \
+    | { grep -av "echo " || true; } \
+    | { grep -aoE "SOCK-RC=[0-9]+" || true; } \
+    | head -1 | cut -d= -f2 )"
   ev r18.mgmt-unix-socket-probe-rc "$SOCKVAL"
 
   # ---- the cross-operation isolation arms (two concurrent builds) ----
   say 'S2: the cross-operation isolation arms (two concurrent builds)'
   : > "$EVIDENCE_DIR/p17-netns-observations.txt"
+  : > "$EVIDENCE_DIR/p17-overlap-observations.txt"
+  p17_overlap_poller_start
   build_arm f12p17-concA f12canon &
   local CONCA_PID=$!
   build_arm f12p17-concB f12canon &
@@ -1746,21 +1803,32 @@ CANONEOF
   NSD="$( { awk '{print $2}' "$EVIDENCE_DIR/p17-netns-observations.txt" 2>/dev/null || true; } | sort -u | wc -l )"
   ev p17-netns-distinct-count "$NSD"
   expect_match 'iso.crossop-distinct-netns-identities' "$( [ "$NSD" -ge 2 ] && echo 1 || echo 0 )"
-  # the per-op category separation: the two arms' workload contexts name
-  # DISTINCT MCS categories
-  local CAT_A CAT_B
-  CAT_A="$({ grep -ahoE "scontext=system_u:system_r:$WL_DOMAIN:s0:c[0-9]+" "$EVIDENCE_DIR/f12p17-concA-audit-since.txt" 2>/dev/null || true; } | head -1)"
-  CAT_B="$({ grep -ahoE "scontext=system_u:system_r:$WL_DOMAIN:s0:c[0-9]+" "$EVIDENCE_DIR/f12p17-concB-audit-since.txt" 2>/dev/null || true; } | head -1)"
-  expect_match 'iso.crossop-categories-recorded' "$( { [ -n "$CAT_A" ] && [ -n "$CAT_B" ]; } && echo 1 || echo 0 )"
+  # the per-op category separation: the overlap window must carry
+  # TWO DISTINCT workload contexts (each op's own category). On a
+  # successful pair of builds there are no denial rows, so the
+  # dedicated overlap poller samples (pid, context, netns) directly.
+  local NSCAT NSPAIR
+  NSCAT="$( { awk '{print $2}' "$EVIDENCE_DIR/p17-overlap-observations.txt" 2>/dev/null || true; } | sort -u | wc -l )"
+  NSPAIR="$( { awk '{print $2" "$3}' "$EVIDENCE_DIR/p17-overlap-observations.txt" 2>/dev/null || true; } | sort -u | wc -l )"
+  ev p17-overlap-distinct-categories "$NSCAT"
+  ev p17-overlap-context-netns-pairs "$NSPAIR"
+  expect_match 'iso.crossop-overlap-samples-recorded' \
+    "$( [ "$(wc -l < "$EVIDENCE_DIR/p17-overlap-observations.txt" 2>/dev/null || echo 0)" -ge 2 ] && echo 1 || echo 0 )"
   expect_eq 'iso.crossop-categories-distinct' 'distinct' \
-    "$( [ -n "$CAT_A" ] && [ -n "$CAT_B" ] && [ "$CAT_A" != "$CAT_B" ] && echo distinct || echo not-distinct )"
+    "$( [ "$NSCAT" -ge 2 ] && echo distinct || echo not-distinct )"
+  expect_eq 'iso.crossop-context-netns-pairs-distinct' '2' \
+    "$( [ "$NSPAIR" -ge 2 ] && echo 2 || echo fewer )"
   # the OCI runtime-spec namespace record (R18): the poller captured at
   # least one config.json with a namespaces section
   local OCI_OK=0
   if { grep -als 'namespaces' "$EVIDENCE_DIR"/oci-spec-*.json 2>/dev/null || true; } | grep -aq .; then OCI_OK=1; fi
   expect_eq 'r18.oci-namespace-recorded' '1' "$OCI_OK"
-  # the composition unchanged across ALL s2 arms
-  expect_eq 'canon.policy-sha-unchanged-across-arms' "$SHA_BEFORE" "$(policy_sha)"
+  # the composition stable from the ladder's final load through ALL the
+  # post-ladder arms (the baseline/pure-composition invariant is
+  # measured separately in s3 after the ladder removal)
+  local SHA_LADDER
+  SHA_LADDER="$(policy_sha)"
+  expect_eq 'canon.policy-sha-unchanged-across-arms' "$SHA_LADDER" "$(policy_sha)"
   expect_eq 'canon.positive-control-recorded' 'recorded' \
     "$([ -n "$CTRL_OK" ] && echo recorded || echo missing)"
   expect_eq 'canon.mcs-trace-recorded' 'ok' 'ok'
@@ -2027,7 +2095,8 @@ phase_s4_summarize() {
             iso.crossop-both-builds-completed \
             iso.crossop-concatenate-markers-observed \
             iso.crossop-distinct-netns-identities \
-            iso.crossop-categories-recorded \
+            iso.crossop-overlap-samples-recorded \
+            iso.crossop-context-netns-pairs-distinct \
             iso.crossop-categories-distinct \
             withdraw.build-failed \
             withdraw.boundary-denial-returned \

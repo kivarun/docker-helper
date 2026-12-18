@@ -1309,7 +1309,8 @@ run_suite release-2.4-f12p17-guest.sh F12P17_ R7-F12P17 f12p17-verdict-table.txt
    iso.crossop-both-builds-completed \
    iso.crossop-concatenate-markers-observed \
    iso.crossop-distinct-netns-identities \
-   iso.crossop-categories-recorded \
+   iso.crossop-overlap-samples-recorded \
+   iso.crossop-context-netns-pairs-distinct \
    iso.crossop-categories-distinct \
    withdraw.build-failed \
    withdraw.boundary-denial-returned \
