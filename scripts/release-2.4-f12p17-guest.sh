@@ -631,13 +631,11 @@ p17_host_bridge_ip() {
 }
 p17_resolv_switch() {
   cp /etc/resolv.conf "$STATE_DIR/resolv.conf.orig"
-  # the dnsd must see the container's queries first; the original
-  # nameserver stays as a fallback forwarding target for libslirp
-  # instances that try more than one nameserver
-  {
-    printf 'nameserver 127.0.0.1\n'
-    awk '/^nameserver/ {print; exit}' /etc/resolv.conf 2>/dev/null || true
-  } > /etc/resolv.conf
+  # ONE nameserver: a second (fallback) entry makes libslirp forward
+  # each container query to BOTH resolvers and race their replies, so
+  # the container receives whichever arrives first (dispatch 18: the
+  # dnsd's compact answer raced QEMU's NXDOMAIN/large reply)
+  printf 'nameserver 127.0.0.1\n' > /etc/resolv.conf
   P17_RESOLV_SWITCHED=1
 }
 p17_resolv_restore() {
@@ -731,15 +729,29 @@ def handle(data, addr):
         qtype = struct.unpack('>H', data[off:off + 2])[0]
     except Exception:
         return
-    if name.endswith(SUFFIX) and qtype == 1:
-        resp = data[:2] + b'\x85\x80' + data[4:6] + b'\x00\x01\x00\x00\x00\x00'
-        resp += data[12:off + 4]
-        resp += b'\xc0\x0c' + b'\x00\x01' + b'\x00\x01' + struct.pack('>I', 30) + b'\x00\x04' + ANS_IP
-        try:
-            srv.sendto(resp, addr)
-        except Exception as exc:
-            print('controlled-answer send-fail ' + repr(exc))
-        print('controlled-answer ' + name)
+    if name.endswith(SUFFIX):
+        if qtype == 1:
+            resp = data[:2] + b'\x85\x80' + data[4:6] + b'\x00\x01\x00\x00\x00\x00'
+            resp += data[12:off + 4]
+            resp += b'\xc0\x0c' + b'\x00\x01' + b'\x00\x01' + struct.pack('>I', 30) + b'\x00\x04' + ANS_IP
+            try:
+                srv.sendto(resp, addr)
+            except Exception as exc:
+                print('controlled-answer send-fail ' + repr(exc))
+            print('controlled-answer ' + name)
+        elif qtype == 28:
+            # NOERROR with an empty answer: the name exists but has no
+            # AAAA; forwarding it would return the upstream's NXDOMAIN
+            # (or silence) and starve clients that wait for both replies
+            resp = data[:2] + b'\x81\x80' + data[4:6] + b'\x00\x00\x00\x00\x00\x00'
+            resp += data[12:off + 4]
+            try:
+                srv.sendto(resp, addr)
+            except Exception:
+                pass
+            print('controlled-aaaa-empty ' + name)
+        else:
+            return
         sys.stdout.flush()
     else:
         outcome = 'forward-fail:unreachable'
