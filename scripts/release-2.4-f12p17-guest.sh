@@ -227,7 +227,18 @@ classify_denials_complete() { # $1=audit-file $2=outfile
   } > "$2"
   return 0
 }
-module_loaded() { semodule -l 2>/dev/null | grep -q "^$1" || return 1; }
+# the module-listing query is intermittently incomplete on this VM
+# (dispatch 13: the not-listed failure path's own dump shows the module
+# present in BOTH semodule -l and -lfull seconds after the same query
+# reported it absent, and dispatch 11 saw the listing flip between two
+# adjacent checks); re-read the store before concluding
+module_loaded() {
+  semodule -l 2>/dev/null | grep -q "^$1" && return 0
+  sleep 1
+  semodule -l 2>/dev/null | grep -q "^$1" && return 0
+  sleep 3
+  semodule -l 2>/dev/null | grep -q "^$1"
+}
 write_cil_module() {
   local f="/tmp/$1.cil"
   printf '%s\n' "$2" > "$f"
