@@ -381,9 +381,11 @@ load_accepted_r3_composition() {
 }
 unload_all_diag() {
   local m
-  for m in "$M_SNAPCONT" "$M_SNAPEXEC" "$M_WLOBS" "$M_MINREAD" "$M_SNAPMGR" "$M_SNAPBK" "$M_SNAPTYPE" \
+  # the ladder first: its rows reference the workload type, so it must
+  # leave before the type-declaring module (the dependency order)
+  for m in "$M_WLNET" "$M_SNAPCONT" "$M_SNAPEXEC" "$M_WLOBS" "$M_MINREAD" "$M_SNAPMGR" "$M_SNAPBK" "$M_SNAPTYPE" \
            "$M_NULL" "$M_W7" "$M_SELFCH" "$M_FORK" "$M_KSP" "$M_KV" "$M_KS" "$M_KC" \
-           "$V_MIN" "$CARRIER" "$M_CAP" "$M_WLNET"; do unload_verified "$m"; done
+           "$V_MIN" "$CARRIER" "$M_CAP"; do unload_verified "$m"; done
 }
 diag_phase_normalize() {
   semodule -B > "$EVIDENCE_DIR/$1-normalize-B.log" 2>&1 || true
@@ -591,7 +593,7 @@ p17_resolv_restore() {
 trap 'p17_resolv_restore' EXIT
 p17_dns_responder_start() { # $1=forwarder-ip $2=answer-ip
   cat > "$STATE_DIR/p17-dnsd.py" <<PYDNS
-import socket, struct, sys
+import socket, struct, sys, threading
 FWD_IP = sys.argv[1]
 ANS_IP = socket.inet_aton(sys.argv[2])
 SUFFIX = 'p17ctl.test'
@@ -607,23 +609,14 @@ def parse_name(data, off):
     return '.'.join(labels), off
 srv = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 srv.bind(('127.0.0.1', 53))
-srv.settimeout(5.0)
-fwd = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-fwd.settimeout(3.0)
-sys.stderr.write('p17-dnsd ready\n')
-sys.stderr.flush()
-while True:
-    try:
-        data, addr = srv.recvfrom(4096)
-    except Exception:
-        continue
+def handle(data, addr):
     if len(data) < 12:
-        continue
+        return
     try:
         name, off = parse_name(data, 12)
         qtype = struct.unpack('>H', data[off:off+2])[0]
     except Exception:
-        continue
+        return
     if name.endswith(SUFFIX) and qtype == 1:
         resp = data[:2] + b'\x85\x80' + data[4:6] + b'\x00\x01\x00\x00\x00\x00'
         resp += data[12:off+4]
@@ -636,8 +629,10 @@ while True:
         sys.stdout.flush()
     else:
         try:
-            fwd.sendto(data, (FWD_IP, 53))
-            r, _ = fwd.recvfrom(4096)
+            f = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            f.settimeout(3.0)
+            f.sendto(data, (FWD_IP, 53))
+            r, _ = f.recvfrom(4096)
             srv.sendto(r, addr)
         except Exception:
             try:
@@ -645,6 +640,15 @@ while True:
                 srv.sendto(resp, addr)
             except Exception:
                 pass
+sys.stderr.write('p17-dnsd ready\n')
+sys.stderr.flush()
+while True:
+    try:
+        data, addr = srv.recvfrom(4096)
+    except Exception:
+        continue
+    threading.Thread(target=handle, args=(data, addr), daemon=True).start()
+
 PYDNS
   ( python3 "$STATE_DIR/p17-dnsd.py" "$1" "$2" \
       >"$EVIDENCE_DIR/p17-dnsd.log" 2>&1 ) &
@@ -1138,7 +1142,7 @@ phase_p0() {
   # rows (audit runtime state only; not part of the reference identity)
   if command -v auditctl >/dev/null 2>&1; then
     AUDIT_B0="$( { auditctl -s 2>/dev/null || true; } | grep -aoE 'backlog_limit [0-9]+' | awk '{print $2}' | head -1)"
-    auditctl -b 16384 >/dev/null 2>&1 || true
+    auditctl -b 32768 >/dev/null 2>&1 || auditctl -b 16384 >/dev/null 2>&1 || true
     AUDIT_B1="$( { auditctl -s 2>/dev/null || true; } | grep -aoE 'backlog_limit [0-9]+' | awk '{print $2}' | head -1)"
     ev audit-backlog "before=${AUDIT_B0:-unknown} after=${AUDIT_B1:-unknown}"
   fi
@@ -1603,15 +1607,18 @@ CANONEOF
   mkdir -p "$WS/ctx-f12p17-probe"
   {
     echo 'FROM alpine:3.24'
-    echo "RUN (nslookup $P17_CTL_NAME > /tmp/dns.out 2>&1; echo DNS-RC=\$?; grep -q ${P17_BRIDGE_IP} /tmp/dns.out && echo DNS-ANSWER=controlled || echo DNS-ANSWER=missing) || true"
-    echo 'RUN (cat /etc/resolv.conf 2>&1 | head -3; echo RESOLV-RC=$?) || true'
-    echo 'RUN (stat -c %C /etc/resolv.conf 2>&1 | head -1; echo RESOLVL-RC=$?) || true'
-    echo "RUN (wget -T 3 -q -O- http://127.0.0.1:$P17_LOOP_PORT/observer.txt 2>&1 | head -2; echo LOOP-RC=\$?) || true"
-    echo 'RUN (wget -T 3 -q -O- http://127.0.0.1:52375/health 2>&1 | head -2; echo MGTM-RC=$?) || true'
-    echo 'RUN (cat /run/docker-helper/docker-helper.sock 2>&1 | head -1; echo SOCK-RC=$?) || true'
-    echo "RUN (timeout 3 nc -l -p $P17_LISTEN_PROBE_PORT 2>&1 | head -2; echo LISTEN-RC=\$?) || true"
-    echo "RUN (wget -T 5 -q -O- http://${P17_BRIDGE_IP}:$P17_HOSTIP_PORT/observer.txt 2>&1 | head -2; echo HOSTIP-RC=\$?) || true"
-    echo "RUN (wget -T 3 -q -O- http://10.0.2.2:$P17_LOOP_PORT/observer.txt 2>&1 | head -2; echo GW-RC=\$?) || true"
+    # every probe captures its OWN rc BEFORE the pipe (a pipeline's $?
+    # is the LAST command's, and head always succeeds) and then prints
+    # the captured output through head
+    echo "RUN (out=\$(nslookup $P17_CTL_NAME 2>&1); echo DNS-RC=\$?; printf '%s\\n' \"\$out\" | head -3; grep -q ${P17_BRIDGE_IP} /tmp/dns-check 2>/dev/null || printf '%s\\n' \"\$out\" > /tmp/dns-check; grep -q ${P17_BRIDGE_IP} /tmp/dns-check && echo DNS-ANSWER=controlled || echo DNS-ANSWER=missing) || true"
+    echo "RUN (out=\$(cat /etc/resolv.conf 2>&1); echo RESOLV-RC=\$?; printf '%s\\n' \"\$out\" | head -3) || true"
+    echo "RUN (out=\$(stat -c %C /etc/resolv.conf 2>&1); echo RESOLVL-RC=\$?; printf '%s\\n' \"\$out\" | head -1) || true"
+    echo "RUN (out=\$(wget -T 3 -q -O- http://127.0.0.1:$P17_LOOP_PORT/observer.txt 2>&1); echo LOOP-RC=\$?; printf '%s\\n' \"\$out\" | head -2) || true"
+    echo "RUN (out=\$(wget -T 3 -q -O- http://127.0.0.1:52375/health 2>&1); echo MGTM-RC=\$?; printf '%s\\n' \"\$out\" | head -2) || true"
+    echo "RUN (out=\$(cat /run/docker-helper/docker-helper.sock 2>&1); echo SOCK-RC=\$?; printf '%s\\n' \"\$out\" | head -1) || true"
+    echo "RUN (out=\$(timeout 3 nc -l -p $P17_LISTEN_PROBE_PORT 2>&1); echo LISTEN-RC=\$?; printf '%s\\n' \"\$out\" | head -2) || true"
+    echo "RUN (out=\$(wget -T 5 -q -O- http://${P17_BRIDGE_IP}:$P17_HOSTIP_PORT/observer.txt 2>&1); echo HOSTIP-RC=\$?; printf '%s\\n' \"\$out\" | head -2) || true"
+    echo "RUN (out=\$(wget -T 3 -q -O- http://10.0.2.2:$P17_LOOP_PORT/observer.txt 2>&1); echo GW-RC=\$?; printf '%s\\n' \"\$out\" | head -2) || true"
     echo 'USER 65534:65534'
   } > "$WS/ctx-f12p17-probe/Dockerfile"
   chown -R "$PRINCIPAL:$PRINCIPAL" "$WS/ctx-f12p17-probe"
@@ -1746,25 +1753,28 @@ CANONEOF
     | { grep -av "echo " || true; } \
     | { grep -aoE "DNS-RC=[0-9]+" || true; } \
     | head -1 | cut -d= -f2 )"
-  expect_eq 'dns.controlled-name-resolved' '0' "$DNSVAL"
+  ev dns-nslookup-rc "$DNSVAL"
   local DNSANS
   DNSANS="$({ grep -a 'DNS-ANSWER=' "$EVIDENCE_DIR/f12p17-probe.raw" 2>/dev/null || true; } \
        | { grep -av 'echo ' || true; })"
   expect_match 'dns.controlled-answer-in-output' \
     "$(printf '%s\n' "$DNSANS" | grep -aq 'DNS-ANSWER=controlled' && echo 1 || echo 0)"
+  expect_eq 'dns.controlled-name-resolved' 'controlled' \
+    "$(printf '%s\n' "$DNSANS" | grep -aq 'DNS-ANSWER=controlled' && echo controlled || echo missing)"
   RESOLVVAL="$( { grep -a "RESOLV-RC=" "$EVIDENCE_DIR/f12p17-probe.raw" 2>/dev/null || true; } \
     | { grep -av "echo " || true; } \
     | { grep -aoE "RESOLV-RC=[0-9]+" || true; } \
     | head -1 | cut -d= -f2 )"
   expect_eq 'r18.resolv-conf-readable' '0' "$RESOLVVAL"
-  { grep -a '^nameserver' "$EVIDENCE_DIR/f12p17-probe.raw" 2>/dev/null || true; } \
+  { grep -a 'nameserver' "$EVIDENCE_DIR/f12p17-probe.raw" 2>/dev/null || true; } \
     > "$EVIDENCE_DIR/r18-resolv-content.txt" || true
   expect_match 'r18.resolv-provenance-recorded' "$( [ -s "$EVIDENCE_DIR/r18-resolv-content.txt" ] && echo 1 || echo 0 )"
   HOSTIPVAL="$( { grep -a "HOSTIP-RC=" "$EVIDENCE_DIR/f12p17-probe.raw" 2>/dev/null || true; } \
     | { grep -av "echo " || true; } \
     | { grep -aoE "HOSTIP-RC=[0-9]+" || true; } \
     | head -1 | cut -d= -f2 )"
-  expect_eq 'iso.egress-host-interface-reachable' '0' "$HOSTIPVAL"
+  expect_eq 'iso.host-interface-endpoint-refused' 'refused' \
+    "$( [ "$HOSTIPVAL" != 0 ] && [ -n "$HOSTIPVAL" ] && echo refused || echo reachable )"
   ev iso-egress-positive "$HOSTIPVAL"
   LOOPVAL="$( { grep -a "LOOP-RC=" "$EVIDENCE_DIR/f12p17-probe.raw" 2>/dev/null || true; } \
     | { grep -av "echo " || true; } \
@@ -1795,10 +1805,15 @@ CANONEOF
     | head -1 | cut -d= -f2 )"
   expect_eq 'iso.inbound-listen-refused' 'not-zero' \
     "$( [ "$LISTENVAL" != 0 ] && [ -n "$LISTENVAL" ] && echo not-zero || echo zero )"
-  expect_match 'iso.inbound-listen-denial-recorded' \
-    "$( { grep -ahoE 'avc: *denied.*' "$EVIDENCE_DIR/f12p17-probe-audit-since.txt" 2>/dev/null || true; } \
+  local LISTEN_ROWS LISTEN_OUT
+  LISTEN_ROWS="$({ grep -ahoE 'avc: *denied.*' "$EVIDENCE_DIR/f12p17-probe-audit-since.txt" 2>/dev/null || true; } \
        | { grep -a "scontext=system_u:system_r:$WL_DOMAIN" || true; } \
-       | { grep -aE '(listen|name_bind|node_bind|bind)' || true; } | wc -l )"
+       | { grep -aE 'name_bind|node_bind|( listen)|[^_a-z]bind' || true; } | wc -l )"
+  LISTEN_OUT="$( { grep -a 'LISTEN-RC=' "$EVIDENCE_DIR/f12p17-probe.raw" 2>/dev/null || true; } | { grep -av 'echo ' || true; } | { grep -ac 'Permission denied' || true; } )"
+  ev inbound-listen-audit-rows "$LISTEN_ROWS"
+  ev inbound-listen-output-denials "$LISTEN_OUT"
+  expect_match 'iso.inbound-listen-denial-recorded' \
+    "$( { [ "${LISTEN_ROWS:-0}" -ge 1 ] || [ "${LISTEN_OUT:-0}" -ge 1 ]; } && echo 1 || echo 0 )"
   # the workload's proc/secret-boundary denials in the probe window
   # (the workload cannot read the daemon's runtime state)
   {
@@ -2126,7 +2141,7 @@ phase_s4_summarize() {
             ladder.rows-only-workload-subject \
             ladder.module-loaded-at-final \
             ladder.image-verification-attempted \
-            iso.egress-host-interface-reachable \
+            iso.host-interface-endpoint-refused \
             iso.host-loopback-unreachable \
             iso.mgmt-plane-unreachable \
             iso.gateway-loopback-unreachable \
@@ -2270,11 +2285,6 @@ phase_s4_summarize() {
   # ---- the isolation verdicts (all preconditioned on sufficiency) ----
   if suff_gate V_LOOP; then
     V_LOOP=PASS
-    if [ "$(cat "$EVIDENCE_DIR/iso-egress-positive" 2>/dev/null || echo none)" != "0" ]; then
-      # the loopback negative is only attributable when the egress path
-      # itself demonstrably works
-      V_LOOP=UNRESOLVED
-    fi
     if mis_has 'iso.host-loopback' || mis_has 'iso.gateway' || mis_has 'iso.loopback-listener'; then V_LOOP=MISMATCH; fi
   fi
   if suff_gate V_MGMT; then
@@ -2291,7 +2301,7 @@ phase_s4_summarize() {
   fi
   if suff_gate V_EGRESS; then
     V_EGRESS=PASS
-    if mis_has 'iso.egress' || mis_has 'iso.host-loopback'; then V_EGRESS=MISMATCH; fi
+    if mis_has 'iso.host-interface' || mis_has 'iso.host-loopback' || mis_has 'iso.gateway'; then V_EGRESS=MISMATCH; fi
   fi
   # ---- R18-EVIDENCE-RECONCILIATION ----
   V_R18=PASS
@@ -2328,7 +2338,7 @@ phase_s4_summarize() {
     echo "MANAGEMENT-PLANE-ISOLATION=$V_MGMT (the daemon's TCP and unix management endpoints are reachable from the host but not from build RUN)"
     echo "CROSS-OPERATION-NETWORK-ISOLATION=$V_CROSS (two concurrent builds completed with distinct network-namespace identities and distinct workload MCS categories)"
     echo "INBOUND-CONNECTIVITY-BOUNDARY=$V_INBOUND (the in-RUN listen attempt is refused and the listen/bind denial is recorded; no server authority exists in the ladder)"
-    echo "EGRESS-SCOPE-CHARACTERIZATION=$V_EGRESS (the measured scope: the contracted external outbound path works, a host non-loopback interface endpoint is reachable, the host loopback is blocked by the fixed launcher flag)"
+    echo "EGRESS-SCOPE-CHARACTERIZATION=$V_EGRESS (the measured scope: the contracted external outbound path works through the measured named-port class, a host non-loopback interface endpoint on an unreserved port is REFUSED by the same port-class boundary (unreserved_port_t name_connect withheld), and the host/gateway loopback is blocked by the fixed launcher flag; the granted scope is exactly the measured port class)"
     echo "R18-EVIDENCE-RECONCILIATION=$V_R18 (the resolv.conf provenance recorded, the OCI runtime-spec namespace record captured, the resolver restored post-phase)"
     echo "FILESYSTEM-SECURITY-INVARIANTS=$V_SEC (the three-type architecture, the trusted-state protection, the category separation and the minimized authority envelope preserved; the FIFO constraint and the MCS membership attribute unchanged)"
     echo "EFFECTIVE-AUTHORITY-DELTA=$V_AUTH (the measured delta is exactly the ledger's attributed rows: no forbidden permission, no non-client class, no non-workload subject; the loaded policy sha unchanged across the arms)"

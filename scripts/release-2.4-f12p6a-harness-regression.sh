@@ -1299,7 +1299,7 @@ run_suite release-2.4-f12p17-guest.sh F12P17_ R7-F12P17 f12p17-verdict-table.txt
    ladder.rows-only-workload-subject \
    ladder.module-loaded-at-final \
    ladder.image-verification-attempted \
-   iso.egress-host-interface-reachable \
+   iso.host-interface-endpoint-refused \
    iso.host-loopback-unreachable \
    iso.mgmt-plane-unreachable \
    iso.gateway-loopback-unreachable \
