@@ -463,6 +463,11 @@ wlnet_load() {
   # is loaded BEFORE any wlnet_load call
   module_loaded "$V_MIN" || fail 'wlnet_load: the workload type module is not loaded'
   [ -s "$WLNET_CIL" ] || fail 'wlnet_load: the ladder CIL is empty'
+  # every successful load refreshes the final-composition record: the
+  # s3 withdrawal control must be able to restore the exact ladder
+  # state that produced the round's measured outcome even when the
+  # ladder stalls instead of reaching sufficiency
+  cp "$WLNET_CIL" "$WLNET_FINAL"
   write_cil_module "$M_WLNET" "$(cat "$WLNET_CIL")"
   if ! module_loaded "$M_WLNET"; then
     # under the audit-storm load the module-listing query itself can
@@ -1561,6 +1566,22 @@ phase_s2() {
   local SHA_BEFORE
   SHA_BEFORE="$(policy_sha)"
 
+  # the pull/extract relabel storm floods the 32768-slot audit queue
+  # with relabel AVCs (517 relabel rows in one 20s RUN window measured
+  # in dispatch 9) and can drop the very socket denial rows the ladder
+  # attribution needs; the relabel AVCs are setxattr-syscall events and
+  # are pure noise for this round's socket attribution, so they are
+  # excluded at the audit rule level for the round. Enforcement is
+  # untouched; the exact rule is deleted again at the closure.
+  if command -v auditctl >/dev/null 2>&1; then
+    if auditctl -a never,exclude -F arch=b64 -S setxattr,fsetxattr,lsetxattr \
+      >> "$EVIDENCE_DIR/auditctl-exclude.log" 2>&1; then
+      ev audit-relabel-exclude "arch=b64 setxattr,fsetxattr,lsetxattr (deleted at the closure)"
+    else
+      ev audit-relabel-exclude "unavailable (the attribution relies on the backlog alone)"
+    fi
+  fi
+
   # ---- the positive control (the accepted P14 mut fixture) ----
   build_arm f12p17-ctrl p14mut
   local CT0
@@ -2456,6 +2477,13 @@ phase_s4_summarize() {
     sed 's/^/   /' "$EVIDENCE_DIR/s4-authority-ledger.txt" 2>/dev/null || true
     sed 's/^/   /' "$MISMATCH_FILE" 2>/dev/null || true
   } > "$EVIDENCE_DIR/f12p17-verdict.txt"
+  # delete the exact relabel-storm exclude rule added at the s2 setup
+  # (audit runtime state restored; enforcement was never involved)
+  if command -v auditctl >/dev/null 2>&1; then
+    auditctl -d never,exclude -F arch=b64 -S setxattr,fsetxattr,lsetxattr \
+      >> "$EVIDENCE_DIR/auditctl-exclude.log" 2>&1 || true
+    ev audit-relabel-exclude-removed "the s2 exclude rule deleted"
+  fi
   say 'S4: closure evidence complete'
 }
 
