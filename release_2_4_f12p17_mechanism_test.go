@@ -148,7 +148,7 @@ func TestF12P17LadderAuthorityContract(t *testing.T) {
 	if !strings.Contains(s, "P17_LISTENER_PERMS='listen accept name_bind'") {
 		t.Fatal("the listener-permission contract line is missing or changed")
 	}
-	if !strings.Contains(s, "a bind whose target is a port type (the port-binding sense)") {
+	if !strings.Contains(s, "bind whose target is a port type (the port-binding sense)") {
 		t.Fatal("the port-binding-sense bind conflict is missing")
 	}
 	// the ladder classes are exactly the client socket classes
