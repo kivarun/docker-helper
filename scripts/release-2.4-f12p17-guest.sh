@@ -737,8 +737,8 @@ def handle(data, addr):
             try:
                 srv.sendto(resp, addr)
             except Exception as exc:
-                print('controlled-answer send-fail ' + repr(exc))
-            print('controlled-answer ' + name)
+                print('controlled-answer send-fail ' + repr(exc) + ' to=' + repr(addr))
+            print('controlled-answer ' + name + ' to=' + repr(addr))
         elif qtype == 28:
             # NOERROR with an empty answer: the name exists but has no
             # AAAA; forwarding it would return the upstream's NXDOMAIN
@@ -747,8 +747,8 @@ def handle(data, addr):
             resp += data[12:off + 4]
             try:
                 srv.sendto(resp, addr)
-            except Exception:
-                pass
+            except Exception as exc:
+                print('controlled-aaaa reply-fail ' + repr(exc))
             print('controlled-aaaa-empty ' + name)
         else:
             return
@@ -773,9 +773,9 @@ def handle(data, addr):
         if comp is not None:
             try:
                 srv.sendto(comp, addr)
-            except Exception:
-                pass
-        print('%.3f query %s qtype=%d %s' % (time.time(), name, qtype, outcome))
+            except Exception as exc:
+                outcome += ' reply-fail:' + repr(exc)
+        print('%.3f query %s qtype=%d %s from=%s' % (time.time(), name, qtype, outcome, addr))
         sys.stdout.flush()
 
 srv = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
