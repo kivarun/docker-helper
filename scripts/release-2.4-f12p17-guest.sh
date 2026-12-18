@@ -620,7 +620,13 @@ p17_host_bridge_ip() {
 }
 p17_resolv_switch() {
   cp /etc/resolv.conf "$STATE_DIR/resolv.conf.orig"
-  printf 'nameserver 127.0.0.1\n' > /etc/resolv.conf
+  # the dnsd must see the container's queries first; the original
+  # nameserver stays as a fallback forwarding target for libslirp
+  # instances that try more than one nameserver
+  {
+    printf 'nameserver 127.0.0.1\n'
+    awk '/^nameserver/ {print; exit}' /etc/resolv.conf 2>/dev/null || true
+  } > /etc/resolv.conf
   P17_RESOLV_SWITCHED=1
 }
 p17_resolv_restore() {
@@ -663,23 +669,25 @@ def handle(data, addr):
         resp += b'\xc0\x0c' + b'\x00\x01' + b'\x00\x01' + struct.pack('>I', 30) + b'\x00\x04' + ANS_IP
         try:
             srv.sendto(resp, addr)
-        except Exception:
-            pass
+        except Exception as exc:
+            print('controlled-answer send-fail ' + repr(exc))
         print('controlled-answer ' + name)
         sys.stdout.flush()
     else:
-        try:
-            f = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            f.settimeout(3.0)
-            f.sendto(data, (FWD_IP, 53))
-            r, _ = f.recvfrom(4096)
-            srv.sendto(r, addr)
-        except Exception:
+        outcome = 'forwarded-ok'
+        for attempt in (1, 2):
             try:
-                resp = data[:2] + b'\x81\x82' + data[4:12]
-                srv.sendto(resp, addr)
-            except Exception:
-                pass
+                f = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                f.settimeout(3.0)
+                f.sendto(data, (FWD_IP, 53))
+                r, _ = f.recvfrom(4096)
+                srv.sendto(r, addr)
+                outcome = 'forwarded-ok'
+                break
+            except Exception as exc:
+                outcome = 'forward-fail:' + repr(exc)
+        print('query ' + name + ' qtype=' + str(qtype) + ' ' + outcome)
+        sys.stdout.flush()
 sys.stderr.write('p17-dnsd ready\n')
 sys.stderr.flush()
 while True:
@@ -1631,6 +1639,14 @@ phase_s2() {
   ev p17-dns-host-probe "$DNSCTL"
   expect_eq 'dns.controlled-responder-host-positive' 'resolved' \
     "$( [ -n "$DNSCTL" ] && echo resolved || echo unresolved )"
+  # the dnsd's FORWARD leg positive control: the host resolves a real
+  # repository name through the responder's forwarding path (the leg
+  # the rung arms' apk DNS depends on; dispatch 12 stalled the ladder
+  # with every socket row granted while the fetched replies were never
+  # accepted by musl — this probe localizes the failing leg)
+  local DNSFWD
+  DNSFWD="$({ getent hosts dl-cdn.alpinelinux.org 2>/dev/null || true; } | awk '{print $1; exit}')"
+  ev dns-forward-host-probe "address=${DNSFWD:-unresolved}"
   # the loopback listener's own positive control
   local LCURL RCURL MGURL MGUURL
   LCURL="$( { curl -fsS -m 5 "http://127.0.0.1:$P17_LOOP_PORT/observer.txt" || true; } | head -1)"
