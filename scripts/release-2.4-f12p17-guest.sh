@@ -653,7 +653,7 @@ FWD_IP = sys.argv[1]
 ANS_IP = socket.inet_aton(sys.argv[2])
 SUFFIX = 'p17ctl.test'
 CACHE = {}
-CACHE_TTL = 300
+CACHE_TTL = 3600
 
 def parse_name(data, off):
     labels = []
@@ -1278,27 +1278,34 @@ PYLAYERS
       cat "$1" 2>/dev/null
     fi
   }
+  # NOTE on pipeline status: everything below is read with a full-stream
+  # consumer (grep -a ... without -q, or a captured listing): the script
+  # runs with pipefail, and an early-exiting grep -q sends SIGPIPE to the
+  # tar/gzip producer, turning a MATCH into a false failure (dispatch 22:
+  # 'curl-present-in-layers=0' on an image whose apk layer carries curl)
   local CURL=0 CERTS=0 BADX=0 BADPATH=0 foundcurl=""
   while read -r l; do
     [ -n "$l" ] || continue
     f="$EX/$l"
     [ -f "$f" ] || continue
+    local TLIST NCURL NCERTS NX1 NX2
+    TLIST="$( { layer_stream "$f" | tar -tf - 2>/dev/null || true; } )"
     if [ -z "$foundcurl" ]; then
-      if layer_stream "$f" | tar -tf - 2>/dev/null | grep -aq '^usr/bin/curl$'; then
-        CURL=1; foundcurl="$f"
-      fi
+      NCURL="$(printf '%s\n' "$TLIST" | { grep -acE '^usr/bin/curl$' || true; })"
+      if [ "$(printf '%s' "${NCURL:-0}")" != "0" ]; then CURL=1; foundcurl="$f"; fi
     fi
     if [ "$CERTS" = "0" ]; then
-      if layer_stream "$f" | tar -tf - 2>/dev/null | grep -aq '^etc/ssl/certs/'; then
-        CERTS=1
-      fi
+      NCERTS="$(printf '%s\n' "$TLIST" | { grep -acE '^etc/ssl/certs/' || true; })"
+      if [ "$(printf '%s' "${NCERTS:-0}")" != "0" ]; then CERTS=1; fi
     fi
-    if layer_stream "$f" | grep -aq 'security.selinux'; then BADX=$((BADX+1)); fi
-    if layer_stream "$f" | grep -aq 'SCHILY.xattr'; then BADX=$((BADX+1)); fi
+    NX1="$( { layer_stream "$f" | grep -ac 'security.selinux' || true; } )"
+    NX2="$( { layer_stream "$f" | grep -ac 'SCHILY.xattr' || true; } )"
+    if [ "$(printf '%s' "${NX1:-0}")" != "0" ]; then BADX=$((BADX+1)); fi
+    if [ "$(printf '%s' "${NX2:-0}")" != "0" ]; then BADX=$((BADX+1)); fi
   done < "$EVIDENCE_DIR/$1-layer-list.txt"
-  if grep -arIl 'docker-helper' "$EX" --exclude='*.tar' 2>/dev/null | head -1 | grep -q .; then
-    BADPATH=1
-  fi
+  local BADPATH_HIT
+  BADPATH_HIT="$( { grep -arIl 'docker-helper' "$EX" --exclude='*.tar' 2>/dev/null || true; } | head -1)"
+  if [ -n "$BADPATH_HIT" ]; then BADPATH=1; fi
   local USERCFG
   USERCFG="$(python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));i=d[0] if isinstance(d,list) else d;print(i.get("Config",{}).get("User",""))' "$EVIDENCE_DIR/$1-inspect.json" 2>/dev/null || true)"
   {
@@ -1777,7 +1784,19 @@ phase_s2() {
   local LCURL RCURL MGURL MGUURL
   LCURL="$( { curl --noproxy "*" -fsS -m 5 "http://127.0.0.1:$P17_LOOP_PORT/observer.txt" || true; } | head -1)"
   expect_eq 'iso.loopback-listener-host-positive' 'p17-host-observer-token' "$LCURL"
-  RCURL="$( { curl --noproxy "*" -fsS -m 5 "http://${P17_BRIDGE_IP:-$P17_PRIMARY_IP}:$P17_HOSTIP_PORT/observer.txt" || true; } | head -1)"
+  local HOSTIP_ADDR="${P17_BRIDGE_IP:-$P17_PRIMARY_IP}"
+  local RCURL RCURL_RC
+  RCURL="$( { curl --noproxy "*" -fsS -m 5 "http://$HOSTIP_ADDR:$P17_HOSTIP_PORT/observer.txt" 2>&1 || true; } | head -1)"
+  RCURL_RC="$( { curl --noproxy "*" -fsS -m 5 -o /dev/null "http://$HOSTIP_ADDR:$P17_HOSTIP_PORT/observer.txt" 2>/dev/null && echo 0 || echo nonzero; } )"
+  {
+    echo "hostip=$HOSTIP_ADDR port=$P17_HOSTIP_PORT curl-rc=$RCURL_RC out=$RCURL"
+    echo "== docker0 address =="
+    ip -4 -o addr show docker0 2>&1 || true
+    echo "== route to the listener address =="
+    ip route get "$HOSTIP_ADDR" 2>&1 || true
+    echo "== listener process =="
+    ps -o pid,cmd -p "${P17_HOSTIP_PID:-0}" 2>&1 || true
+  } > "$EVIDENCE_DIR/p17-hostip-diag.txt" 2>&1
   expect_eq 'iso.hostip-listener-host-positive' 'p17-host-observer-token' "$RCURL"
   MGURL="$( { curl --noproxy "*" -fsS -m 5 "http://127.0.0.1:52375/health" || true; } | head -c 40)"
   ev p17-mgmt-tcp-host-probe "$MGURL"
