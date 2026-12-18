@@ -1111,6 +1111,18 @@ CANONEOF
       # WHOLE probe sequence and each probe's outcome is recorded by
       # its marker; the markers are gated host-side
       ;;
+    dnsdiag)
+      # the container-side DNS ground-truth fixture: two direct
+      # questions (a real name, the controlled name) whose answers and
+      # denials feed the ladder attribution; every RUN swallows its own
+      # failure so both questions are always asked
+      {
+        echo 'FROM alpine:3.24'
+        echo "RUN (out=\$(nslookup dl-cdn.alpinelinux.org 2>&1); echo NS-RC=\$?; printf '%s\\n' \"\$out\" | head -3) || true"
+        echo "RUN (out=\$(nslookup $P17_CTL_NAME 2>&1); echo CTL-RC=\$?; printf '%s\\n' \"\$out\" | head -3) || true"
+        echo 'USER 65534:65534'
+      } > "$1/Dockerfile"
+      ;;
     none)
       ;;
     *) fail "unknown fixture kind $2" ;;
