@@ -425,8 +425,10 @@ wlnet_row_self() { # $1=class $2=perms -> the canonical CIL row text
 wlnet_row_port() { # $1=port-type $2=perm $3=class -> the CIL row text
   printf '(allow %s %s (%s (%s)))\n' "$WL_DOMAIN" "$1" "$3" "$2"
 }
-wlnet_has_row() { # $1=key
-  { grep -aqxF "$1" "$WLNET_GRANTED" 2>/dev/null || true; }
+wlnet_has_row() { # $1=key; the grep status IS the return value (the
+  # `|| true` form would make every grant look already-present and
+  # starve the ladder into an empty CIL)
+  grep -aqxF "$1" "$WLNET_GRANTED" 2>/dev/null
 }
 wlnet_grant_self() { # $1=class $2=perms $3=origin-tag
   local key
@@ -583,7 +585,7 @@ while True:
     except Exception:
         continue
     if name.endswith(SUFFIX) and qtype == 1:
-        resp = data[:2] + b'\x85\x80' + data[4:6] + b'\x00\x01\x00\x01\x00\x00\x00\x00'
+        resp = data[:2] + b'\x85\x80' + data[4:6] + b'\x00\x01\x00\x00\x00\x00'
         resp += data[12:off+4]
         resp += b'\xc0\x0c' + b'\x00\x01' + b'\x00\x01' + struct.pack('>I', 30) + b'\x00\x04' + ANS_IP
         try:
@@ -608,7 +610,7 @@ PYDNS
       >"$EVIDENCE_DIR/p17-dnsd.log" 2>&1 ) &
   P17_DNSD_PID=$!
   for _ in 1 2 3 4 5 6 7 8 9 10; do
-    if { grep -aq 'p17-dnsd ready' "$EVIDENCE_DIR/p17-dnsd.log" 2>/dev/null || true; }; then break; fi
+    if grep -aq 'p17-dnsd ready' "$EVIDENCE_DIR/p17-dnsd.log" 2>/dev/null; then break; fi
     sleep 0.3
   done
   kill -0 "$P17_DNSD_PID" 2>/dev/null || fail 'the p17 DNS responder did not start'
@@ -1729,7 +1731,7 @@ CANONEOF
   CA_T0="$(cat "$EVIDENCE_DIR/f12p17-concA.t0" 2>/dev/null || date +%s)"
   CB_T0="$(cat "$EVIDENCE_DIR/f12p17-concB.t0" 2>/dev/null || date +%s)"
   extract_since /var/log/audit/audit.log "$((CA_T0 - 2))" "$EVIDENCE_DIR/f12p17-concA-audit-since.txt"
-  extract_since /var/log/audit/audit.log "$((CB_T0 - 2))" "$EVIDENCE_DIR/f12p17-concB-audit-since.txt" 
+  extract_since /var/log/audit/audit.log "$((CB_T0 - 2))" "$EVIDENCE_DIR/f12p17-concB-audit-since.txt"
   local CONCA_RC CONCB_RC
   CONCA_RC="$(arm_rc f12p17-concA)"
   CONCB_RC="$(arm_rc f12p17-concB)"
