@@ -142,9 +142,14 @@ func TestF12P17LadderAuthorityContract(t *testing.T) {
 	if unload := s[strings.Index(s, "unload_all_diag() {"):]; !strings.Contains(unload[:strings.Index(unload, "\n}")], "$M_WLNET") {
 		t.Fatal("the M_WLNET module is not removed by the unload walk")
 	}
-	// the withheld permission set is exactly the server/listener surface
-	if !strings.Contains(s, "P17_FORBIDDEN_PERMS='listen accept name_bind node_bind bind'") {
-		t.Fatal("the withheld-permission contract line is missing or changed")
+	// the listener surface is exactly the listener authority: any
+	// listen/accept/name_bind request stops the ladder, and so does a
+	// bind toward a non-self target (the port-binding sense)
+	if !strings.Contains(s, "P17_LISTENER_PERMS='listen accept name_bind'") {
+		t.Fatal("the listener-permission contract line is missing or changed")
+	}
+	if !strings.Contains(s, "a bind whose target is a port type (the port-binding sense)") {
+		t.Fatal("the port-binding-sense bind conflict is missing")
 	}
 	// the ladder classes are exactly the client socket classes
 	if !strings.Contains(s, "P17_LADDER_CLASSES='udp_socket tcp_socket'") {

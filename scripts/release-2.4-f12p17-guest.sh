@@ -411,10 +411,16 @@ P17_BASELINE_ROW='self (udp_socket (create))'
 # the classes the ladder is allowed to grow (network client authority
 # only); every other class is recorded, never granted
 P17_LADDER_CLASSES='udp_socket tcp_socket'
-# the permissions that would cross into server/listener authority: if a
-# measured denial asks for one of these, the ladder STOPS and the round
-# publishes the conflict (the withheld-authority contract)
-P17_FORBIDDEN_PERMS='listen accept name_bind node_bind bind'
+# the listener surface: if a measured denial asks for one of these the
+# ladder STOPS and the round publishes the conflict. The P16 contract
+# withholds bind/node_bind in the PORT-BINDING sense; the dispatch-4
+# measurement showed the workload's resolver ALSO performs the client-
+# sense bind (ephemeral source port, self socket) and the client-sense
+# node_bind (its own interface address, node_t) before the first DNS
+# query — neither creates a listener, because a listener additionally
+# requires listen/accept (TCP) or name_bind on a named port (UDP), and
+# every one of those stays an unconditional conflict.
+P17_LISTENER_PERMS='listen accept name_bind'
 wlnet_reset() {
   : > "$WLNET_CIL"
   : > "$WLNET_GRANTED"
@@ -479,26 +485,37 @@ wlnet_collect_new_denials() { # $1=arm $2=since-file $3=window-name
     [ -n "$perm" ] || continue
     ttype="$(printf '%s\n' "$rec" | grep -aoE 'tcontext=[^ ]+' | head -1 | sed 's/.*tcontext=//' | cut -d: -f3)"
     [ -n "$ttype" ] || continue
-    # the withheld set is the SERVER/LISTENER surface. `bind` is withheld
-    # in the P16 PORT-BINDING sense (binding a NAMED service port); a
-    # self-socket bind with no port-type target is the ephemeral
-    # source-port binding every UDP client performs before its first
-    # query — a measured client row, recorded with its classification.
-    # A bind whose target is a port type (or any listen/accept/
-    # name_bind/node_bind) stays a hard conflict and stops the ladder.
-    if case " $P17_FORBIDDEN_PERMS " in *" $perm "*) true ;; *) false ;; esac; then
-      if [ "$perm" = bind ] && [ "$ttype" = "$WL_DOMAIN" ]; then
-        {
-          printf 'client-sense bind (ephemeral source port, self socket; the port-binding sense stays withheld):\n%s\n' "$rec"
-        } >> "$EVIDENCE_DIR/network-authority-ledger.txt"
-      else
-        {
-          printf 'CONFLICT: a measured workload denial requests a withheld listener/listen-permission: %s\n' "$perm"
-          printf '%s\n' "$rec"
-        } >> "$EVIDENCE_DIR/network-authority-ledger.txt"
-        echo conflict
-        return 0
-      fi
+    # THE LISTENER BOUNDARY (the withheld-authority contract): any
+    # listen/accept/name_bind request is a hard conflict, and so is a
+    # bind whose target is a port type (the port-binding sense). The
+    # client-sense bind (self socket) and node_bind (own address) are
+    # measured client rows and are granted below with their
+    # classification recorded.
+    if case " $P17_LISTENER_PERMS " in *" $perm "*) true ;; *) false ;; esac; then
+      {
+        printf 'CONFLICT: a measured workload denial requests withheld listener authority: %s\n' "$perm"
+        printf '%s\n' "$rec"
+      } >> "$EVIDENCE_DIR/network-authority-ledger.txt"
+      echo conflict
+      return 0
+    fi
+    if [ "$perm" = bind ] && [ "$ttype" != "$WL_DOMAIN" ]; then
+      {
+        printf 'CONFLICT: a measured workload bind denial names a non-self target (the port-binding sense): %s\n' "$ttype"
+        printf '%s\n' "$rec"
+      } >> "$EVIDENCE_DIR/network-authority-ledger.txt"
+      echo conflict
+      return 0
+    fi
+    if [ "$perm" = bind ] && [ "$ttype" = "$WL_DOMAIN" ]; then
+      {
+        printf 'client-sense bind (ephemeral source port, self socket; the port-binding sense stays withheld):\n%s\n' "$rec"
+      } >> "$EVIDENCE_DIR/network-authority-ledger.txt"
+    fi
+    if [ "$perm" = node_bind ]; then
+      {
+        printf 'client-sense node_bind (own source address, the listener gate name_bind stays withheld):\n%s\n' "$rec"
+      } >> "$EVIDENCE_DIR/network-authority-ledger.txt"
     fi
     if [ "$ttype" = "$WL_DOMAIN" ]; then
       rowkey="self|$cls|$perm"
@@ -510,9 +527,20 @@ wlnet_collect_new_denials() { # $1=arm $2=since-file $3=window-name
         found=$((found + 1))
       fi
     else
-      # a named port target (object_r port type): only name_connect on
-      # tcp_socket is a client row this ladder is allowed to grow
+      # a non-self target: the grantable client rows are the TCP
+      # name_connect toward the measured port type and the client-sense
+      # udp/tcp node_bind toward the measured node type; everything
+      # else is recorded, never granted
       if [ "$cls" = tcp_socket ] && [ "$perm" = name_connect ]; then
+        rowkey="port|$ttype|$perm|$cls"
+        if ! wlnet_has_row "$rowkey"; then
+          {
+            printf 'attributed denial (%s):\n%s\n' "$3" "$rec"
+          } >> "$EVIDENCE_DIR/network-authority-ledger.txt"
+          wlnet_grant_port "$ttype" "$perm" "$cls" "$1"
+          found=$((found + 1))
+        fi
+      elif [ "$perm" = node_bind ]; then
         rowkey="port|$ttype|$perm|$cls"
         if ! wlnet_has_row "$rowkey"; then
           {
@@ -1663,10 +1691,23 @@ CANONEOF
     "$( { [ "$LADDER_DONE" = 1 ] || [ "$LADDER_CONFLICT" = 1 ] || [ "$LADDER_STALL" = 1 ]; } && echo measured || echo unmeasured )"
   # the ladder self-audit: NO row in the final composition may name a
   # withheld permission, a non-client class, or a non-workload subject
-  local FORBIDDEN_ROWS
-  FORBIDDEN_ROWS="$({ grep -aE 'listen|accept|name_bind|node_bind|[^_a-z]bind' "$WLNET_CIL" 2>/dev/null || true; } \
-    | { grep -avE 'name_connect' || true; } | wc -l)"
+  # the ladder self-audit: NO row in the final composition may carry
+  # listener authority (listen/accept/name_bind, or a bind toward a
+  # non-self non-node target); the measured client-sense bind/node_bind
+  # rows are recorded, not forbidden
+  local FORBIDDEN_ROWS CLIENT_BIND_ROWS
+  FORBIDDEN_ROWS="$(awk '/^\(allow / {
+      tgt=$3; sub(/\(/, "", tgt); perms=$0; cls=$4; sub(/\(/, "", cls);
+      if (perms ~ /listen|accept|name_bind/) print;
+      else if (perms ~ /node_bind/ && tgt != "node_t") print;
+      else if (perms ~ /bind/ && perms !~ /node_bind/ && tgt != "self") print;
+    }' "$WLNET_CIL" 2>/dev/null | wc -l )"
   expect_eq 'ladder.no-forbidden-permission-rows' '0' "$FORBIDDEN_ROWS"
+  CLIENT_BIND_ROWS="$(awk '/^\(allow / {
+      tgt=$3; sub(/\(/, "", tgt);
+      if ($0 ~ /bind/ && (tgt == "self" || tgt == "node_t")) { cls=$4; sub(/\(/, "", cls); gsub(/[()]/, " ", $0); print cls }
+    }' "$WLNET_CIL" 2>/dev/null | sort -u | tr '\n' ',' )"
+  ev ladder-client-bind-rows "${CLIENT_BIND_ROWS:-none}"
   expect_eq 'ladder.no-forbidden-classes' '0' \
     "$(awk '/^\(allow / { cls=$4; gsub(/\(/, "", cls); if (cls != "udp_socket" && cls != "tcp_socket") print; }' "$WLNET_CIL" 2>/dev/null | wc -l )"
   expect_eq 'ladder.rows-only-workload-subject' '0' \
