@@ -654,29 +654,85 @@ import socket, struct, sys, threading, time
 FWD_IP = sys.argv[1]
 ANS_IP = socket.inet_aton(sys.argv[2])
 SUFFIX = 'p17ctl.test'
+
 def parse_name(data, off):
+    # full label parsing WITH compression-pointer support (the upstream
+    # reply's answer names are routinely compressed)
     labels = []
+    end = off
+    jumped = False
+    guard = 0
     while True:
+        guard += 1
+        if guard > 64:
+            raise ValueError('name loop')
         l = data[off]
+        if l & 0xC0 == 0xC0:
+            ptr = ((l & 0x3F) << 8) | data[off + 1]
+            if not jumped:
+                end = off + 2
+                jumped = True
+            off = ptr
+            continue
+        off += 1
         if l == 0:
-            off += 1
+            if not jumped:
+                end = off
             break
-        labels.append(data[off+1:off+1+l].decode('latin1'))
-        off += 1 + l
-    return '.'.join(labels), off
-srv = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-srv.bind(('127.0.0.1', 53))
+        labels.append(data[off:off + l].decode('latin1'))
+        off += l
+    return '.'.join(labels), end
+
+def enc_name(name):
+    out = b''
+    for lab in name.split('.'):
+        if not lab:
+            continue
+        out += bytes([len(lab)]) + lab.encode('latin1')
+    return out + b'\x00'
+
+def compact_reply(q, up):
+    # musl's stub resolver is UDP-only, sends no EDNS, and drops replies
+    # larger than 512 bytes or with the truncation bit set (the runner
+    # resolver's DNSSEC/large answers starve the apk's DNS exactly that
+    # way). This proxy answers with a minimal, always-small reply: the
+    # question verbatim plus the first kept A/AAAA/CNAME records.
+    try:
+        name, off = parse_name(up, 12)
+        off += 4
+        rcode = up[3] & 0xF
+        ancount = struct.unpack('>H', up[6:8])[0]
+        if rcode != 0 or ancount == 0:
+            return None
+        out = q[:2] + b'\x81\x80' + q[4:6] + b'\x00\x01\x00\x00\x00\x00'
+        out += up[12:off]
+        kept = 0
+        i = off
+        while i + 10 <= len(up) and kept < 6:
+            rn, noff = parse_name(up, i)
+            typ, cls, ttl, rdlen = struct.unpack('>HHIH', up[noff:noff + 10])
+            rd = up[noff + 10:noff + 10 + rdlen]
+            if typ in (1, 5, 28):
+                out += enc_name(rn) + struct.pack('>HHIH', typ, cls, ttl, len(rd)) + rd
+                kept += 1
+            i = noff + 10 + rdlen
+        if kept == 0:
+            return None
+        return out
+    except Exception:
+        return None
+
 def handle(data, addr):
     if len(data) < 12:
         return
     try:
         name, off = parse_name(data, 12)
-        qtype = struct.unpack('>H', data[off:off+2])[0]
+        qtype = struct.unpack('>H', data[off:off + 2])[0]
     except Exception:
         return
     if name.endswith(SUFFIX) and qtype == 1:
         resp = data[:2] + b'\x85\x80' + data[4:6] + b'\x00\x01\x00\x00\x00\x00'
-        resp += data[12:off+4]
+        resp += data[12:off + 4]
         resp += b'\xc0\x0c' + b'\x00\x01' + b'\x00\x01' + struct.pack('>I', 30) + b'\x00\x04' + ANS_IP
         try:
             srv.sendto(resp, addr)
@@ -686,20 +742,31 @@ def handle(data, addr):
         sys.stdout.flush()
     else:
         outcome = 'forward-fail:unreachable'
+        comp = None
         for attempt in (1, 2):
             try:
                 t0 = time.time()
                 f = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
                 f.settimeout(3.0)
                 f.sendto(data, (FWD_IP, 53))
-                r, _ = f.recvfrom(4096)
-                srv.sendto(r, addr)
-                outcome = 'forwarded-ok rcode=%d ms=%d' % (r[3] & 0xF, int((time.time() - t0) * 1000))
+                r, _ = f.recvfrom(8192)
+                comp = compact_reply(data, r)
+                outcome = 'forwarded-ok rcode=%d len=%d ms=%d comp=%d' % (
+                    r[3] & 0xF, len(r), int((time.time() - t0) * 1000),
+                    0 if comp is None else len(comp))
                 break
             except Exception as exc:
                 outcome = 'forward-fail:' + repr(exc)
+        if comp is not None:
+            try:
+                srv.sendto(comp, addr)
+            except Exception:
+                pass
         print('%.3f query %s qtype=%d %s' % (time.time(), name, qtype, outcome))
         sys.stdout.flush()
+
+srv = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+srv.bind(('127.0.0.1', 53))
 sys.stderr.write('p17-dnsd ready\n')
 sys.stderr.flush()
 while True:
@@ -1724,21 +1791,30 @@ CANONEOF
   chown -R "$PRINCIPAL:$PRINCIPAL" "$WS/ctx-f12p17-probe"
   cp "$WS/ctx-f12p17-probe/Dockerfile" "$EVIDENCE_DIR/probe-fixture.txt"
 
+  # ---- the dnsdiag fixture (the container-side DNS ground truth) ----
+  # the apk's musl stub resolver fails SILENTLY in the rung arms (no
+  # socket denial after the read row is granted) while the buildkitd's
+  # Go resolver works on the same path; this fixture asks the SAME
+  # network state two direct questions from a container and prints the
+  # answers, so the transport truth is observable per rung. Its
+  # workload-sourced denials feed the SAME attribution as the
+  # canonical arm's.
+  mkdir -p "$WS/ctx-f12p17-dnsdiag"
+  {
+    echo 'FROM alpine:3.24'
+    echo "RUN (out=\$(nslookup dl-cdn.alpinelinux.org 2>&1); echo NS-RC=\$?; printf '%s\\n' \"\$out\" | head -3) || true"
+    echo "RUN (out=\$(nslookup $P17_CTL_NAME 2>&1); echo CTL-RC=\$?; printf '%s\\n' \"\$out\" | head -3) || true"
+    echo 'USER 65534:65534'
+  } > "$WS/ctx-f12p17-dnsdiag/Dockerfile"
+  chown -R "$PRINCIPAL:$PRINCIPAL" "$WS/ctx-f12p17-dnsdiag"
+  cp "$WS/ctx-f12p17-dnsdiag/Dockerfile" "$EVIDENCE_DIR/dnsdiag-fixture.txt"
+
   # ---- the background measurement pollers ----
   : > "$EVIDENCE_DIR/p17-netns-observations.txt"
   p17_oci_poller_start
   p17_netns_poller_start
 
   # ---- the attribution ladder ----
-  # the rung arms resolve the repository through the ORIGINAL resolver
-  # path (the VM's own fast path, proven by every package install in
-  # this round): dispatches 9-14 showed the container's DNS queries are
-  # mostly lost or answered too late when the dnsd sits in the path,
-  # which starved the ladder of attributable rows even with the socket
-  # rows granted. The switch returns ONLY around the probe arm, whose
-  # controlled-name resolution needs the responder in the path.
-  p17_resolv_restore
-  ev r18-resolv-restored-before-ladder 'the rung arms use the original resolver path; the switch returns around the probe arm'
   wlnet_reset
   local RUNG=0 LADDER_DONE=0 LADDER_CONFLICT=0 LADDER_STALL=0 FINAL_ARM=''
   {
@@ -1787,6 +1863,32 @@ CANONEOF
         echo "rung=$RUNG outcome=conflict-withheld-permission-requested"
       } >> "$EVIDENCE_DIR/network-authority-ledger.txt"
       break
+    fi
+    if [ "$NEW" = "0" ]; then
+      # the apk's musl resolver can fail SILENTLY (no further socket
+      # denial after the read row is granted) when the reply chain
+      # starves it; the dnsdiag arm asks the SAME network state two
+      # direct questions from a container, records the answers as the
+      # transport ground truth, and feeds its workload-sourced denials
+      # into the SAME attribution before any stall is declared
+      build_arm "$ARM-diag" dnsdiag
+      local DT0 DTEND
+      DT0="$(cat "$EVIDENCE_DIR/$ARM-diag.t0" 2>/dev/null || date +%s)"
+      DTEND="$(cat "$EVIDENCE_DIR/$ARM-diag.tend" 2>/dev/null || date +%s)"
+      extract_since /var/log/audit/audit.log "$((DTEND - 20))" "$EVIDENCE_DIR/$ARM-diag-audit-run.txt"
+      cp "$EVIDENCE_DIR/$ARM-diag.raw" "$EVIDENCE_DIR/$ARM-diag-outcome.txt" 2>/dev/null || true
+      {
+        echo "rung=$RUNG dnsdiag arm=$ARM-diag build-rc=$(arm_rc "$ARM-diag")"
+        grep -ahE 'NS-RC=|CTL-RC=|nslookup' "$EVIDENCE_DIR/$ARM-diag.raw" 2>/dev/null | head -8 || true
+      } >> "$EVIDENCE_DIR/network-authority-ledger.txt"
+      NEW="$(wlnet_collect_new_denials "$ARM-diag" "$EVIDENCE_DIR/$ARM-diag-audit-run.txt" "rung$RUNG-diag")"
+      if [ "$NEW" = "conflict" ]; then
+        LADDER_CONFLICT=1
+        {
+          echo "rung=$RUNG outcome=conflict-withheld-permission-requested"
+        } >> "$EVIDENCE_DIR/network-authority-ledger.txt"
+        break
+      fi
     fi
     if [ "$NEW" = "0" ] && grep -aqiE 'DNS: transient|temporary failure|unable to select' "$EVIDENCE_DIR/$ARM.raw" 2>/dev/null; then
       # the same rung re-measures ONCE: the audit storm can drop the
@@ -1879,8 +1981,6 @@ CANONEOF
 
   # ---- the DNS/R18 + isolation probe arm (post-ladder) ----
   build_arm f12p17-probe probe
-  p17_resolv_restore
-  ev r18-resolv-restored-after-probe 'the probe arm ran in the switched window; the resolver is restored before the isolation/cross-op arms'
   local PT0
   PT0="$(cat "$EVIDENCE_DIR/f12p17-probe.t0" 2>/dev/null || date +%s)"
   extract_since /var/log/audit/audit.log "$((PT0 - 2))" "$EVIDENCE_DIR/f12p17-probe-audit-since.txt"
