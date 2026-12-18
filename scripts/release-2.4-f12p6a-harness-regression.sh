@@ -1265,7 +1265,7 @@ run_suite release-2.4-f12p17-guest.sh F12P17_ R7-F12P17 f12p17-verdict-table.txt
    baseline.build-failed-under-pure-composition \
    baseline.workload-denials-captured \
    baseline.socket-class-workload-denial-present \
-   baseline.policy-sha-still-base \
+   baseline.policy-sha-unchanged-by-arm \
    s1net.authority-delta-empty-recorded \
    s1net.wlnet-module-not-loaded-at-baseline \
    ctrl.build-completed \

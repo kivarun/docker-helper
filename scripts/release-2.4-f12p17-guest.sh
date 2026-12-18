@@ -634,7 +634,7 @@ p17_listener_hits() { # $1=log-name -> request count
   { grep -ac 'GET ' "$EVIDENCE_DIR/$1.log" 2>/dev/null || true; } | head -1
 }
 p17_dns_host_probe() { # -> the resolved address via the controlled responder
-  getent hosts "$P17_CTL_NAME" 2>/dev/null | awk '{print $1; exit}'
+  { getent hosts "$P17_CTL_NAME" 2>/dev/null || true; } | awk '{print $1; exit}'
 }
 
 # ---- the background measurement pollers (R18 + cross-op identity) ----
@@ -1075,6 +1075,15 @@ PYLAYERS
 phase_p0() {
   say 'P0: enforcing guest, candidate identity, pinned-runtime identity, pure-store authority'
   ev p0-guest-script-sha "$(sha256sum "$0" 2>/dev/null | awk '{print $1}')"
+  # best-effort runtime noise management: widen the kernel audit backlog
+  # so the builder's denial bursts cannot drop the round's attribution
+  # rows (audit runtime state only; not part of the reference identity)
+  if command -v auditctl >/dev/null 2>&1; then
+    AUDIT_B0="$( { auditctl -s 2>/dev/null || true; } | grep -aoE 'backlog_limit [0-9]+' | awk '{print $2}' | head -1)"
+    auditctl -b 16384 >/dev/null 2>&1 || true
+    AUDIT_B1="$( { auditctl -s 2>/dev/null || true; } | grep -aoE 'backlog_limit [0-9]+' | awk '{print $2}' | head -1)"
+    ev audit-backlog "before=${AUDIT_B0:-unknown} after=${AUDIT_B1:-unknown}"
+  fi
   [ "$(sha256sum "$RPM" | awk '{print $1}')" = "$R7_ARTIFACT_SHA256" ] \
     || fail "candidate RPM sha mismatch"
   [ -n "$PRINCIPAL" ] && [ "$PRINCIPAL" != "root" ] \
@@ -1260,9 +1269,10 @@ phase_s1() {
     | head -1 \
     | awk '{
         perm="create"; cls="";
-        if (match($0, /denied[ ]+\{[^}]*\}/)) {
-          perm=substr($0, RSTART+8, RLENGTH-9); sub(/[ ]*\}.*/, "", perm);
+        if (match($0, /\{[^}]*\}/)) {
+          perm=substr($0, RSTART+1, RLENGTH-2);
           gsub(/[ ]+/, " ", perm); sub(/^ /, "", perm); sub(/ .*/, "", perm);
+          if (perm == "") perm="create";
         }
         if (match($0, /tclass=(udp_socket|tcp_socket)/)) cls=substr($0, RSTART+7, RLENGTH-7);
         if (cls != "") printf "self|%s|%s\n", cls, perm;
@@ -1276,7 +1286,7 @@ phase_s1() {
     "$( [ -s "$STATE_DIR/baseline-row.txt" ] && cat "$STATE_DIR/baseline-row.txt" || echo self-udp_socket-create-unrecorded )"
   expect_eq 's1net.wlnet-module-not-loaded-at-baseline' 'not-loaded' \
     "$( { module_loaded "$M_WLNET" && echo loaded; } || echo not-loaded )"
-  expect_eq 'baseline.policy-sha-still-base' "$(cat "$STATE_DIR/policy-sha-base")" "$BASE_SHA"
+  expect_eq 'baseline.policy-sha-unchanged-by-arm' "$BASE_SHA" "$(policy_sha)"
 
   say 'S1: PASS'
 }
@@ -1971,7 +1981,7 @@ phase_s4_summarize() {
             baseline.build-failed-under-pure-composition \
             baseline.workload-denials-captured \
             baseline.socket-class-workload-denial-present \
-            baseline.policy-sha-still-base \
+            baseline.policy-sha-unchanged-by-arm \
             s1net.authority-delta-empty-recorded \
             s1net.wlnet-module-not-loaded-at-baseline \
             ctrl.build-completed \
