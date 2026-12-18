@@ -236,7 +236,19 @@ write_cil_module() {
   semodule -X 400 -i "$f" > "$EVIDENCE_DIR/$(basename "$f")-load.log" 2>&1 || loadrc=$?
   [ "$loadrc" = "0" ] \
     || { tail -4 "$EVIDENCE_DIR/$(basename "$f")-load.log"; fail "$1 module failed to load (load log kept)"; }
-  module_loaded "$1" || fail "$1 module not listed after load"
+  if ! module_loaded "$1"; then
+    # the store view can disagree with the committed load; capture the
+    # full observable store state before failing the round
+    {
+      echo "== load log =="
+      cat "$EVIDENCE_DIR/$(basename "$f")-load.log"
+      echo "== semodule -l (stderr included) =="
+      semodule -l 2>&1 || echo "semodule -l rc=$?"
+      echo "== semodule -lfull (docker_helper rows) =="
+      semodule -lfull 2>&1 | grep -a 'docker_helper' || echo "no docker_helper rows (rc=$?)"
+    } > "$EVIDENCE_DIR/$(basename "$f")-notlisted.txt" 2>&1
+    fail "$1 module not listed after load"
+  fi
 }
 unload_verified() {
   module_loaded "$1" || return 0
@@ -481,7 +493,7 @@ wlnet_load() {
   # state that produced the round's measured outcome even when the
   # ladder stalls instead of reaching sufficiency
   cp "$WLNET_CIL" "$WLNET_FINAL"
-  write_cil_module "$M_WLNET" "$WLNET_NOISE_CIL$(cat "$WLNET_CIL")"
+  write_cil_module "$M_WLNET" "$({ printf '%s\n' "$WLNET_NOISE_CIL"; cat "$WLNET_CIL"; })"
   if ! module_loaded "$M_WLNET"; then
     # under the audit-storm load the module-listing query itself can
     # fail with an empty store view; re-verify once, then re-load once,
