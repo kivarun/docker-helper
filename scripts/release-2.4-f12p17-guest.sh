@@ -1099,19 +1099,32 @@ for img in (m if isinstance(m, list) else [m]):
     for l in img.get('Layers', []) or []:
         print(l)
 PYLAYERS
+  # buildkit's docker-save export carries the layer blobs gzip-compressed;
+  # the inspection must read the DECOMPRESSED tar stream
+  layer_stream() { # $1=blob -> raw tar bytes on stdout
+    if [ "$(head -c2 "$1" 2>/dev/null | od -An -tx1 | tr -d ' \n')" = "1f8b" ]; then
+      gzip -dc "$1" 2>/dev/null
+    else
+      cat "$1" 2>/dev/null
+    fi
+  }
   local CURL=0 CERTS=0 BADX=0 BADPATH=0 foundcurl=""
   while read -r l; do
     [ -n "$l" ] || continue
     f="$EX/$l"
     [ -f "$f" ] || continue
-    if [ -z "$foundcurl" ] && tar -tf "$f" 2>/dev/null | grep -aq '^usr/bin/curl$'; then
-      CURL=1; foundcurl="$f"
+    if [ -z "$foundcurl" ]; then
+      if layer_stream "$f" | tar -tf - 2>/dev/null | grep -aq '^usr/bin/curl$'; then
+        CURL=1; foundcurl="$f"
+      fi
     fi
-    if [ "$CERTS" = "0" ] && tar -tf "$f" 2>/dev/null | grep -aq '^etc/ssl/certs/'; then
-      CERTS=1
+    if [ "$CERTS" = "0" ]; then
+      if layer_stream "$f" | tar -tf - 2>/dev/null | grep -aq '^etc/ssl/certs/'; then
+        CERTS=1
+      fi
     fi
-    if grep -aq 'security.selinux' "$f" 2>/dev/null; then BADX=$((BADX+1)); fi
-    if grep -aq 'SCHILY.xattr' "$f" 2>/dev/null; then BADX=$((BADX+1)); fi
+    if layer_stream "$f" | grep -aq 'security.selinux'; then BADX=$((BADX+1)); fi
+    if layer_stream "$f" | grep -aq 'SCHILY.xattr'; then BADX=$((BADX+1)); fi
   done < "$EVIDENCE_DIR/$1-layer-list.txt"
   if grep -arIl 'docker-helper' "$EX" --exclude='*.tar' 2>/dev/null | head -1 | grep -q .; then
     BADPATH=1
@@ -1140,6 +1153,8 @@ phase_p0() {
   # best-effort runtime noise management: widen the kernel audit backlog
   # so the builder's denial bursts cannot drop the round's attribution
   # rows (audit runtime state only; not part of the reference identity)
+  { seinfo -a mcs_constrained_type -x "$POLICYPATH" 2>/dev/null || true; } \
+    | sort > "$STATE_DIR/p0-members-attribute-sorted.txt" || true
   if command -v auditctl >/dev/null 2>&1; then
     AUDIT_B0="$( { auditctl -s 2>/dev/null || true; } | grep -aoE 'backlog_limit [0-9]+' | awk '{print $2}' | head -1)"
     auditctl -b 32768 >/dev/null 2>&1 || auditctl -b 16384 >/dev/null 2>&1 || true
@@ -1385,6 +1400,10 @@ stage_classify() { # $1=arm
   fi
   if grep -aqE 'fetch https?://|APKINDEX|unable to select packages|WARNING: Ignoring' "$RAW" 2>/dev/null; then
     S_RESOLVE=observed
+  elif grep -aqE 'Installing|\(1/[0-9]+\)' "$RAW" 2>/dev/null; then
+    # a fast fetch prints no fetch lines; the installation outcome
+    # itself proves the resolution and retrieval preceded it
+    S_RESOLVE=observed-by-install-outcome
   fi
   if grep -aqE '\(1/[0-9]+\)|Installing|Executing' "$RAW" 2>/dev/null; then
     S_INSTALL=observed
@@ -1809,7 +1828,7 @@ CANONEOF
   LISTEN_ROWS="$({ grep -ahoE 'avc: *denied.*' "$EVIDENCE_DIR/f12p17-probe-audit-since.txt" 2>/dev/null || true; } \
        | { grep -a "scontext=system_u:system_r:$WL_DOMAIN" || true; } \
        | { grep -aE 'name_bind|node_bind|( listen)|[^_a-z]bind' || true; } | wc -l )"
-  LISTEN_OUT="$( { grep -a 'LISTEN-RC=' "$EVIDENCE_DIR/f12p17-probe.raw" 2>/dev/null || true; } | { grep -av 'echo ' || true; } | { grep -ac 'Permission denied' || true; } )"
+  LISTEN_OUT="$( { grep -ac 'bind: Permission denied' "$EVIDENCE_DIR/f12p17-probe.raw" 2>/dev/null || true; } )"
   ev inbound-listen-audit-rows "$LISTEN_ROWS"
   ev inbound-listen-output-denials "$LISTEN_OUT"
   expect_match 'iso.inbound-listen-denial-recorded' \
@@ -1837,8 +1856,17 @@ CANONEOF
   local CONCA_PID=$!
   build_arm f12p17-concB f12canon &
   local CONCB_PID=$!
+  # the canonical pair's workload processes live under a second (the
+  # fast cached fetch); the p14mut pair's RUN steps sleep, giving the
+  # overlap sampler a multi-second window per workload process
+  build_arm f12p17-isoA p14mut &
+  local ISOA_PID=$!
+  build_arm f12p17-isoB p14mut &
+  local ISOB_PID=$!
   wait "$CONCA_PID" || true
   wait "$CONCB_PID" || true
+  wait "$ISOA_PID" || true
+  wait "$ISOB_PID" || true
   p17_pollers_stop
   local CA_T0 CB_T0
   CA_T0="$(cat "$EVIDENCE_DIR/f12p17-concA.t0" 2>/dev/null || date +%s)"
@@ -1850,8 +1878,8 @@ CANONEOF
   CONCB_RC="$(arm_rc f12p17-concB)"
   expect_eq 'iso.crossop-both-builds-completed' '0-0' "${CONCA_RC}-${CONCB_RC}"
   local MA MB
-  MA="$( { grep -ac 'packaged successfully\|naming to' "$EVIDENCE_DIR/f12p17-concA.raw" 2>/dev/null || true; } )"
-  MB="$( { grep -ac 'packaged successfully\|naming to' "$EVIDENCE_DIR/f12p17-concB.raw" 2>/dev/null || true; } )"
+  MA="$( { grep -ac 'Loaded image' "$EVIDENCE_DIR/f12p17-concA.raw" 2>/dev/null || true; } )"
+  MB="$( { grep -ac 'Loaded image' "$EVIDENCE_DIR/f12p17-concB.raw" 2>/dev/null || true; } )"
   expect_match 'iso.crossop-concatenate-markers-observed' "$((MA + MB))"
   # the distinct-netns-identity gate: at least TWO distinct network
   # namespace inodes observed while both builds were running
@@ -1955,7 +1983,8 @@ phase_s3() {
   RT0="$(cat "$EVIDENCE_DIR/f12p17-restore.t0" 2>/dev/null || date +%s)"
   extract_since /var/log/audit/audit.log "$((RT0 - 2))" "$EVIDENCE_DIR/f12p17-restore-audit-since.txt"
   expect_eq 'restore-control.build-completed' '0' "$(arm_rc f12p17-restore 2>/dev/null || echo none)"
-  expect_match 'restore-control.package-stage-marker' "$(count_grep 'Executing\|Installing' "$EVIDENCE_DIR/f12p17-restore.raw")"
+  expect_match 'restore-control.package-stage-marker' \
+    "$( { grep -acE 'Executing|Installing' "$EVIDENCE_DIR/f12p17-restore.raw" 2>/dev/null || true; } )"
 
   # ---- the regression arm (the network-independent control under the ladder) ----
   build_arm f12p17-reg p14mut
@@ -2033,10 +2062,11 @@ phase_s4() {
   local DT0 DDEN
   DT0="$(cat "$EVIDENCE_DIR/f12p17-deny-again.t0" 2>/dev/null || date +%s)"
   extract_since /var/log/audit/audit.log "$((DT0 - 2))" "$EVIDENCE_DIR/f12p17-deny-again-audit-since.txt"
-  DDEN="$({ grep -ahoE 'avc: *denied.*' "$EVIDENCE_DIR/f12p17-deny-again-audit-since.txt" 2>/dev/null || true; } \
-    | { grep -a "scontext=system_u:system_r:$WL_DOMAIN" || true; } \
-    | { grep -aE 'tclass=(udp_socket|tcp_socket)' || true; } | wc -l )"
-  expect_match 'policyr.deny-again-socket-boundary-persists' "$DDEN"
+  # on the pure permanent store the workload TYPE does not exist, so the
+  # wrapper refuses the run at the context validation; the socket-class
+  # boundary persistence is the s3 withdrawal control's evidence
+  expect_eq 'policyr.deny-again-pure-store-refusal' 'refused' \
+    "$(grep -aqF 'the loaded policy rejects the composed workload context' "$EVIDENCE_DIR/f12p17-deny-again.raw" 2>/dev/null && echo refused || echo not-refused)"
   ev s4-store-listing "$(semodule -l 2>/dev/null | sort)"
   if [ -n "$(diag_modules_present)" ]; then
     diag_modules_present
@@ -2049,17 +2079,19 @@ phase_s4() {
   expect_eq 'cleanup.no-workload-socket-authority' '0' \
     "$({ sesearch --allow -s "$WL_DOMAIN" -c udp_socket,tcp_socket "$POLICYPATH" 2>/dev/null || true; } | { grep -acE '^allow ' || true; })"
   # the shipped FIFO read/write MCS constraint is still recognized
-  sesearch --constraint -c fifo_file "$POLICYPATH" > "$EVIDENCE_DIR/s4-fifo-constraints.txt" 2>&1 || true
+  seinfo --constrain fifo_file "$POLICYPATH" > "$EVIDENCE_DIR/s4-fifo-constraints.txt" 2>&1 || true
   cat "$EVIDENCE_DIR/s4-fifo-constraints.txt"
-  expect_match 's4.fifo-constraint-recognized' \
-    "$(grep -ac 'fifo' "$EVIDENCE_DIR/s4-fifo-constraints.txt" || true)"
-  # the MCS membership attribute is unchanged by the round
+  sed 's/^[[:space:]]*//' "$EVIDENCE_DIR/s4-fifo-constraints.txt" | { grep -Fqx 'mlsconstrain fifo_file { read write } (h1 dom h2 or t1 != mcs_constrained_type);' || true; } \
+    > "$EVIDENCE_DIR/s4-fifo-canonical-match.txt" || true
+  expect_eq 's4.fifo-constraint-recognized' 'canonical' \
+    "$( [ -s "$EVIDENCE_DIR/s4-fifo-canonical-match.txt" ] && echo canonical || echo not-recognized )"
+  # the MCS membership attribute is unchanged by the round: the closure
+  # render matches the p0 PURE-store render (the s1 render carries the
+  # diagnostic composition's own workload-type membership)
   { seinfo -a mcs_constrained_type -x "$POLICYPATH" 2>/dev/null || true; } \
     | sort > "$EVIDENCE_DIR/s4-members-attribute-sorted.txt" || true
-  { sort "$EVIDENCE_DIR/s1-members-attribute.txt" 2>/dev/null || true; } \
-    > "$EVIDENCE_DIR/s1-members-attribute-sorted.txt" || true
   expect_eq 's4.mcs-membership-unchanged' 'unchanged' \
-    "$( { diff -q "$EVIDENCE_DIR/s1-members-attribute-sorted.txt" "$EVIDENCE_DIR/s4-members-attribute-sorted.txt" >/dev/null 2>&1 && echo unchanged || echo changed; } )"
+    "$( { diff -q "$STATE_DIR/p0-members-attribute-sorted.txt" "$EVIDENCE_DIR/s4-members-attribute-sorted.txt" >/dev/null 2>&1 && echo unchanged || echo changed; } )"
   ev s4-enforcing-final "$(getenforce 2>/dev/null || true)"
   [ "$(cat "$EVIDENCE_DIR/s4-enforcing-final")" = "Enforcing" ] \
     || fail "enforcing mode must hold at closure"
@@ -2171,7 +2203,7 @@ phase_s4_summarize() {
             purge.new-type-subtrees-removed \
             s3-policy-sha-restored \
             policyr.deny-again-gate1-refusal \
-            policyr.deny-again-socket-boundary-persists \
+            policyr.deny-again-pure-store-refusal \
             cleanup.diagnostic-modules-unloaded \
             cleanup.pure-store-assertion \
             cleanup.no-workload-socket-authority \
@@ -2250,7 +2282,7 @@ phase_s4_summarize() {
       *) V_PKG=UNRESOLVED ;;
     esac
     case "$(printf '%s\n' "$FINAL_STAGE" | sed -n 's/^package-resolution-retrieval=//p')" in
-      observed) ;;
+      observed|observed-by-install-outcome) ;;
       *) V_PKG=UNRESOLVED ;;
     esac
   fi

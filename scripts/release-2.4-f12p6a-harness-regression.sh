@@ -1329,7 +1329,7 @@ run_suite release-2.4-f12p17-guest.sh F12P17_ R7-F12P17 f12p17-verdict-table.txt
    purge.new-type-subtrees-removed \
    s3-policy-sha-restored \
    policyr.deny-again-gate1-refusal \
-   policyr.deny-again-socket-boundary-persists \
+   policyr.deny-again-pure-store-refusal \
    cleanup.diagnostic-modules-unloaded \
    cleanup.pure-store-assertion \
    cleanup.no-workload-socket-authority \
@@ -1345,7 +1345,7 @@ run_suite release-2.4-f12p17-guest.sh F12P17_ R7-F12P17 f12p17-verdict-table.txt
   printf "curl-present-in-layers=1\nca-certificates-present-in-layers=1\nselinux-xattr-records=0\ntrusted-metadata-paths=0\nconfig-user=65534:65534 (expect 65534:65534)\n" > "$EVIDENCE_DIR/f12p17-rung1-img-verify.txt";
   printf "ok\n" > "$EVIDENCE_DIR/ladder.image-verified";
   printf "0\n" > "$EVIDENCE_DIR/iso-egress-positive";
-expect_eq 'policyr.deny-again-gate1-refusal' 'refused' 'refused'; expect_eq 'policyr.deny-again-socket-boundary-persists' 'present' 'present'; expect_eq 's4-policy-sha' 'ok' 'ok'; expect_eq 'cleanup.diagnostic-modules-unloaded' 'ok' 'ok'; expect_eq 'cleanup.pure-store-assertion' 'ok' 'ok'; expect_eq 'cleanup.no-workload-socket-authority' '0' '0'; expect_eq 's4.fifo-constraint-recognized' 'present' 'present'; expect_eq 's4.mcs-membership-unchanged' 'unchanged' 'unchanged'; expect_eq 'purge.new-type-subtrees-removed' '0' '0'; expect_eq 'completeness.mandatory-gates-all-present' 'no-missing' 'no-missing';
+expect_eq 'policyr.deny-again-gate1-refusal' 'refused' 'refused'; expect_eq 'policyr.deny-again-pure-store-refusal' 'refused' 'refused'; expect_eq 's4-policy-sha' 'ok' 'ok'; expect_eq 'cleanup.diagnostic-modules-unloaded' 'ok' 'ok'; expect_eq 'cleanup.pure-store-assertion' 'ok' 'ok'; expect_eq 'cleanup.no-workload-socket-authority' '0' '0'; expect_eq 's4.fifo-constraint-recognized' 'present' 'present'; expect_eq 's4.mcs-membership-unchanged' 'unchanged' 'unchanged'; expect_eq 'purge.new-type-subtrees-removed' '0' '0'; expect_eq 'completeness.mandatory-gates-all-present' 'no-missing' 'no-missing';
   ' \
   'comp.minimized-single-file-row' 's1' 'MINIMIZED-COMPOSITION-IDENTITY=MISMATCH' \
   's1comp.composition-loaded' 'canon.mcs-trace-recorded' 'reg.composition-unchanged-recorded' 4
