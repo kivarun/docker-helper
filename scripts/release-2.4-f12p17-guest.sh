@@ -646,7 +646,7 @@ p17_resolv_restore() {
   P17_RESOLV_SWITCHED=''
 }
 trap 'p17_resolv_restore' EXIT
-p17_dns_responder_start() { # $1=forwarder-ip $2=answer-ip
+p17_dns_responder_start() { # $1=forwarder-ip $2=answer-ip $3=reply-dump-path
   cat > "$STATE_DIR/p17-dnsd.py" <<PYDNS
 import socket, struct, sys, threading, time
 FWD_IP = sys.argv[1]
@@ -654,6 +654,8 @@ ANS_IP = socket.inet_aton(sys.argv[2])
 SUFFIX = 'p17ctl.test'
 CACHE = {}
 CACHE_TTL = 3600
+DUMP_PATH = sys.argv[3] if len(sys.argv) > 3 else ''
+DUMPED = set()
 
 def parse_name(data, off):
     labels = []
@@ -697,13 +699,27 @@ def extract_rrs(up):
     ancount = struct.unpack('>H', up[6:8])[0]
     rrs = []
     i = off
-    while i + 10 <= len(up) and len(rrs) < 6:
+    for _ in range(ancount):
+        if i + 10 > len(up) or len(rrs) >= 6:
+            break
         rn, noff = parse_name(up, i)
         typ, cls, ttl, rdlen = struct.unpack('>HHIH', up[noff:noff + 10])
-        rd = up[noff + 10:noff + 10 + rdlen]
+        rdoff = noff + 10
+        rd = up[rdoff:rdoff + rdlen]
+        if typ == 5:
+            # a CNAME rdata is a domain name the upstream may compress
+            # with a pointer into ITS packet; resolve it against the
+            # upstream and re-encode it uncompressed for OUR reply (a
+            # raw pointer copied into the re-rendered packet points at
+            # unrelated bytes and breaks strict client parsers)
+            try:
+                tname, _ = parse_name(up, rdoff)
+                rd = enc_name(tname)
+            except Exception:
+                pass
         if typ in (1, 5, 28):
             rrs.append((rn, typ, cls, ttl, rd))
-        i = noff + 10 + rdlen
+        i = rdoff + rdlen
     return off, rcode, rrs
 
 def render(query, qend, rrs):
@@ -776,10 +792,29 @@ def handle(data, addr):
             roff, rcode, rrs = extract_rrs(r)
             outcome = 'forwarded-ok rcode=%d len=%d ms=%d n=%d' % (
                 rcode, len(r), int((time.time() - t0) * 1000), len(rrs))
-            if rcode == 0 and rrs:
-                CACHE[key] = (time.time() + CACHE_TTL, rrs)
-                srv.sendto(render(data, qend, rrs), addr)
+            if rcode != 0:
+                # a negative/referral rcode must be answered with that
+                # rcode (minimal, no answers): a silent drop would make
+                # the client wait out its whole timeout per lookup
+                resp = data[:2] + bytes([0x80 | (r[2] & 0x01), 0x80 | (r[3] & 0x0F)]) \
+                    + data[4:6] + b'\x00\x00\x00\x00\x00\x00' + data[12:qend]
+            else:
+                if rrs:
+                    CACHE[key] = (time.time() + CACHE_TTL, rrs)
+                resp = render(data, qend, rrs)
+            if DUMP_PATH and key not in DUMPED:
+                DUMPED.add(key)
+                try:
+                    with open(DUMP_PATH, 'a') as df:
+                        df.write('query=%s qtype=%d rcode=%d\nupstream-hex=%s\nrendered-hex=%s\nrendered-len=%d\n' % (
+                            name, qtype, rcode, r.hex(), resp.hex(), len(resp)))
+                except Exception:
+                    pass
+            try:
+                srv.sendto(resp, addr)
                 sent = True
+            except Exception as exc:
+                print('forward-reply-fail ' + repr(exc) + ' to=' + repr(addr))
             break
         except Exception as exc:
             outcome = 'forward-fail:' + repr(exc)
@@ -798,7 +833,7 @@ while True:
     threading.Thread(target=handle, args=(data, addr), daemon=True).start()
 
 PYDNS
-  ( python3 "$STATE_DIR/p17-dnsd.py" "$1" "$2" \
+  ( python3 "$STATE_DIR/p17-dnsd.py" "$1" "$2" "$3" \
       >"$EVIDENCE_DIR/p17-dnsd.log" 2>&1 ) &
   P17_DNSD_PID=$!
   for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -1759,7 +1794,50 @@ phase_s2() {
   [ -n "$RESOLV_FWD" ] || RESOLV_FWD='10.0.2.3'
   ev p17-resolv-forwarder "$RESOLV_FWD"
   p17_resolv_switch
-  p17_dns_responder_start "$RESOLV_FWD" "${P17_BRIDGE_IP:-$P17_PRIMARY_IP}"
+  ev p17-version-slirp "$( { slirp4netns --version 2>&1 || true; } | head -1)"
+  ev p17-version-rootlesskit "$( { rootlesskit --version 2>&1 || true; } | head -1)"
+  p17_dns_responder_start "$RESOLV_FWD" "${P17_BRIDGE_IP:-$P17_PRIMARY_IP}" "$EVIDENCE_DIR/p17-dnsd-dump.txt"
+  # the responder's own delivery control: six fresh-socket controlled
+  # queries from the HOST (the host<->responder leg); the container-side
+  # burst in the dnsdiag fixture isolates the slirp relay leg
+  python3 - "$P17_CTL_NAME" "$EVIDENCE_DIR/p17-dns-host-burst.txt" <<'PYBURST' || true
+import socket, struct, sys
+name, out = sys.argv[1], sys.argv[2]
+def enc(n):
+    b = b''
+    for lab in n.split('.'):
+        if lab:
+            b += bytes([len(lab)]) + lab.encode()
+    return b + b'\x00'
+ok = 0
+lines = []
+for i in range(6):
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(1.0)
+    q = struct.pack('>HHHHHH', 0x7000 + i, 0x0100, 1, 0, 0, 0) + enc(name) + struct.pack('>HH', 1, 1)
+    try:
+        s.sendto(q, ('127.0.0.1', 53))
+        r, _ = s.recvfrom(512)
+        lines.append('burst-%d ok len=%d' % (i, len(r)))
+        ok += 1
+    except Exception as exc:
+        lines.append('burst-%d fail %r' % (i, exc))
+    s.close()
+lines.append('host-dns-burst=%d/6' % ok)
+open(out, 'w').write('\n'.join(lines) + '\n')
+PYBURST
+  # the controlled endpoints' host-side positive controls need the host
+  # firewall not to reject the listener ports on the bridge address
+  # (dispatch 22/23: the bridged curl was refused in 0ms while the
+  # listener was alive and bound, the loopback curl of the same listener
+  # family served); open the round's listener ports in the RUNTIME
+  # firewall state (not persisted) so the host-side control isolates
+  # the SELinux boundary from a host-firewall reject
+  if command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then
+    firewall-cmd --add-port="$P17_LOOP_PORT/tcp" >/dev/null 2>&1 || true
+    firewall-cmd --add-port="$P17_HOSTIP_PORT/tcp" >/dev/null 2>&1 || true
+    ev p17-firewall-ports "runtime accept for $P17_LOOP_PORT/tcp and $P17_HOSTIP_PORT/tcp"
+  fi
   p17_http_listener_start "$P17_LOOP_PORT" '127.0.0.1' 'p17-loop-listener' "$STATE_DIR/p17-loop-root"
   P17_LOOP_PID="$!"
   p17_http_listener_start "$P17_HOSTIP_PORT" '0.0.0.0' 'p17-hostip-listener' "$STATE_DIR/p17-hostip-root"
@@ -1796,6 +1874,14 @@ phase_s2() {
     ip route get "$HOSTIP_ADDR" 2>&1 || true
     echo "== listener process =="
     ps -o pid,cmd -p "${P17_HOSTIP_PID:-0}" 2>&1 || true
+    echo "== listening sockets on the endpoint ports =="
+    ss -ltnp 2>&1 | grep -aE ':1808[0-9] ' || true
+    echo "== the same listener via loopback =="
+    curl --noproxy "*" -fsS -m 5 "http://127.0.0.1:$P17_HOSTIP_PORT/observer.txt" 2>&1 || true
+    echo "== firewall state =="
+    { firewall-cmd --state 2>&1 || true; firewall-cmd --list-all 2>&1 || true; } | head -20
+    { iptables -S INPUT 2>&1 || true; } | head -15
+    { nft list ruleset 2>&1 || true; } | head -30
   } > "$EVIDENCE_DIR/p17-hostip-diag.txt" 2>&1
   expect_eq 'iso.hostip-listener-host-positive' 'p17-host-observer-token' "$RCURL"
   MGURL="$( { curl --noproxy "*" -fsS -m 5 "http://127.0.0.1:52375/health" || true; } | head -c 40)"
@@ -1861,6 +1947,8 @@ CANONEOF
     echo 'FROM alpine:3.24'
     echo "RUN (out=\$(nslookup dl-cdn.alpinelinux.org 2>&1); echo NS-RC=\$?; printf '%s\\n' \"\$out\" | head -3) || true"
     echo "RUN (out=\$(nslookup $P17_CTL_NAME 2>&1); echo CTL-RC=\$?; printf '%s\\n' \"\$out\" | head -3) || true"
+    echo "RUN i=0; while [ \$i -lt 3 ]; do t0=\$(date +%s%N); out=\$(nslookup $P17_CTL_NAME 2>&1); rc=\$?; t1=\$(date +%s%N); echo \"CTLBURST-\$i rc=\$rc ms=\$(( (t1-t0)/1000000 ))\"; i=\$((i+1)); done"
+    echo "RUN i=0; while [ \$i -lt 2 ]; do t0=\$(date +%s%N); out=\$(nslookup dl-cdn.alpinelinux.org 2>&1); rc=\$?; t1=\$(date +%s%N); echo \"REALBURST-\$i rc=\$rc ms=\$(( (t1-t0)/1000000 ))\"; i=\$((i+1)); done"
     echo 'USER 65534:65534'
   } > "$WS/ctx-f12p17-dnsdiag/Dockerfile"
   chown -R "$PRINCIPAL:$PRINCIPAL" "$WS/ctx-f12p17-dnsdiag"
@@ -1936,7 +2024,7 @@ CANONEOF
       cp "$EVIDENCE_DIR/$ARM-diag.raw" "$EVIDENCE_DIR/$ARM-diag-outcome.txt" 2>/dev/null || true
       {
         echo "rung=$RUNG dnsdiag arm=$ARM-diag build-rc=$(arm_rc "$ARM-diag")"
-        grep -ahE 'NS-RC=|CTL-RC=|nslookup' "$EVIDENCE_DIR/$ARM-diag.raw" 2>/dev/null | head -8 || true
+        grep -ahE 'NS-RC=|CTL-RC=|CTLBURST-|REALBURST-|nslookup' "$EVIDENCE_DIR/$ARM-diag.raw" 2>/dev/null | head -14 || true
       } >> "$EVIDENCE_DIR/network-authority-ledger.txt"
       NEW="$(wlnet_collect_new_denials "$ARM-diag" "$EVIDENCE_DIR/$ARM-diag-audit-run.txt" "rung$RUNG-diag")"
       if [ "$NEW" = "conflict" ]; then
@@ -1948,34 +2036,43 @@ CANONEOF
       fi
     fi
     if [ "$NEW" = "0" ] && grep -aqiE 'DNS: transient|temporary failure|unable to select' "$EVIDENCE_DIR/$ARM.raw" 2>/dev/null; then
-      # the same rung re-measures ONCE: the audit storm can drop the
-      # denial rows of the RUN phase; a second identical arm with the
-      # same granted set gives the attribution a second window
-      say "S2: ladder rung $RUNG stalled with no attributable rows (transient DNS signature); one identical re-measure"
-      build_arm "$ARM-retry" f12canon
-      RTEND="$(cat "$EVIDENCE_DIR/$ARM-retry.tend" 2>/dev/null || date +%s)"
-      extract_since /var/log/audit/audit.log "$((RTEND - 20))" "$EVIDENCE_DIR/$ARM-retry-audit-run.txt"
-      {
-        echo "rung=$RUNG re-measure arm=$ARM-retry build-rc=$(arm_rc "$ARM-retry")"
-      } >> "$EVIDENCE_DIR/network-authority-ledger.txt"
-      if [ "$(arm_rc "$ARM-retry")" = "0" ]; then
-        stage_classify "$ARM-retry"
-        boundary_analyze "$ARM-retry"
-        FINAL_ARM="$ARM-retry"
-        LADDER_DONE=1
+      # the same rung re-measures (up to two identical re-measures): the
+      # audit storm can drop the denial rows of the RUN phase, AND the
+      # slirp DNS relay leg drops roughly half of the container datagrams
+      # on this VM (dispatch 23: query+reply loss with the dnsd's own
+      # sendto logged complete) — a bounded identical re-measure gives
+      # the attribution and the suffiiency check a second/third window
+      # without granting anything new
+      local RT
+      for RT in retry retry2; do
+        say "S2: ladder rung $RUNG stalled with no attributable rows (transient DNS signature); identical re-measure ($RT)"
+        build_arm "$ARM-$RT" f12canon
+        RTEND="$(cat "$EVIDENCE_DIR/$ARM-$RT.tend" 2>/dev/null || date +%s)"
+        extract_since /var/log/audit/audit.log "$((RTEND - 20))" "$EVIDENCE_DIR/$ARM-$RT-audit-run.txt"
         {
-          echo "rung=$RUNG outcome=sufficiency-reached (re-measure)"
+          echo "rung=$RUNG re-measure arm=$ARM-$RT build-rc=$(arm_rc "$ARM-$RT")"
         } >> "$EVIDENCE_DIR/network-authority-ledger.txt"
-        break
-      fi
-      NEW="$(wlnet_collect_new_denials "$ARM-retry" "$EVIDENCE_DIR/$ARM-retry-audit-run.txt" "rung$RUNG-retry")"
-      if [ "$NEW" = "conflict" ]; then
-        LADDER_CONFLICT=1
-        {
-          echo "rung=$RUNG outcome=conflict-withheld-permission-requested"
-        } >> "$EVIDENCE_DIR/network-authority-ledger.txt"
-        break
-      fi
+        if [ "$(arm_rc "$ARM-$RT")" = "0" ]; then
+          stage_classify "$ARM-$RT"
+          boundary_analyze "$ARM-$RT"
+          FINAL_ARM="$ARM-$RT"
+          LADDER_DONE=1
+          {
+            echo "rung=$RUNG outcome=sufficiency-reached (re-measure $RT)"
+          } >> "$EVIDENCE_DIR/network-authority-ledger.txt"
+          break
+        fi
+        NEW="$(wlnet_collect_new_denials "$ARM-$RT" "$EVIDENCE_DIR/$ARM-$RT-audit-run.txt" "rung$RUNG-$RT")"
+        if [ "$NEW" = "conflict" ]; then
+          LADDER_CONFLICT=1
+          {
+            echo "rung=$RUNG outcome=conflict-withheld-permission-requested"
+          } >> "$EVIDENCE_DIR/network-authority-ledger.txt"
+          break
+        fi
+        [ "$NEW" = "0" ] || break
+      done
+      if [ "$LADDER_DONE" = 1 ] || [ "$LADDER_CONFLICT" = 1 ]; then break; fi
     fi
     if [ "$NEW" = "0" ]; then
       LADDER_STALL=1
