@@ -1318,12 +1318,50 @@ PYLAYERS
   # runs with pipefail, and an early-exiting grep -q sends SIGPIPE to the
   # tar/gzip producer, turning a MATCH into a false failure (dispatch 22:
   # 'curl-present-in-layers=0' on an image whose apk layer carries curl)
+  # the security-label claim is about TAR XATTR METADATA (a PAX
+  # SCHILY.xattr/LIBARCHIVE.xattr security.selinux record on an exported
+  # entry) — NOT the byte string anywhere in the layer CONTENT: the raw
+  # byte grep (dispatch 24) matched 'security.selinux' inside an exported
+  # file's content while the export carries no xattr record
+  cat > "$STATE_DIR/p17-tar-scan.py" <<'PYSCAN'
+import sys, tarfile
+out = sys.argv[1] if len(sys.argv) > 1 else ''
+badx = 0
+otherx = 0
+entries = 0
+hits = []
+try:
+    with tarfile.open(fileobj=sys.stdin.buffer, mode='r|') as tf:
+        for m in tf:
+            entries += 1
+            ph = m.pax_headers or {}
+            for k, v in ph.items():
+                kl = k.lower()
+                if 'security.selinux' in kl:
+                    badx += 1
+                    if len(hits) < 16:
+                        hits.append('%s | %s=%s' % (m.name, k, v))
+                elif 'xattr' in kl:
+                    otherx += 1
+except Exception as exc:
+    print('SCANFAIL %d %d %r entries=%d' % (badx, otherx, exc, entries))
+    sys.exit(0)
+print('%d %d entries=%d' % (badx, otherx, entries))
+if out:
+    try:
+        with open(out, 'a') as f:
+            for h in hits:
+                f.write(h + '\n')
+    except Exception:
+        pass
+PYSCAN
   local CURL=0 CERTS=0 BADX=0 BADPATH=0 foundcurl=""
+  : > "$EVIDENCE_DIR/$1-xattr-hits.txt"
   while read -r l; do
     [ -n "$l" ] || continue
     f="$EX/$l"
     [ -f "$f" ] || continue
-    local TLIST NCURL NCERTS NX1 NX2
+    local TLIST NCURL NCERTS SCANOUT SCANBAD CB
     TLIST="$( { layer_stream "$f" | tar -tf - 2>/dev/null || true; } )"
     if [ -z "$foundcurl" ]; then
       NCURL="$(printf '%s\n' "$TLIST" | { grep -acE '^usr/bin/curl$' || true; })"
@@ -1333,10 +1371,17 @@ PYLAYERS
       NCERTS="$(printf '%s\n' "$TLIST" | { grep -acE '^etc/ssl/certs/' || true; })"
       if [ "$(printf '%s' "${NCERTS:-0}")" != "0" ]; then CERTS=1; fi
     fi
-    NX1="$( { layer_stream "$f" | grep -ac 'security.selinux' || true; } )"
-    NX2="$( { layer_stream "$f" | grep -ac 'SCHILY.xattr' || true; } )"
-    if [ "$(printf '%s' "${NX1:-0}")" != "0" ]; then BADX=$((BADX+1)); fi
-    if [ "$(printf '%s' "${NX2:-0}")" != "0" ]; then BADX=$((BADX+1)); fi
+    SCANOUT="$( { layer_stream "$f" | python3 "$STATE_DIR/p17-tar-scan.py" "$EVIDENCE_DIR/$1-xattr-hits.txt" 2>>"$EVIDENCE_DIR/$1-xattr-hits.txt"; } || echo 'SCANFAIL 1 1')"
+    case "$SCANOUT" in
+      SCANFAIL*) SCANBAD="$SCANOUT"; BADX=$((BADX+1)) ;;
+      *) SCANBAD="$(printf '%s' "$SCANOUT" | awk '{print $1}')" ;;
+    esac
+    case "${SCANBAD:-0}" in
+      ''|*[!0-9]*) BADX=$((BADX+1)) ;;
+      *) [ "$SCANBAD" = "0" ] || BADX=$((BADX+1)) ;;
+    esac
+    CB="$( { layer_stream "$f" | grep -ac 'security.selinux' || true; } )"
+    echo "layer=$l scan=$SCANOUT content-byte-security.selinux-lines=${CB:-0}" >> "$EVIDENCE_DIR/$1-xattr-hits.txt"
   done < "$EVIDENCE_DIR/$1-layer-list.txt"
   local BADPATH_HIT
   BADPATH_HIT="$( { grep -arIl 'docker-helper' "$EX" --exclude='*.tar' 2>/dev/null || true; } | head -1)"
