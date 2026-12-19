@@ -637,6 +637,20 @@ p17_resolv_switch() {
   # dnsd's compact answer raced QEMU's NXDOMAIN/large reply)
   printf 'nameserver 127.0.0.1\n' > /etc/resolv.conf
   P17_RESOLV_SWITCHED=1
+  ev p17-host-resolv-after-switch "$(tr '\n' ';' < /etc/resolv.conf 2>/dev/null || true)"
+}
+# the per-op slirp reads the host resolver at op start; an external
+# rewriter of /etc/resolv.conf (dispatch 25: the whole run's container
+# DNS dead while the responder and the host probe were healthy) would
+# silently move the slirp upstream away from the controlled responder —
+# re-assert the round-owned resolver before every op and record when
+# it had to be restored
+p17_resolv_reassert() {
+  [ "${P17_RESOLV_SWITCHED:-0}" = 1 ] || return 0
+  if [ "$(cat /etc/resolv.conf 2>/dev/null)" != "nameserver 127.0.0.1" ]; then
+    printf 'nameserver 127.0.0.1\n' > /etc/resolv.conf 2>/dev/null || true
+    ev p17-host-resolv-reasserted "restored the round-owned resolver before the op"
+  fi
 }
 p17_resolv_restore() {
   [ -n "$P17_RESOLV_SWITCHED" ] || return 0
@@ -648,7 +662,7 @@ p17_resolv_restore() {
 trap 'p17_resolv_restore' EXIT
 p17_dns_responder_start() { # $1=forwarder-ip $2=answer-ip $3=reply-dump-path
   cat > "$STATE_DIR/p17-dnsd.py" <<PYDNS
-import socket, struct, sys, threading, time
+import select, socket, struct, sys, threading, time
 FWD_IP = sys.argv[1]
 ANS_IP = socket.inet_aton(sys.argv[2])
 SUFFIX = 'p17ctl.test'
@@ -730,7 +744,7 @@ def render(query, qend, rrs):
         body += enc_name(rn) + struct.pack('>HHIH', typ, cls, ttl, len(rd)) + rd
     return query[:2] + b'\x81\x80' + query[4:6] + struct.pack('>H', len(rrs)) + b'\x00\x00\x00\x00' + query[12:qend] + body
 
-def handle(data, addr):
+def handle(data, addr, sock):
     if len(data) < 12:
         return
     try:
@@ -745,7 +759,7 @@ def handle(data, addr):
             resp += data[12:qend]
             resp += b'\xc0\x0c' + b'\x00\x01' + b'\x00\x01' + struct.pack('>I', 30) + b'\x00\x04' + ANS_IP
             try:
-                srv.sendto(resp, addr)
+                sock.sendto(resp, addr)
             except Exception as exc:
                 print('controlled-answer send-fail ' + repr(exc) + ' to=' + repr(addr))
             print('controlled-answer ' + name + ' to=' + repr(addr))
@@ -756,7 +770,7 @@ def handle(data, addr):
             resp = data[:2] + b'\x81\x80' + data[4:6] + b'\x00\x00\x00\x00\x00\x00'
             resp += data[12:qend]
             try:
-                srv.sendto(resp, addr)
+                sock.sendto(resp, addr)
             except Exception as exc:
                 print('controlled-aaaa reply-fail ' + repr(exc))
             print('controlled-aaaa-empty ' + name)
@@ -774,7 +788,7 @@ def handle(data, addr):
     hit = CACHE.get(key)
     if hit and hit[0] > now:
         try:
-            srv.sendto(render(data, qend, hit[1]), addr)
+            sock.sendto(render(data, qend, hit[1]), addr)
         except Exception as exc:
             print('cache-reply-fail ' + repr(exc) + ' to=' + repr(addr))
         print('%.3f cache-hit %s qtype=%d n=%d' % (now, name, qtype, len(hit[1])))
@@ -811,7 +825,7 @@ def handle(data, addr):
                 except Exception:
                     pass
             try:
-                srv.sendto(resp, addr)
+                sock.sendto(resp, addr)
                 sent = True
             except Exception as exc:
                 print('forward-reply-fail ' + repr(exc) + ' to=' + repr(addr))
@@ -823,17 +837,37 @@ def handle(data, addr):
 
 srv = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 srv.bind(('127.0.0.1', 53))
+SRVS = [srv]
+# additional specific bind addresses (the host bridge): the slirp
+# upstream uses 127.0.0.1:53; the container-side diagnostic can also
+# reach the responder at the host bridge address through the generic
+# slirp UDP NAT (a different path from its DNS proxy); a failed extra
+# bind is only a lost diagnostic path, never the primary responder
+for extra in sys.argv[4:]:
+    try:
+        s2 = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s2.bind((extra, 53))
+        SRVS.append(s2)
+        print('extra-bind-ok ' + extra)
+    except Exception as exc:
+        print('extra-bind-fail ' + extra + ' ' + repr(exc))
+sys.stdout.flush()
 sys.stderr.write('p17-dnsd ready\n')
 sys.stderr.flush()
 while True:
     try:
-        data, addr = srv.recvfrom(4096)
+        r, _, _ = select.select(SRVS, [], [])
     except Exception:
         continue
-    threading.Thread(target=handle, args=(data, addr), daemon=True).start()
+    for sock in r:
+        try:
+            data, addr = sock.recvfrom(4096)
+        except Exception:
+            continue
+        threading.Thread(target=handle, args=(data, addr, sock), daemon=True).start()
 
 PYDNS
-  ( python3 "$STATE_DIR/p17-dnsd.py" "$1" "$2" "$3" \
+  ( python3 "$STATE_DIR/p17-dnsd.py" "$1" "$2" "$3" "$2" \
       >"$EVIDENCE_DIR/p17-dnsd.log" 2>&1 ) &
   P17_DNSD_PID=$!
   for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -1176,6 +1210,11 @@ CANONEOF
         echo 'FROM alpine:3.24'
         echo "RUN (out=\$(nslookup dl-cdn.alpinelinux.org 2>&1); echo NS-RC=\$?; printf '%s\\n' \"\$out\" | head -3) || true"
         echo "RUN (out=\$(nslookup $P17_CTL_NAME 2>&1); echo CTL-RC=\$?; printf '%s\\n' \"\$out\" | head -3) || true"
+        # the resolved nameserver from /etc/resolv.conf vs the host bridge
+        # address: separates the slirp DNS proxy from the generic UDP NAT
+        echo "RUN (out=\$(nslookup $P17_CTL_NAME ${P17_BRIDGE_IP:-$P17_PRIMARY_IP} 2>&1); echo CTLBRIDGE-RC=\$?; printf '%s\\n' \"\$out\" | head -3) || true"
+        echo "RUN (echo ROUTE:; cat /proc/net/route 2>&1; echo ARP:; cat /proc/net/arp 2>&1; echo DEV:; cat /proc/net/dev 2>&1; echo UDP:; cat /proc/net/udp 2>&1; echo RESOLV:; cat /etc/resolv.conf 2>&1) || true"
+        echo "RUN i=0; while [ \$i -lt 2 ]; do t0=\$(date +%s%N); out=\$(nslookup $P17_CTL_NAME 2>&1); rc=\$?; t1=\$(date +%s%N); echo \"CTLBURST-\$i rc=\$rc ms=\$(( (t1-t0)/1000000 ))\"; i=\$((i+1)); done"
         echo 'USER 65534:65534'
       } > "$1/Dockerfile"
       ;;
@@ -1215,12 +1254,17 @@ build_arm() {
           "$CUR" "$KC"
       done
       printf 'scan-meta cycle=%d scanned=%d workload-matches=%d\n' "$i" "$NSCAN" "$NMATCH"
+      if [ $((i % 10)) = 1 ]; then
+        printf 'slirp=%s\n' "$(ps -eo args 2>/dev/null | grep -a '[s]lirp4netns' | head -1 || true)"
+      fi
       sleep 0.2
     done
   } > "$EVIDENCE_DIR/$ARM-subject-sampler.txt" 2>/dev/null &
   local SAMPID=$!
   set +e
   write_fixture "$ctx" "$FIXTURE" "$STAMP" "$ARM"
+  p17_resolv_reassert
+  printf '%s' "$(tr '\n' ';' < /etc/resolv.conf 2>/dev/null || true)" > "$EVIDENCE_DIR/$ARM-host-resolv.txt"
   local IMAGE_TAG="f12p17-${ARM,,}-${STAMP}:1"
   printf '%s\n' "$IMAGE_TAG" > "$EVIDENCE_DIR/$ARM.image"
   chown -R "$PRINCIPAL:$PRINCIPAL" "$WS"
@@ -2029,6 +2073,7 @@ CANONEOF
     boundary_analyze "$ARM"
     {
       echo "rung=$RUNG arm=$ARM build-rc=$(arm_rc "$ARM")"
+      echo "rung=$RUNG host-resolv=$(tr '\n' ';' < /etc/resolv.conf 2>/dev/null || true)"
     } >> "$EVIDENCE_DIR/network-authority-ledger.txt"
     if [ "$(arm_rc "$ARM")" = "0" ]; then
       FINAL_ARM="$ARM"
@@ -2069,7 +2114,7 @@ CANONEOF
       cp "$EVIDENCE_DIR/$ARM-diag.raw" "$EVIDENCE_DIR/$ARM-diag-outcome.txt" 2>/dev/null || true
       {
         echo "rung=$RUNG dnsdiag arm=$ARM-diag build-rc=$(arm_rc "$ARM-diag")"
-        grep -ahE 'NS-RC=|CTL-RC=|CTLBURST-|REALBURST-|nslookup' "$EVIDENCE_DIR/$ARM-diag.raw" 2>/dev/null | head -14 || true
+        grep -ahE 'NS-RC=|CTL-RC=|CTLBRIDGE-RC=|CTLBURST-|ROUTE:|ARP:|RESOLV:|nslookup' "$EVIDENCE_DIR/$ARM-diag.raw" 2>/dev/null | head -20 || true
       } >> "$EVIDENCE_DIR/network-authority-ledger.txt"
       NEW="$(wlnet_collect_new_denials "$ARM-diag" "$EVIDENCE_DIR/$ARM-diag-audit-run.txt" "rung$RUNG-diag")"
       if [ "$NEW" = "conflict" ]; then
