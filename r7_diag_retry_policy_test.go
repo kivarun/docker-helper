@@ -69,6 +69,10 @@ func TestR7DiagRetryPolicyDecision(t *testing.T) {
 				"tw-vm-uat login: \n" +
 				"============================================================",
 			"terminate-script-failure"},
+		{"no-verdict-p17b-conflict-terminates",
+			"", 1, 8,
+			"[release-2.4-f12p17b] R7-F12P17B-CONFLICT: authority outside the exact P17 envelope: (allow self listen)",
+			"terminate"},
 		{"no-verdict-retries-within-budget",
 			"", 2, 8, "", "retry"},
 		{"no-verdict-fails-closed-at-budget-end",

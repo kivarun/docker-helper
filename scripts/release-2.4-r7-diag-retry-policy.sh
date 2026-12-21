@@ -85,8 +85,16 @@ r7_diag_retry_decision() { # $1=verdict-line $2=attempt $3=attempts [$4=guest-co
       ;;
   esac
   if [ $# -ge 4 ] && [ -f "$4" ]; then
-    # The F12-P14a reference-environment markers are checked FIRST:
-    # the environment rejection is non-retryable even though the
+    # The F12-P17b authorization/architecture conflict is a deterministic
+    # stop-gate refusal: never retry the same boot against the same
+    # unauthorized or mismatched authority inventory.
+    if tail -n 60 "$4" 2>/dev/null | grep -aq 'R7-F12P17B-CONFLICT'; then
+      printf 'terminate\n'
+      return
+    fi
+    # The F12-P14a reference-environment markers are classified before the
+    # generic guest failure terminals: the environment rejection is
+    # non-retryable even though the
     # console also ends on the guest's fail() terminal, and the
     # repository outage is retryable for the same reason.
     if tail -n 60 "$4" 2>/dev/null | grep -aq 'R7-F12P14A-ENVIRONMENT-REJECTED'; then

@@ -130,7 +130,7 @@ func TestF12P12Wiring(t *testing.T) {
 	if !strings.Contains(o, "f12p12) GUEST_SCRIPT='release-2.4-f12p12-guest.sh' ;;") {
 		t.Fatal("the orchestrator does not dispatch the f12p12 guest script")
 	}
-	if !strings.Contains(o, "R7-F12P(6|6A|7|8|9|10|12|14|14A|14R3|15|17)-VERDICT") {
+	if !strings.Contains(o, "R7-F12P(6|6A|7|8|9|10|12|14|14A|14R3|15|17B|17)-VERDICT") {
 		t.Fatal("the orchestrator verdict regex does not include the F12-P12 tag")
 	}
 	if !strings.Contains(o, "export F12P12_EXPECTED_PP_SHA256=") {
