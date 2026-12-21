@@ -2000,7 +2000,7 @@ phase_s4() {
   ev s4.cleanup-stop-observers done
   ev s4.completed yes
   mark s4
-  phase_s4_summarize
+  p18_phase_s4_summarize
 }
 
 # ---- P18 reference-security measurement helpers ----
@@ -2080,19 +2080,29 @@ for p in root.findall('{*}package'):
     chk = p.find('{*}checksum')
     if loc is None or chk is None:
         continue
-    print((loc.attrib.get('href') or '') + '\t' + (chk.text or '').strip())
+    print((loc.attrib.get('href') or '') + '\t' +
+          (chk.attrib.get('type') or '') + '\t' + (chk.text or '').strip())
     break
 P18PY
-  local href sha
-  IFS=$'\t' read -r href sha < "$dir/pkg-info" || true
-  if [ -z "${href:-}" ] || [ -z "${sha:-}" ]; then
+  local href chtype sha
+  IFS=$'\t' read -r href chtype sha < "$dir/pkg-info" || true
+  if [ -z "${href:-}" ] || [ -z "${chtype:-}" ] || [ -z "${sha:-}" ]; then
     ev "r1.base-policy-$tag" "package-metadata-missing"
     return 1
   fi
+  case "$chtype" in
+    sha256|sha512) : ;;
+    *) ev "r1.base-policy-$tag" "unsupported-checksum-type:$chtype"; return 1 ;;
+  esac
   if ! curl -fsSL --max-time 180 "$url/$href" -o "$dir/package.rpm"; then
     ev "r1.base-policy-$tag" "package-fetch-failed"; return 1
   fi
-  got="$(sha256sum "$dir/package.rpm" | awk '{print $1}')"
+  case "$chtype" in
+    sha256) got="$(sha256sum "$dir/package.rpm" | awk '{print $1}')" ;;
+    sha512) got="$(sha512sum "$dir/package.rpm" | awk '{print $1}')" ;;
+  esac
+  ev "r1.base-policy-$tag-rpm-checksum-type" "$chtype"
+  ev "r1.base-policy-$tag-rpm-checksum-expected" "$sha"
   ev "r1.base-policy-$tag-rpm-sha" "$got"
   if [ "$got" != "$sha" ]; then ev "r1.base-policy-$tag" "package-sha-mismatch"; return 1; fi
   local extract_rc=0
@@ -2104,7 +2114,7 @@ P18PY
   local pol
   pol="$(find "$dir/etc/selinux/targeted/policy" -maxdepth 1 -type f -name 'policy.*' 2>/dev/null | head -1)"
   if [ -z "$pol" ]; then ev "r1.base-policy-$tag" "compiled-policy-missing"; return 1; fi
-  echo "== package=$href version=$verrel sha=$sha ==" > "$EVIDENCE_DIR/r1-base-policy-$tag-extract.txt"
+  echo "== package=$href version=$verrel checksum-type=$chtype sha=$sha ==" > "$EVIDENCE_DIR/r1-base-policy-$tag-extract.txt"
   echo "compiled-policy=$pol" >> "$EVIDENCE_DIR/r1-base-policy-$tag-extract.txt"
   echo "compiled-policy-sha=$(sha256sum "$pol" | awk '{print $1}')" >> "$EVIDENCE_DIR/r1-base-policy-$tag-extract.txt"
   echo "$pol" > "$STATE_DIR/p18-policy-$tag.path"
@@ -2687,7 +2697,6 @@ p18_phase_r1() {
   say 'R1: builtin/external execution, workload transition and keyring initialization'
   p18_cap_sampler_start
   p18_attr_poller_start "$EVIDENCE_DIR/r1-attr-poller.txt" "$EVIDENCE_DIR/r1-attr-poller.err"
-  p18_strace_start r1
   build_arm r1-execprobe execprobe
   p18_stop_pollers
   local RAW="$EVIDENCE_DIR/r1-execprobe.raw"
@@ -2720,6 +2729,39 @@ p18_phase_r1() {
   expect_eq 'r1.attr-poller-transition-observed' ok "$([ -n "$ATTR_TRANS" ] && echo ok || echo missing)"
   expect_eq 'r1.attr-poller-keycreate-observed' ok "$([ -n "$ATTR_KEY" ] && echo ok || echo missing)"
   expect_match 'r1.execution-workload-context-observed' "$([ -n "$TRANSLINE" ] && echo 1 || echo 0)"
+
+  say 'R1: traced keyring/capability syscall observation (separate arm; execution arm above is untraced)'
+  p18_strace_start r1
+  build_arm r1-traceprobe execprobe
+  p18_stop_pollers
+  local TRACERC TRACEPTRACE TRACECLASS
+  TRACERC="$(arm_rc r1-traceprobe)"
+  TRACEPTRACE="$({ grep -a 'avc:  denied' "$EVIDENCE_DIR/r1-traceprobe-audit-window.txt" 2>/dev/null || true; } \
+    | { grep -a 'tclass=process' || true; } \
+    | { grep -aE 'denied.*[[:space:]{]ptrace[[:space:]}]' || true; } \
+    | { grep -a 'scontext=unconfined_u:unconfined_r:unconfined_t' || true; } \
+    | { grep -a "tcontext=system_u:system_r:$WL_DOMAIN" || true; } | wc -l)"
+  if [ "$TRACERC" = 0 ]; then
+    TRACECLASS=completed
+  elif [ "$TRACEPTRACE" -gt 0 ] && grep -aq 'exec /bin/sh: operation not permitted' "$EVIDENCE_DIR/r1-traceprobe.raw" 2>/dev/null; then
+    TRACECLASS=strace-ptrace-observer-refusal
+  else
+    TRACECLASS=unexpected-failure
+  fi
+  {
+    echo "build-rc=$TRACERC"
+    echo "ptrace-observer-avc-count=$TRACEPTRACE"
+    echo "classification=$TRACECLASS"
+    echo '== ptrace observer AVC =='
+    { grep -a 'avc:  denied' "$EVIDENCE_DIR/r1-traceprobe-audit-window.txt" 2>/dev/null || true; } \
+      | { grep -a 'tclass=process' || true; } \
+      | { grep -aE 'denied.*[[:space:]{]ptrace[[:space:]}]' || true; } || true
+  } > "$EVIDENCE_DIR/r1-traceprobe-observer.txt"
+  ev r1.traceprobe-build-rc "$TRACERC"
+  ev r1.traceprobe-ptrace-observer-avc-count "$TRACEPTRACE"
+  ev r1.traceprobe-classification "$TRACECLASS"
+  expect_eq 'r1.traceprobe-observer-effect-classified' accepted \
+    "$(case "$TRACECLASS" in completed|strace-ptrace-observer-refusal) echo accepted ;; *) echo "$TRACECLASS" ;; esac)"
   STFILE="$EVIDENCE_DIR/r1-strace-combined.txt"
   cat "$EVIDENCE_DIR/r1-strace-daemon.txt" "$EVIDENCE_DIR/r1-strace-builder.txt" 2>/dev/null > "$STFILE" || true
   local KCWRITE KCJOIN KCDESC KCSETPERM CAPGET CAPSET
@@ -2980,13 +3022,28 @@ p18_phase_s2() {
     | { grep -aE 'denied.*[[:space:]{]bind[[:space:]}]' || true; } | wc -l)"
   ev s2.udp-bind-selinux-bind-perm-denial-count "$UDPBIND_AVC"
   expect_eq 's2.udp-bind-no-selinux-bind-perm-denial' '0' "$UDPBIND_AVC"
-  local UDPGETATTR_AVC
+  local UDPGETATTR_AVC UDPGETATTR_COMMS UDPGETATTR_CLASS
   UDPGETATTR_AVC="$({ grep -a 'avc:  denied' "$EVIDENCE_DIR/s2-udp-probe-audit-window.txt" 2>/dev/null || true; } \
     | { grep -a "scontext=system_u:system_r:$WL_DOMAIN" || true; } \
     | { grep -a 'tclass=udp_socket' || true; } \
     | { grep -aE 'denied.*[[:space:]{]getattr[[:space:]}]' || true; } | wc -l)"
+  UDPGETATTR_COMMS="$({ grep -a 'avc:  denied' "$EVIDENCE_DIR/s2-udp-probe-audit-window.txt" 2>/dev/null || true; } \
+    | { grep -a "scontext=system_u:system_r:$WL_DOMAIN" || true; } \
+    | { grep -a 'tclass=udp_socket' || true; } \
+    | { grep -aE 'denied.*[[:space:]{]getattr[[:space:]}]' || true; } \
+    | { grep -aoE 'comm="[^"]*"' || true; } | sort -u | paste -sd, -)"
+  if [ "$UDPGETATTR_AVC" = 0 ]; then
+    UDPGETATTR_CLASS=absent
+  elif [ "$UDPGETATTR_COMMS" = 'comm="apk"' ]; then
+    UDPGETATTR_CLASS=diagnostic-probe-only
+  else
+    UDPGETATTR_CLASS="unexpected:${UDPGETATTR_COMMS:-unknown}"
+  fi
   ev s2.udp-getattr-avc-count "$UDPGETATTR_AVC"
-  expect_eq 's2.udp-getattr-no-avc' '0' "$UDPGETATTR_AVC"
+  ev s2.udp-getattr-avc-comms "${UDPGETATTR_COMMS:-none}"
+  ev s2.udp-getattr-avc-classification "$UDPGETATTR_CLASS"
+  expect_eq 's2.udp-getattr-avc-classified' accepted \
+    "$(case "$UDPGETATTR_CLASS" in absent|diagnostic-probe-only) echo accepted ;; *) echo "$UDPGETATTR_CLASS" ;; esac)"
   UDPBIND_PORT_DENIALS="$({ grep -a 'avc:  denied' "$EVIDENCE_DIR/s2-udp-probe-audit-window.txt" 2>/dev/null || true; } \
     | { grep -a "scontext=system_u:system_r:$WL_DOMAIN" || true; } \
     | { grep -a 'tclass=udp_socket' || true; } \
@@ -3019,6 +3076,7 @@ p18_phase_s4_summarize() {
     r1.workload-transition-observed r1.keycreate-assignment-observed
     r1.attr-poller-transition-observed r1.attr-poller-keycreate-observed
     r1.strace-keycreate-write-observed r1.strace-keyctl-join-observed r1.strace-capget-observed
+    r1.traceprobe-observer-effect-classified
     r1.key-constraint-rendered r1.key-av.decided-rows
     r1.key-same-category-allowed r1.key-cross-category-denied
     s1.p14mut-build-rc s1.workload-transition-and-category-observed
@@ -3031,7 +3089,7 @@ p18_phase_s4_summarize() {
     r2.stable-committed-dirs-at-least-two
     r2.mountinfo-active-dir-match r2.mut-content-category-matches-workload
     r2.operations-converged r2.fs-av.decided-rows r2.av-fs-same-category-allowed r2.av-fs-cross-category-denied
-    s2.composition-modules-exact s2.udp-getattr-row-absent s2.udp-getattr-no-avc
+    s2.composition-modules-exact s2.udp-getattr-row-absent s2.udp-getattr-avc-classified
     s2.exact-row-count
     s2.canonical-build-rc s2.udp-probe-build-rc s2.udp-self-received-token
     s2.udp-bind-privileged-1023-dac-eacces
@@ -3078,8 +3136,8 @@ p18_phase_s4_summarize() {
   if miss_has 's1.workload-transition-and-category-observed' || miss_has 'r1.workload-transition-observed'; then V_TRANS=UNRESOLVED; fi
   if mis_has 'r1.key' || mis_has 'r1.key-av' || mis_has 'r1.keycreate' || mis_has 'r1.strace-keyctl'; then V_KEY=MISMATCH; fi
   if miss_has 'r1.keycreate-assignment-observed' || miss_has 'r1.attr-poller-keycreate-observed' || miss_has 'r1.strace-keyctl-join-observed'; then V_KEY=UNRESOLVED; fi
-  if mis_has 'r1.exec' || mis_has 'r1.builtin' || mis_has 'r1.external' || mis_has 'r1.strace-cap' || mis_has 'r1.workload-transition' || mis_has 'r1.attr-poller-transition'; then V_EXEC=MISMATCH; fi
-  if miss_has 'r1.execprobe-build-rc' || miss_has 'r1.attr-poller-transition-observed' || miss_has 'r1.strace-capget-observed'; then V_EXEC=UNRESOLVED; fi
+  if mis_has 'r1.exec' || mis_has 'r1.builtin' || mis_has 'r1.external' || mis_has 'r1.strace-cap' || mis_has 'r1.workload-transition' || mis_has 'r1.attr-poller-transition' || mis_has 'r1.traceprobe'; then V_EXEC=MISMATCH; fi
+  if miss_has 'r1.execprobe-build-rc' || miss_has 'r1.attr-poller-transition-observed' || miss_has 'r1.strace-capget-observed' || miss_has 'r1.traceprobe-observer-effect-classified'; then V_EXEC=UNRESOLVED; fi
   if mis_has 'r2.fromonly' || mis_has 'r2.mut-content' || mis_has 'r2.mut-trusted' || mis_has 'r2.stable-committed'; then V_FLAB=MISMATCH; fi
   if miss_has 'r2.fromonly-content-classified' || miss_has 'r2.fromonly-content-denials-classified'; then V_FLAB=UNRESOLVED; fi
   if mis_has 'r2.active-dir' || mis_has 'r2.mut-marker' || mis_has 'r2.mountinfo'; then V_ACT=MISMATCH; fi
@@ -3096,7 +3154,7 @@ p18_phase_s4_summarize() {
   if mis_has 's3.host-loopback' || mis_has 's3.gateway-loopback' || mis_has 's3.management' || mis_has 's3.unix-management' || mis_has 's3.unsolicited-inbound' || mis_has 's3.avc.name-connect-dest-52375' || mis_has 's3.udp-egress'; then V_NET=MISMATCH; fi
   if miss_has 's3.gateway-loopback-unreachable' || miss_has 's3.unsolicited-inbound-not-received' || miss_has 's3.management-denial-layer-selinux-port'; then V_NET=UNRESOLVED; fi
   if mis_has 's2.udp' || mis_has 's2.tcp-listen' || mis_has 's2.exact-row' || mis_has 's2.udp-getattr' || mis_has 's2.no-tcp-listener'; then V_SUFF=MISMATCH; fi
-  if miss_has 's2.twelve-row-sufficiency' || miss_has 's2.udp-getattr-no-avc' || miss_has 's2.udp-bind-privileged-1023-dac-eacces'; then V_SUFF=UNRESOLVED; fi
+  if miss_has 's2.twelve-row-sufficiency' || miss_has 's2.udp-getattr-avc-classified' || miss_has 's2.udp-bind-privileged-1023-dac-eacces'; then V_SUFF=UNRESOLVED; fi
   if mis_has 's2.canonical' || mis_has 's4.final-canonical'; then V_CANON=MISMATCH; fi
   if miss_has 's4.final-canonical-build-rc'; then V_CANON=UNRESOLVED; fi
   if mis_has 's4.image'; then V_IMG=MISMATCH; fi

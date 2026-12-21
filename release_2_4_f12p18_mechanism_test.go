@@ -95,6 +95,8 @@ func TestF12P18MeasurementAndPolicyContracts(t *testing.T) {
 		// Base-policy package identity includes both version and release.
 		"if evr != want:",
 		"(ver.attrib.get('ver') or '') + '-' + (ver.attrib.get('rel') or '')",
+		"(chk.attrib.get('type') or '')",
+		"sha512sum",
 		"20261208-1.1",
 		"20261215-1.1",
 		// Installed CIL modules are bzip2-compressed.
@@ -110,6 +112,7 @@ func TestF12P18MeasurementAndPolicyContracts(t *testing.T) {
 		"trace=execve,write,keyctl,add_key,request_key,capget,capset",
 		"r1.strace-keycreate-write-observed",
 		"r1.strace-keyctl-join-observed",
+		"r1.traceprobe-observer-effect-classified",
 		// Label polling and content-plane denial classification.
 		"p18_label_wait_observed() {",
 		"p18_content_denial_classify() {",
@@ -118,8 +121,10 @@ func TestF12P18MeasurementAndPolicyContracts(t *testing.T) {
 		"r2.stable-committed-dirs-at-least-two",
 		// Network probes and the management denial layer.
 		"s2.udp-bind-privileged-1023-dac-eacces",
-		"s2.udp-getattr-no-avc",
+		"s2.udp-getattr-avc-classified",
+		"diagnostic-probe-only",
 		"s3.management-denial-layer-selinux-port",
+		"\n  p18_phase_s4_summarize\n",
 		// Phase gate/retry families include the new measurements.
 		"for ph in p0 s1 r1 r2 s2 s3 s4; do",
 		"r1) printf '%s' 'r1[.-]",
@@ -127,6 +132,14 @@ func TestF12P18MeasurementAndPolicyContracts(t *testing.T) {
 	} {
 		if !strings.Contains(s, want) {
 			t.Fatalf("the P18 measurement/policy contract is missing %q", want)
+		}
+	}
+	for _, obsolete := range []string{
+		"\n  phase_s4_summarize\n",
+		"s2.udp-getattr-no-avc",
+	} {
+		if strings.Contains(s, obsolete) {
+			t.Fatalf("the P18 guest harness still contains the run-1 defect %q", obsolete)
 		}
 	}
 }
