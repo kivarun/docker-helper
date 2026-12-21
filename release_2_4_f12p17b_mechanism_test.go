@@ -114,6 +114,30 @@ func TestF12P17BProvisionsCandidateBeforeIdentityGate(t *testing.T) {
 	}
 }
 
+// The measurement arms must treat expected non-zero probe outcomes as data,
+// select the allowed port by type membership, recognize a workload process by
+// its current context category, and ignore non-envelope socket denials.
+func TestF12P17BMeasurementGuards(t *testing.T) {
+	script, err := os.ReadFile("scripts/release-2.4-f12p17b-guest.sh")
+	if err != nil {
+		t.Fatalf("read guest script: %v", err)
+	}
+	s := string(script)
+	for _, want := range []string{
+		`RUN /f12p17b-probe udp-bind 0.0.0.0 53 || true`,
+		`RUN /f12p17b-probe udp-bind 0.0.0.0 1023 || true`,
+		`expect_eq 's2.udp-bind-privileged-dac-eacces' '-1:13'`,
+		`case "$TRANSCUR" in *"current=system_u:system_r:$WL_DOMAIN:s0:c"*) TRANSOK=yes ;; esac`,
+		`"$(case ",$T_ALLOWED," in *,http_port_t,*) echo http_port_t ;; *) echo "measured=$T_ALLOWED" ;; esac)"`,
+		`CROSS_A="$({ grep -aF "$TOKB" "$RAWA" 2>/dev/null || true; } | wc -l)"`,
+		`denied.*[[:space:]{](create|bind|node_bind|write|read|connect|getattr|getopt|name_connect)[[:space:]}]`,
+	} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("the P17b measurement guards are missing %q", want)
+		}
+	}
+}
+
 // The P17b canonical fixture must stay byte-identical to the repository
 // owner (scripts/uat-blackbox.sh phase 6).
 func TestF12P17BCanonicalFixtureMatchesOwner(t *testing.T) {
