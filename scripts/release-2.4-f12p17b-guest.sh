@@ -1178,12 +1178,16 @@ p17b_denial_inventory() {
   } > "$2"
 }
 p17b_row_denied() {
-  local file="$1" i="$2" cls="${P17B_ROW_CLASSES[$2]}" perm="${P17B_ROW_PERMS[$2]}" tgt="${P17B_ROW_TARGETS[$2]}" t
-  [ "$tgt" = self ] && t="$WL_DOMAIN" || t="$tgt"
+  local file="$1" i="$2" cls="${P17B_ROW_CLASSES[$2]}" perm="${P17B_ROW_PERMS[$2]}" tgt="${P17B_ROW_TARGETS[$2]}" tctx
+  if [ "$tgt" = self ]; then
+    tctx="tcontext=system_u:system_r:$WL_DOMAIN:"
+  else
+    tctx="tcontext=system_u:object_r:$tgt:"
+  fi
   { grep -a 'avc:  denied' "$file" 2>/dev/null || true; } \
     | { grep -a "scontext=system_u:system_r:$WL_DOMAIN" || true; } \
     | { grep -a "tclass=$cls" || true; } \
-    | { grep -a "tcontext=system_u:object_r:$t:" || true; } \
+    | { grep -aF "$tctx" || true; } \
     | { grep -aE "denied.*[[:space:]{]${perm}[[:space:]}]" || true; } | grep -aq .
 }
 ev() {
