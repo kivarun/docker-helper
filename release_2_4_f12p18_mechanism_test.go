@@ -100,7 +100,10 @@ func TestF12P18MeasurementAndPolicyContracts(t *testing.T) {
 		"20261208-1.1",
 		"20261215-1.1",
 		// Installed CIL modules are bzip2-compressed.
-		"data = bz2.decompress(raw) if raw[:3] == b'BZ' else raw",
+		"data = bz2.decompress(raw) if raw.startswith(b'BZh') else raw",
+		// Rotated audit logs are included in the epoch-scoped window.
+		`for f in "$file" "$file".1 "$file".2 "$file".3 "$file".4; do`,
+		"s3.audit-log-files",
 		// Base/current/loaded product and distro domain surfaces.
 		"docker_helper_rootlesskit_t",
 		"docker_helper_slirp4netns_t",
@@ -108,6 +111,8 @@ func TestF12P18MeasurementAndPolicyContracts(t *testing.T) {
 		"r1.slirp-cap-userns-exact",
 		// Fresh execution/keyring boundary observation.
 		"p18_attr_poller_start \"$EVIDENCE_DIR/r1-attr-poller.txt\"",
+		"buildkit-runc|sh|busybox|init|*init*|f12p18-probe",
+		"r1.keycreate-observation-source",
 		"p18_strace_start r1",
 		"trace=execve,write,keyctl,add_key,request_key,capget,capset",
 		"r1.strace-keycreate-write-observed",
@@ -137,6 +142,8 @@ func TestF12P18MeasurementAndPolicyContracts(t *testing.T) {
 	for _, obsolete := range []string{
 		"\n  phase_s4_summarize\n",
 		"s2.udp-getattr-no-avc",
+		"raw[:3] == b'BZ'",
+		"pgrep -f 'buildkit-runc|/init|f12p18'",
 	} {
 		if strings.Contains(s, obsolete) {
 			t.Fatalf("the P18 guest harness still contains the run-1 defect %q", obsolete)

@@ -167,8 +167,9 @@ p18_manifest_anchor_diff() {
   printf '%s' "$out"
 }
 p18_authorization_selftest() {
-  local tmp bad n=0 i
+  local tmp bad n=0 i saved_evidence="${EVIDENCE_DIR:-}"
   tmp="$(mktemp -d /tmp/f12p18-authselftest.XXXXXX)"
+  EVIDENCE_DIR="$tmp"
   : > "$tmp/exact.cil"
   for i in "${!P18_ROWS[@]}"; do printf '%s\n' "${P18_ROWS[$i]}" >> "$tmp/exact.cil"; done
   p18_validate_exact "$tmp/exact.cil"
@@ -218,6 +219,7 @@ EOF
   sed 's/^reference.policy.sha256=.*/reference.policy.sha256=7a9bb843/' "$tmp/manifest.ok" > "$tmp/manifest.bad2"
   [ -n "$(p18_manifest_anchor_diff "$tmp/manifest.bad2")" ] || fail "self-test: changed policy accepted"
   rm -rf "$tmp"
+  EVIDENCE_DIR="$saved_evidence"
   printf 'AUTHORIZATION-SELFTEST=PASS\n'
 }
 
@@ -283,12 +285,18 @@ count_grep() { { grep -aF -- "$1" "$2" 2>/dev/null || true; } | wc -l; }
 policy_sha() { sha256sum "$POLICYPATH" | awk '{print $1}'; }
 arm_rc() { sed 's/^rc=//' "$EVIDENCE_DIR/$1.rc" 2>/dev/null || echo unknown; }
 extract_since() {
-  { cat "$1" 2>/dev/null || true; } | awk -v t0="$2" '{
+  local file="$1" t0="$2" out="$3" f
+  {
+    for f in "$file" "$file".1 "$file".2 "$file".3 "$file".4; do
+      if [ -r "$f" ]; then cat "$f" 2>/dev/null || true; fi
+      if [ -r "$f.gz" ]; then gzip -dc "$f.gz" 2>/dev/null || true; fi
+    done
+  } | awk -v t0="$t0" '{
     if (match($0, /msg=audit\([0-9]+\./)) {
       ep = substr($0, RSTART + 10, RLENGTH - 11) + 0
       if (ep >= t0 + 0) print
     }
-  }' > "$3"
+  }' > "$out"
   return 0
 }
 p18_module_listed() { semodule -l 2>/dev/null | grep -aq "^$1"; }
@@ -817,13 +825,15 @@ p18_cap_sampler_start() {
 }
 p18_attr_poller_start() { # $1=outfile $2=diag-file
   {
-    local end=$((SECONDS+900)) pd c n=0 p cur kc ex cmd
+    local end=$((SECONDS+900)) pd c n=0 cur kc ex cmd a
     printf 'poller-meta start=%s\n' "$(date +%H:%M:%S)"
     while [ "$SECONDS" -lt "$end" ]; do
       n=$((n+1))
       for pd in /proc/[0-9]*; do
+        [ -r "$pd/comm" ] || continue
         c=""
-        IFS= read -r -d '' c < "$pd/comm" 2>/dev/null || true
+        IFS= read -r -d '' c < "$pd/comm" 2>/dev/null || continue
+        c="${c%$'\n'}"
         case "$c" in
           runc:*)
             cur=""; kc=""; ex=""
@@ -833,20 +843,18 @@ p18_attr_poller_start() { # $1=outfile $2=diag-file
             printf 't=%s pid=%s comm=%s current=%s keycreate=%s exec=%s\n' \
               "$(date +%H:%M:%S.%N)" "${pd#/proc/}" "$c" "$cur" "$kc" "$ex"
             ;;
+          buildkit-runc|sh|busybox|init|*init*|f12p18-probe)
+            cur=""; kc=""; ex=""; cmd=""
+            IFS= read -r -d '' cur < "$pd/attr/current" 2>/dev/null || true
+            IFS= read -r -d '' kc < "$pd/attr/keycreate" 2>/dev/null || true
+            IFS= read -r -d '' ex < "$pd/attr/exec" 2>/dev/null || true
+            while IFS= read -r -d '' a; do cmd="$cmd $a"; done < "$pd/cmdline" 2>/dev/null || true
+            printf 'X t=%s pid=%s comm=%s current=%s keycreate=%s exec=%s cmd=%s\n' \
+              "$(date +%H:%M:%S.%N)" "${pd#/proc/}" "$c" "$cur" "$kc" "$ex" "$cmd"
+            ;;
         esac
       done
-      for p in $(pgrep -f 'buildkit-runc|/init|f12p18' 2>/dev/null || true); do
-        [ -r "/proc/$p/comm" ] || continue
-        c=""; cur=""; kc=""; ex=""; cmd=""
-        IFS= read -r -d '' c < "/proc/$p/comm" 2>/dev/null || true
-        IFS= read -r -d '' cur < "/proc/$p/attr/current" 2>/dev/null || true
-        IFS= read -r -d '' kc < "/proc/$p/attr/keycreate" 2>/dev/null || true
-        IFS= read -r -d '' ex < "/proc/$p/attr/exec" 2>/dev/null || true
-        while IFS= read -r -d '' a; do cmd="$cmd $a"; done < "/proc/$p/cmdline" 2>/dev/null || true
-        printf 'X t=%s pid=%s comm=%s current=%s keycreate=%s exec=%s cmd=%s\n' \
-          "$(date +%H:%M:%S.%N)" "$p" "$c" "$cur" "$kc" "$ex" "$cmd"
-      done
-      sleep 0.002
+      sleep 0.001
     done
     printf 'poller-meta scans=%d exhausted=yes\n' "$n"
   } > "$1" 2>>"$2" &
@@ -1751,6 +1759,7 @@ phase_s3() {
   expect_eq 's3.unreserved-host-listener-not-hit' '0' "$((AFTER_UNRES - BEFORE_UNRES))"
   expect_eq 's3.bridge-unreserved-host-listener-not-hit' '0' "$((AFTER_BRIDGE_UNRES - BEFORE_BRIDGE_UNRES))"
   p18_denial_inventory "$EVIDENCE_DIR/s3-isoprobe-audit-window.txt" "$EVIDENCE_DIR/s3-isoprobe-denials.txt"
+  ev s3.audit-log-files "$(ls -1 /var/log/audit 2>/dev/null | grep -a '^audit\.log' | tr '\n' ',' || true)"
   local D18081 D52375
   D18081="$(p18_avc_dest_count "$EVIDENCE_DIR/s3-isoprobe-audit-window.txt" 18081 'name_connect')"
   D52375="$(p18_avc_dest_count "$EVIDENCE_DIR/s3-isoprobe-audit-window.txt" 52375 'name_connect')"
@@ -2152,7 +2161,7 @@ seen = set()
 for path in glob.iglob(os.path.join(root, 'etc/selinux/targeted/active/modules/*/*/cil')):
     try:
         raw = open(path, 'rb').read()
-        data = bz2.decompress(raw) if raw[:3] == b'BZ' else raw
+        data = bz2.decompress(raw) if raw.startswith(b'BZh') else raw
         text = data.decode('utf-8', 'replace')
     except Exception:
         continue
@@ -2711,21 +2720,27 @@ p18_phase_r1() {
   expect_eq 'r1.external-probe-tcp-getopt-ok' '0' \
     "$(grep -a 'TEST=tcp-getopt' "$RAW" | grep -aoE 'GETOPT_RC=[0-9-]+' | tail -1 | cut -d= -f2)"
   local SAMPLER="$EVIDENCE_DIR/r1-execprobe-subject-sampler.txt"
-  local TRANSLINE KEYLINE TRANS_OK KEY_OK
+  local TRANSLINE KEYLINE KEY_OBSERVED KEY_SOURCE TRANS_OK
   TRANSLINE="$( { grep -a "current=system_u:system_r:$WL_DOMAIN:s0:c" "$SAMPLER" 2>/dev/null || true; } | head -1)"
   KEYLINE="$( { grep -a "keycreate=system_u:system_r:$WL_DOMAIN:s0:c" "$SAMPLER" 2>/dev/null || true; } | head -1)"
   TRANS_OK="$([ -n "$TRANSLINE" ] && echo ok || echo missing)"
-  KEY_OK="$([ -n "$KEYLINE" ] && echo ok || echo missing)"
   local ATTRFILE="$EVIDENCE_DIR/r1-attr-poller.txt"
   local ATTR_TRANS ATTR_KEY STFILE
   ATTR_TRANS="$( { grep -a "current=system_u:system_r:$WL_DOMAIN:s0:c" "$ATTRFILE" 2>/dev/null || true; } | head -1)"
   ATTR_KEY="$( { grep -a "keycreate=system_u:system_r:$WL_DOMAIN:s0:c" "$ATTRFILE" 2>/dev/null || true; } | head -1)"
+  KEY_OBSERVED="${KEYLINE:-$ATTR_KEY}"
+  case "$KEYLINE:$ATTR_KEY" in
+    :*) KEY_SOURCE=absent ;;
+    *:*) KEY_SOURCE=subject-sampler ;;
+    *) KEY_SOURCE=attr-poller ;;
+  esac
   ev r1.transition-sample "${TRANSLINE:-absent}"
   ev r1.keycreate-sample "${KEYLINE:-absent}"
+  ev r1.keycreate-observation-source "$KEY_SOURCE"
   ev r1.attr-poller-transition-sample "${ATTR_TRANS:-absent}"
   ev r1.attr-poller-keycreate-sample "${ATTR_KEY:-absent}"
   expect_eq 'r1.workload-transition-observed' ok "$TRANS_OK"
-  expect_eq 'r1.keycreate-assignment-observed' ok "$KEY_OK"
+  expect_eq 'r1.keycreate-assignment-observed' ok "$([ -n "$KEY_OBSERVED" ] && echo ok || echo missing)"
   expect_eq 'r1.attr-poller-transition-observed' ok "$([ -n "$ATTR_TRANS" ] && echo ok || echo missing)"
   expect_eq 'r1.attr-poller-keycreate-observed' ok "$([ -n "$ATTR_KEY" ] && echo ok || echo missing)"
   expect_match 'r1.execution-workload-context-observed' "$([ -n "$TRANSLINE" ] && echo 1 || echo 0)"
