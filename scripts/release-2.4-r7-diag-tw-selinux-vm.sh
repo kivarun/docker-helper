@@ -619,7 +619,7 @@ if [ "$R7_MODE" = "f12p14" ] || [ "$R7_MODE" = "f12p14a" ] || [ "$R7_MODE" = "f1
   # accepted P14a reference-environment machinery: the full experiment
   # must measure the restored reference environment, never a drifted
   # one.)
-  vm_scp "$SCRIPT_DIR/release-2.4-reference-env-20261210.manifest" \
+  vm_scp "$SCRIPT_DIR/release-2.4-reference-env-20261219.manifest" \
     opc@127.0.0.1:/tmp/r7-diag/reference-env.manifest
 fi
 if [ "$R7_MODE" = "f12p5" ]; then

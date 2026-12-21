@@ -16,19 +16,19 @@ import (
 // repository — otherwise the reproducible-reference-environment
 // contract would silently fall back to the rolling repositories.
 func TestF12P14AReferenceManifestContract(t *testing.T) {
-	manifest, err := os.ReadFile("scripts/release-2.4-reference-env-20261210.manifest")
+	manifest, err := os.ReadFile("scripts/release-2.4-reference-env-20261219.manifest")
 	if err != nil {
 		t.Fatalf("read reference manifest: %v", err)
 	}
 	m := string(manifest)
 	for _, want := range []string{
-		"reference.snapshot=20261210",
-		"reference.repo.url=https://download.opensuse.org/history/20261210/tumbleweed/repo/oss/",
-		"reference.policy.sha256=7a9bb843ba932851778432c4d8e9373d37a49dd578239b3d5e87cb9ef5144e06",
-		"reference.kernel.release=7.3.8-1-default",
+		"reference.snapshot=20261219",
+		"reference.repo.url=https://download.opensuse.org/history/20261219/tumbleweed/repo/oss/",
+		"reference.policy.sha256=4277e0295f05bdc625d37f699deb10bc76d8038c4833c23f88047c361f1e4060",
+		"reference.kernel.release=7.3.9-1-default",
 		"reference.modules.product=docker-helper-fifo-rw-constraint,docker_helper",
 		"reference.modules.nonproduct=docker-af-alg-deny",
-		"reference.packages=selinux-policy=20261208-1.1 selinux-policy-targeted=20261208-1.1 rootlesskit=3.3.0-1.2 slirp4netns=1.3.4-1.3",
+		"reference.packages=selinux-policy=20261215-1.1 selinux-policy-targeted=20261215-1.1 rootlesskit=3.4.0-1.1 slirp4netns=1.3.4-1.3",
 	} {
 		if !strings.Contains(m, want) {
 			t.Fatalf("the reference manifest is missing %q", want)
@@ -141,7 +141,7 @@ func TestF12P14AWiring(t *testing.T) {
 		"export F12P14A_EXPECTED_PP_SHA256=",
 		"export F12_REFERENCE_ENV=",
 		"export F12_REF_MANIFEST=",
-		"release-2.4-reference-env-20261210.manifest",
+		"release-2.4-reference-env-20261219.manifest",
 	} {
 		if !strings.Contains(o, want) {
 			t.Fatalf("the orchestrator is missing %q", want)
