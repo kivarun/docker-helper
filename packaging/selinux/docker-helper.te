@@ -4423,7 +4423,25 @@ allow docker_helper_slirp4netns_t self:tcp_socket { create setopt connect getopt
 #
 # The same net_conf surface the flow's other domains already carry
 # (rootlesskit { read open }). Read-only.
-allow docker_helper_slirp4netns_t net_conf_t:file { read open };
+#
+# R7-F12-P17 (runs 50420377197 / 50426589248): the relay's own
+# get_dns_addr() stats the resolver config once per second after its
+# first parse (libslirp: TIMEOUT_DEFAULT 1000ms, then stat(); on stat
+# failure it returns -1 and the relay silently drops the query):
+#
+#   avc: denied { getattr } tclass=file
+#        scontext=system_u:system_r:docker_helper_slirp4netns_t:s0:c1
+#        tcontext=system_u:object_r:net_conf_t:s0   (163 records in one
+#                                                    211s op; the first
+#                                                    lookup inside the
+#                                                    1s window succeeds,
+#                                                    every later one is
+#                                                    dropped)
+#
+# getattr is the metadata check of the same resolver file the rule above
+# already reads; without it the host's own DNS configuration read fails
+# at its first post-cache stat. Read-only.
+allow docker_helper_slirp4netns_t net_conf_t:file { read open getattr };
 
 # R7 (green attempt, scope=selinux run 38987222675): the registry dial's
 # port-class permission. The DNS relay works and the lookup resolves; the

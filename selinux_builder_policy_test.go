@@ -5923,8 +5923,12 @@ func TestSELinuxPolicyRootlesskitNetconfFile(t *testing.T) {
 	policy := readSELinuxPolicyFile(t, "packaging/selinux/docker-helper.te")
 	pinnedNetconfPair := "allow docker_helper_rootlesskit_t net_conf_t:file { read open };"
 	pinnedDaemonNetconf := "allow docker_helper_t net_conf_t:file { read open getattr };"
+	pinnedSlirpNetconf := "allow docker_helper_slirp4netns_t net_conf_t:file { read open getattr };"
 	if !strings.Contains(policy, pinnedNetconfPair) {
 		t.Fatalf("the rootlesskit child domain's resolved-/etc read-open pair must be exact: %q", pinnedNetconfPair)
+	}
+	if !strings.Contains(policy, pinnedSlirpNetconf) {
+		t.Fatalf("the slirp4netns relay resolver-config rule must carry the measured getattr: %q", pinnedSlirpNetconf)
 	}
 	// netconfPairViolations returns one violation per line of module text
 	// that breaks the pair invariants: exactly one allow rule may name
@@ -5960,10 +5964,14 @@ func TestSELinuxPolicyRootlesskitNetconfFile(t *testing.T) {
 				switch {
 				case trimmed == pinnedDaemonNetconf:
 					daemonCount++
-				case trimmed == "allow docker_helper_slirp4netns_t net_conf_t:file { read open };":
+				case trimmed == pinnedSlirpNetconf:
 					// R7 (run 38985262949): the relay's upstream resolver
 					// configuration read — the DNS relay cannot forward
-					// without reading the host's resolver config.
+					// without reading the host's resolver config. R7-F12-P17
+					// (runs 50420377197 / 50426589248): the relay's
+					// get_dns_addr() stats the same config once per second
+					// after its first parse and silently drops the query on
+					// the denied stat — the getattr is part of the pair.
 					slirpCount++
 				default:
 					violations = append(violations, "the module's net_conf_t:file surfaces are the rootlesskit pair, the daemon's braced rule and the R7 slirp4netns relay pair: "+trimmed)
@@ -6030,6 +6038,28 @@ func TestSELinuxPolicyRootlesskitNetconfFile(t *testing.T) {
 			t.Errorf("the resolved-/etc pair regression %q must fail the resolved-/etc pair invariants", regressed.name)
 		}
 	}
+	// The slirp4netns relay rule regressions: the pre-measurement
+	// { read open } shape and every widening beyond the measured
+	// read-open-getattr set must trip the invariants.
+	for _, regressed := range []struct {
+		name string
+		rule string
+	}{
+		{"pre-measurement pair (missing getattr)", "allow docker_helper_slirp4netns_t net_conf_t:file { read open };"},
+		{"bare getattr instead of the pair", "allow docker_helper_slirp4netns_t net_conf_t:file getattr;"},
+		{"pair plus write", "allow docker_helper_slirp4netns_t net_conf_t:file { read open getattr write };"},
+		{"pair reordered", "allow docker_helper_slirp4netns_t net_conf_t:file { getattr open read };"},
+		{"duplicate slirp rule", pinnedSlirpNetconf + "\n" + pinnedSlirpNetconf},
+	} {
+		mutated := strings.Replace(policy, pinnedSlirpNetconf, regressed.rule, 1)
+		if !strings.Contains(mutated, regressed.rule) {
+			t.Errorf("the slirp4netns relay rule regression %q was not applied", regressed.name)
+			continue
+		}
+		if len(netconfPairViolations(mutated)) == 0 {
+			t.Errorf("the slirp4netns relay rule regression %q must fail the resolved-/etc pair invariants", regressed.name)
+		}
+	}
 	// The widening sweep: { read open <X> } for every other file
 	// permission must fail the invariants in every case.
 	for _, extra := range []string{
@@ -6057,7 +6087,8 @@ func TestSELinuxPolicyRootlesskitNetconfFile(t *testing.T) {
 	}{
 		{"pair for the manager", "allow docker_helper_builder_t net_conf_t:file { read open };"},
 		{"pair for the launcher", "allow docker_helper_builder_launcher_t net_conf_t:file { read open };"},
-		{"pair for the network helper", "allow docker_helper_slirp4netns_t net_conf_t:file { read open };"},
+		{"pair for the network helper", "allow docker_helper_slirp4netns_t net_conf_t:file { read open getattr };"},
+		{"pre-measurement pair for the network helper", "allow docker_helper_slirp4netns_t net_conf_t:file { read open };"},
 		{"pair for the uid-map shim", "allow docker_helper_newuidmap_t net_conf_t:file { read open };"},
 		{"bare open for the daemon", "allow docker_helper_t net_conf_t:file open;"},
 		{"bare read for the daemon", "allow docker_helper_t net_conf_t:file read;"},
