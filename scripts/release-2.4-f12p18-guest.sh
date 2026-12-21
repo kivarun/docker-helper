@@ -2730,11 +2730,13 @@ p18_phase_r1() {
   ATTR_TRANS="$( { grep -a "current=system_u:system_r:$WL_DOMAIN:s0:c" "$ATTRFILE" 2>/dev/null || true; } | head -1)"
   ATTR_KEY="$( { grep -a "keycreate=system_u:system_r:$WL_DOMAIN:s0:c" "$ATTRFILE" 2>/dev/null || true; } | head -1)"
   KEY_OBSERVED="${KEYLINE:-$ATTR_KEY}"
-  case "$KEYLINE:$ATTR_KEY" in
-    :*) KEY_SOURCE=absent ;;
-    *:*) KEY_SOURCE=subject-sampler ;;
-    *) KEY_SOURCE=attr-poller ;;
-  esac
+  if [ -n "$KEYLINE" ]; then
+    KEY_SOURCE=subject-sampler
+  elif [ -n "$ATTR_KEY" ]; then
+    KEY_SOURCE=attr-poller
+  else
+    KEY_SOURCE=absent
+  fi
   ev r1.transition-sample "${TRANSLINE:-absent}"
   ev r1.keycreate-sample "${KEYLINE:-absent}"
   ev r1.keycreate-observation-source "$KEY_SOURCE"

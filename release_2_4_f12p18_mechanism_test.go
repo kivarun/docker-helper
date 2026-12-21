@@ -113,6 +113,8 @@ func TestF12P18MeasurementAndPolicyContracts(t *testing.T) {
 		"p18_attr_poller_start \"$EVIDENCE_DIR/r1-attr-poller.txt\"",
 		"buildkit-runc|sh|busybox|init|*init*|f12p18-probe",
 		"r1.keycreate-observation-source",
+		"elif [ -n \"$ATTR_KEY\" ]; then",
+		"KEY_SOURCE=attr-poller",
 		"p18_strace_start r1",
 		"trace=execve,write,keyctl,add_key,request_key,capget,capset",
 		"r1.strace-keycreate-write-observed",
