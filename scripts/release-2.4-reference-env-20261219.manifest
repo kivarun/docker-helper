@@ -21,10 +21,23 @@
 # selinux-policy 20261215, rootlesskit 3.4.0), so dispatch 27 (run
 # 50758544509) was rejected by the running-kernel delta (a kernel
 # release is not restorable by package pinning within the bounded
-# contract). The values below are the live environment measured by
-# that gate with the policy-fixed candidate docker-helper-candidate-
-# 50758117663-1 (the slirp4netns_t net_conf_t:file getattr fix), and
-# the pinned repository is the matching 20261219 snapshot.
+# contract). That roll measured the live environment with the policy-
+# fixed candidate docker-helper-candidate-50758117663-1 (the
+# slirp4netns_t net_conf_t:file getattr fix), and the pinned repository
+# is the matching 20261219 snapshot.
+#
+# Roll history 2: the 20261219 snapshot's rootlesskit 3.4.0 sets
+# ambient capabilities on its stage-2 /proc/self/exe child re-exec
+# (upstream #656), so its capset(2) hits the SELinux process:setcap
+# check from docker_helper_rootlesskit_t to itself; the policy lacked
+# the self grant, and every build failed at builder startup (P17 run
+# 50760878052, avc denied { setcap } comm=rootlesskit tclass=process
+# permissive=0). The policy fix (self-only setcap in
+# packaging/selinux/docker-helper.te) produced candidate
+# docker-helper-candidate-50767718971-1, whose loaded-policy digest
+# was measured by the p0 identity gate in run 50768429014 (the only
+# remaining deltas were the new candidate/pp/wrapper digests and the
+# loaded-policy digest); the values below are that live environment.
 #
 # The guest-side contract (release-2.4-f12p14a-guest.sh):
 #   - the identity gate runs in p0 AFTER provisioning and BEFORE any
@@ -44,17 +57,17 @@
 # guest's identity gate additionally compares the live digests against
 # these accepted values.
 # (live values measured verbatim by the p0 identity gate, run
-# 50758544509, candidate 50758117663-1)
+# 50768429014, candidate 50767718971-1)
 
-reference.candidate.rpm.sha256=0089eb44825b57e1c96592ca3339629d12f8bbc336b50937d3fc86775eced720
-reference.pp.sha256=4343569a8f96382f4e4f6508a731928919ff2f7b6be94cdee44ab4932923eb41
-reference.wrapper.sha256=7f7d6435691c7b7c3cbde071c79739b1737cba5a5299742226d61f85bb08169a
+reference.candidate.rpm.sha256=b94395b07c2e7986063be9b240689c7496fbcc3c013ab561178d97b27acfece1
+reference.pp.sha256=83eb08a7280a5ddc38f307a333a3ad09118f3375eeb3905bf6b390fa19f91fb7
+reference.wrapper.sha256=a85f1cd5dda8d16d3fc1a82f9f2a14f2758744bd39ab255523218664d9279c8d
 reference.pinned-runtime.sha256=f0165f1dbec2f1f7b1fc7e4b55a33e3742fa70e416ea6651f2274e98a7195b33
 
 reference.snapshot=20261219
 reference.repo.url=https://download.opensuse.org/history/20261219/tumbleweed/repo/oss/
 reference.repo.repomd.sha256=997bfd492b7563eaad9de6db18b5bf7f875231cc700e2666b01ad601f68b99af
-reference.policy.sha256=4277e0295f05bdc625d37f699deb10bc76d8038c4833c23f88047c361f1e4060
+reference.policy.sha256=64d13615dd9dda59d10dd592c5b769a0308166b9ca0aeeab44a7b2837265372c
 reference.kernel.release=7.3.9-1-default
 reference.os.id=opensuse-tumbleweed
 reference.modules.product=docker-helper-fifo-rw-constraint,docker_helper

@@ -24,7 +24,7 @@ func TestF12P14AReferenceManifestContract(t *testing.T) {
 	for _, want := range []string{
 		"reference.snapshot=20261219",
 		"reference.repo.url=https://download.opensuse.org/history/20261219/tumbleweed/repo/oss/",
-		"reference.policy.sha256=4277e0295f05bdc625d37f699deb10bc76d8038c4833c23f88047c361f1e4060",
+		"reference.policy.sha256=64d13615dd9dda59d10dd592c5b769a0308166b9ca0aeeab44a7b2837265372c",
 		"reference.kernel.release=7.3.9-1-default",
 		"reference.modules.product=docker-helper-fifo-rw-constraint,docker_helper",
 		"reference.modules.nonproduct=docker-af-alg-deny",
