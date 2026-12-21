@@ -832,23 +832,24 @@ p18_attr_poller_start() { # $1=outfile $2=diag-file
       for pd in /proc/[0-9]*; do
         [ -r "$pd/comm" ] || continue
         c=""
-        IFS= read -r -d '' c < "$pd/comm" 2>/dev/null || continue
+        IFS= read -r -d '' c 2>/dev/null < "$pd/comm" || true
         c="${c%$'\n'}"
+        [ -n "$c" ] || continue
         case "$c" in
           runc:*)
             cur=""; kc=""; ex=""
-            IFS= read -r -d '' cur < "$pd/attr/current" 2>/dev/null || true
-            IFS= read -r -d '' kc < "$pd/attr/keycreate" 2>/dev/null || true
-            IFS= read -r -d '' ex < "$pd/attr/exec" 2>/dev/null || true
+            IFS= read -r -d '' cur 2>/dev/null < "$pd/attr/current" || true
+            IFS= read -r -d '' kc 2>/dev/null < "$pd/attr/keycreate" || true
+            IFS= read -r -d '' ex 2>/dev/null < "$pd/attr/exec" || true
             printf 't=%s pid=%s comm=%s current=%s keycreate=%s exec=%s\n' \
               "$(date +%H:%M:%S.%N)" "${pd#/proc/}" "$c" "$cur" "$kc" "$ex"
             ;;
           buildkit-runc|sh|busybox|init|*init*|f12p18-probe)
             cur=""; kc=""; ex=""; cmd=""
-            IFS= read -r -d '' cur < "$pd/attr/current" 2>/dev/null || true
-            IFS= read -r -d '' kc < "$pd/attr/keycreate" 2>/dev/null || true
-            IFS= read -r -d '' ex < "$pd/attr/exec" 2>/dev/null || true
-            while IFS= read -r -d '' a; do cmd="$cmd $a"; done < "$pd/cmdline" 2>/dev/null || true
+            IFS= read -r -d '' cur 2>/dev/null < "$pd/attr/current" || true
+            IFS= read -r -d '' kc 2>/dev/null < "$pd/attr/keycreate" || true
+            IFS= read -r -d '' ex 2>/dev/null < "$pd/attr/exec" || true
+            while IFS= read -r -d '' a 2>/dev/null; do cmd="$cmd $a"; done 2>/dev/null < "$pd/cmdline" || true
             printf 'X t=%s pid=%s comm=%s current=%s keycreate=%s exec=%s cmd=%s\n' \
               "$(date +%H:%M:%S.%N)" "${pd#/proc/}" "$c" "$cur" "$kc" "$ex" "$cmd"
             ;;
