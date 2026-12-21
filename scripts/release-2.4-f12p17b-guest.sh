@@ -1215,6 +1215,22 @@ phase_p0() {
     || conflict "authorization selftest did not pass"
   ev p0.authorization-selftest PASS
   expect_eq 'p0.authorization-selftest' 'PASS' 'PASS'
+  # The reference manifest records the provisioned product state (the two
+  # product modules, the shipped .pp, the wrapper and the pinned runtime).
+  # Install the exact candidate and initialize the host before comparing the
+  # live environment, without any restoration path.
+  if ! rpm -q docker-helper >/dev/null 2>&1; then
+    zypper --non-interactive install -y --allow-unsigned-rpm "$RPM" \
+      > "$EVIDENCE_DIR/p0-provision-rpm.log" 2>&1 \
+      || { tail -20 "$EVIDENCE_DIR/p0-provision-rpm.log"; fail "candidate provisioning install failed"; }
+    local INIT_OUT="$STATE_DIR/init.out"
+    /usr/bin/docker-helper init --allowed-root "$PRINCIPAL_HOME" \
+      > "$INIT_OUT" 2>&1 \
+      || { sed -e 's/dht_[A-Za-z0-9]*/[REDACTED]/g' "$INIT_OUT" | tail -8; rm -f "$INIT_OUT"; \
+           fail "docker-helper init failed"; }
+    rm -f "$INIT_OUT"
+    ev p0.init "success (admin token withheld from the evidence set)"
+  fi
   p17b_strict_identity_gate
   local NEED_TOOLS=0 tc
   for tc in seinfo sesearch semanage gcc python3 ss; do

@@ -88,6 +88,32 @@ func TestF12P17BWiring(t *testing.T) {
 	}
 }
 
+func TestF12P17BProvisionsCandidateBeforeIdentityGate(t *testing.T) {
+	script, err := os.ReadFile("scripts/release-2.4-f12p17b-guest.sh")
+	if err != nil {
+		t.Fatalf("read guest script: %v", err)
+	}
+	s := string(script)
+	start := strings.Index(s, "\nphase_p0() {")
+	if start < 0 {
+		t.Fatal("the guest script has no phase_p0")
+	}
+	end := strings.Index(s[start:], "\nphase_s1() {")
+	if end < 0 {
+		t.Fatal("the guest script has no phase_s1 after phase_p0")
+	}
+	p0 := s[start : start+end]
+	install := strings.Index(p0, `zypper --non-interactive install -y --allow-unsigned-rpm "$RPM"`)
+	init := strings.Index(p0, `/usr/bin/docker-helper init --allowed-root "$PRINCIPAL_HOME"`)
+	gate := strings.Index(p0, "\n  p17b_strict_identity_gate\n")
+	if install < 0 || init < 0 || gate < 0 {
+		t.Fatalf("phase_p0 must provision the candidate and initialize the host before the identity gate (install=%d init=%d gate=%d)", install, init, gate)
+	}
+	if !(install < init && init < gate) {
+		t.Fatalf("candidate provisioning order is wrong (install=%d init=%d gate=%d)", install, init, gate)
+	}
+}
+
 // The P17b canonical fixture must stay byte-identical to the repository
 // owner (scripts/uat-blackbox.sh phase 6).
 func TestF12P17BCanonicalFixtureMatchesOwner(t *testing.T) {
