@@ -952,6 +952,7 @@ CANONEOF
       local hp="${P17B_ALLOWED_PORT:-80}" bi="${P17B_BRIDGE_IP:-10.0.2.2}"
       {
         echo 'FROM alpine:3.24'
+        echo 'RUN apk add --no-cache curl ca-certificates'
         echo 'COPY f12p17b-probe /f12p17b-probe'
         echo 'RUN echo P17B-UDP-BEGIN'
         echo 'RUN /f12p17b-probe local-addrs'
@@ -1665,23 +1666,30 @@ phase_s2() {
     build_arm s2-reduced-udp udpprobe
     p17b_denial_inventory "$EVIDENCE_DIR/s2-reduced-canon-audit-window.txt" "$EVIDENCE_DIR/s2-reduced-canon-denials.txt"
     p17b_denial_inventory "$EVIDENCE_DIR/s2-reduced-udp-audit-window.txt" "$EVIDENCE_DIR/s2-reduced-udp-denials.txt"
-    local RED_DEN
-    # Only the 13 authorized socket permissions are folded into reduced-
-    # composition sufficiency. Non-envelope denials (for example the observed
-    # tcp_socket setopt denial during apk's ordinary TLS path) are unrelated
-    # to the withdrawn rows and do not indicate missing composed authority.
-    RED_DEN="$({ grep -ah 'avc:  denied' "$EVIDENCE_DIR/s2-reduced-canon-audit-window.txt" "$EVIDENCE_DIR/s2-reduced-udp-audit-window.txt" 2>/dev/null || true; } \
-      | { grep -a "scontext=system_u:system_r:$WL_DOMAIN" || true; } \
-      | { grep -aE 'tclass=(udp_socket|tcp_socket)' || true; } \
-      | { grep -aE 'denied.*[[:space:]{](create|bind|node_bind|write|read|connect|getattr|getopt|name_connect)[[:space:]}]' || true; } | wc -l)"
-    ev s2.reduced-socket-denials "$RED_DEN"
-    expect_eq 's2.reduced-socket-denials' '0' "$RED_DEN"
+    local RED_DEN=0 RED_DENIED_ROWS="" i
+    # Count only denials of rows actually withdrawn from the full envelope.
+    # Expected denials of permissions that are not in the envelope (for
+    # example the restricted tcp_socket bind/listener control) and non-
+    # envelope denials such as apk's ordinary tcp_socket setopt are not
+    # reduced-composition deficiencies.
+    for i in "${!P17B_ROWS[@]}"; do
+      if ! grep -qxF -- "${P17B_ROWS[$i]}" "$RED_FILE"; then
+        if p17b_row_denied "$EVIDENCE_DIR/s2-reduced-canon-audit-window.txt" "$i" \
+          || p17b_row_denied "$EVIDENCE_DIR/s2-reduced-udp-audit-window.txt" "$i"; then
+          RED_DEN=$((RED_DEN + 1))
+          RED_DENIED_ROWS="$RED_DENIED_ROWS ${P17B_ROW_IDS[$i]}"
+        fi
+      fi
+    done
+    ev s2.reduced-withdrawn-row-denials "$RED_DEN"
+    ev s2.reduced-denied-withdrawn-rows "${RED_DENIED_ROWS:-none}"
+    expect_eq 's2.reduced-withdrawn-row-denials' '0' "$RED_DEN"
     if [ "$(arm_rc s2-reduced-canon)" = 0 ] && [ "$(arm_rc s2-reduced-udp)" = 0 ] && [ "$RED_DEN" = 0 ]; then
       RED_OK=yes
     fi
   else
     RED_OK=yes
-    expect_eq 's2.reduced-socket-denials' '0' '0'
+    expect_eq 's2.reduced-withdrawn-row-denials' '0' '0'
   fi
   ev s2.reduced-sufficiency "$RED_OK"
   expect_eq 's2.reduced-sufficiency' 'yes' "$RED_OK"
@@ -2097,7 +2105,7 @@ phase_s4_summarize() {
     s2.tcp-listener-bind-denial-avc \
     s2.no-listen-policy-authority \
     s2.reduced-row-count \
-    s2.reduced-socket-denials \
+    s2.reduced-withdrawn-row-denials \
     s2.reduced-sufficiency \
     s3.http-port-name-connect-present \
     s3.name-connect-row-count-exactly-one \

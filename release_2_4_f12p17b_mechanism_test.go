@@ -131,12 +131,13 @@ func TestF12P17BMeasurementGuards(t *testing.T) {
 		`expect_eq 's2.udp-bind-privileged-dac-eacces' '-1:13'`,
 		`expect_eq 's2.udp-bind-unreserved-denied-eacces' '-1:13'`,
 		`expect_eq 's2.udp-bind-name-bind-denial-ports' '53,1023,18081'`,
+		`expect_eq 's2.reduced-withdrawn-row-denials' '0'`,
 		`tctx="tcontext=system_u:system_r:$WL_DOMAIN:"`,
 		`P17B_PAIR_HOLD=8`,
 		`case "$TRANSCUR" in *"current=system_u:system_r:$WL_DOMAIN:s0:c"*) TRANSOK=yes ;; esac`,
 		`"$(case ",$T_ALLOWED," in *,http_port_t,*) echo http_port_t ;; *) echo "measured=$T_ALLOWED" ;; esac)"`,
 		`CROSS_A="$({ grep -aF "$TOKB" "$RAWA" 2>/dev/null || true; } | wc -l)"`,
-		`denied.*[[:space:]{](create|bind|node_bind|write|read|connect|getattr|getopt|name_connect)[[:space:]}]`,
+		`p17b_row_denied "$EVIDENCE_DIR/s2-reduced-canon-audit-window.txt" "$i"`,
 	} {
 		if !strings.Contains(s, want) {
 			t.Fatalf("the P17b measurement guards are missing %q", want)
