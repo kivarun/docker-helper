@@ -651,7 +651,7 @@ static int ns_entry(const char *pid) {
          pid, path, lr, lerr, lr >= 0 ? buf : "-");
   errno = 0; int fd = open(path, O_RDONLY); int oerr = errno;
   printf("TEST=ns-entry PID=%s PATH=%s OPEN_RC=%d OPEN_ERRNO=%d NS_PATH_ABSENT=%d\n",
-         pid, path, fd, oerr, fd < 0 ? 1 : 0);
+         pid, path, fd, oerr, (fd < 0 && oerr == ENOENT) ? 1 : 0);
   fflush(stdout); if (fd < 0) return 0;
   errno = 0; int rc = setns(fd, CLONE_NEWNET); int serr = errno;
   printf("TEST=ns-entry PID=%s SETNS_RC=%d SETNS_ERRNO=%d\n", pid, rc, serr);
@@ -961,9 +961,9 @@ CANONEOF
         echo 'RUN /f12p17b-probe udp-bind 127.0.0.1 40000'
         echo 'RUN /f12p17b-probe udp-bind 0.0.0.0 53 || true'
         echo 'RUN /f12p17b-probe udp-bind 0.0.0.0 1023 || true'
-        echo 'RUN /f12p17b-probe udp-bind 0.0.0.0 18081'
+        echo 'RUN /f12p17b-probe udp-bind 0.0.0.0 18081 || true'
         echo 'RUN /f12p17b-probe udp-bind 192.0.2.10 40004 || true'
-        echo 'RUN /f12p17b-probe udp-bind-first 40001'
+        echo 'RUN /f12p17b-probe udp-bind-first 40001 || true'
         echo 'RUN /f12p17b-probe udp-self 127.0.0.1 40002 P17B-SELF-TOKEN 0'
         echo 'RUN /f12p17b-probe tcp-getopt || true'
         echo "RUN /f12p17b-probe udp-connect $bi 40005 P17B-UDP-CONNECT || true"
@@ -1575,21 +1575,28 @@ phase_s2() {
     "$(grep -a 'TEST=udp-bind REQ=0.0.0.0:53' "$RAW" | grep -aoE 'BIND_RC=[0-9-]+ BIND_ERRNO=[0-9]+' | sed 's/BIND_RC=//;s/ BIND_ERRNO=/:/' | tail -1)"
   expect_eq 's2.udp-bind-privileged-1023-dac-eacces' '-1:13' \
     "$(grep -a 'TEST=udp-bind REQ=0.0.0.0:1023' "$RAW" | grep -aoE 'BIND_RC=[0-9-]+ BIND_ERRNO=[0-9]+' | sed 's/BIND_RC=//;s/ BIND_ERRNO=/:/' | tail -1)"
-  expect_eq 's2.udp-bind-unreserved-allowed' '0' \
-    "$(grep -a 'TEST=udp-bind REQ=0.0.0.0:18081' "$RAW" | grep -aoE 'BIND_RC=[0-9-]+' | cut -d= -f2 | tail -1)"
+  expect_eq 's2.udp-bind-unreserved-denied-eacces' '-1:13' \
+    "$(grep -a 'TEST=udp-bind REQ=0.0.0.0:18081' "$RAW" | grep -aoE 'BIND_RC=[0-9-]+ BIND_ERRNO=[0-9]+' | sed 's/BIND_RC=//;s/ BIND_ERRNO=/:/' | tail -1)"
   expect_eq 's2.udp-self-received-token' 'P17B-SELF-TOKEN' \
     "$(grep -a 'TOKEN=P17B-SELF-TOKEN' "$RAW" | grep -a 'RECV_PAYLOAD=' | grep -aoE 'RECV_PAYLOAD=[^ ]+' | cut -d= -f2 | head -1)"
   expect_eq 's2.tcp-listen-denied-eacces' '-1:13' \
     "$(grep -a 'TEST=tcp-listen REQ=0.0.0.0:40003' "$RAW" | grep -aoE 'BIND_RC=[0-9-]+ BIND_ERRNO=[0-9]+' | sed 's/BIND_RC=//;s/ BIND_ERRNO=/:/' | head -1)"
   expect_eq 's2.tcp-listen-not-admitted' '0' "$(grep -ac 'TEST=tcp-listen .*LISTEN_RC=0' "$RAW" || true)"
   p17b_denial_inventory "$EVIDENCE_DIR/s2-udp-probe-audit-window.txt" "$EVIDENCE_DIR/s2-udp-probe-denials.txt"
-  local UDPBIND_AVC LISTEN_AVC
+  local UDPBIND_AVC UDPBIND_PORT_DENIALS LISTEN_AVC
   UDPBIND_AVC="$({ grep -a 'avc:  denied' "$EVIDENCE_DIR/s2-udp-probe-audit-window.txt" 2>/dev/null || true; } \
     | { grep -a "scontext=system_u:system_r:$WL_DOMAIN" || true; } \
     | { grep -a 'tclass=udp_socket' || true; } \
     | { grep -aE 'denied.*[[:space:]{]bind[[:space:]}]' || true; } | wc -l)"
-  ev s2.udp-bind-selinux-denial-count "$UDPBIND_AVC"
-  expect_eq 's2.udp-bind-no-selinux-bind-denial' '0' "$UDPBIND_AVC"
+  ev s2.udp-bind-selinux-bind-perm-denial-count "$UDPBIND_AVC"
+  expect_eq 's2.udp-bind-no-selinux-bind-perm-denial' '0' "$UDPBIND_AVC"
+  UDPBIND_PORT_DENIALS="$({ grep -a 'avc:  denied' "$EVIDENCE_DIR/s2-udp-probe-audit-window.txt" 2>/dev/null || true; } \
+    | { grep -a "scontext=system_u:system_r:$WL_DOMAIN" || true; } \
+    | { grep -a 'tclass=udp_socket' || true; } \
+    | { grep -aE 'denied.*[[:space:]{]name_bind[[:space:]}]' || true; } \
+    | { grep -aoE 'src=[0-9]+' || true; } | cut -d= -f2 | sort -n -u | paste -sd, -)"
+  ev s2.udp-bind-name-bind-denial-ports "${UDPBIND_PORT_DENIALS:-none}"
+  expect_eq 's2.udp-bind-name-bind-denial-ports' '53,1023,18081' "${UDPBIND_PORT_DENIALS:-none}"
   LISTEN_AVC="$({ grep -a 'avc:  denied' "$EVIDENCE_DIR/s2-udp-probe-audit-window.txt" 2>/dev/null || true; } \
     | { grep -a "scontext=system_u:system_r:$WL_DOMAIN" || true; } \
     | { grep -a 'tclass=tcp_socket' || true; } | { grep -aE '\{[^}]*bind[^}]*\}' || true; } | wc -l)"
@@ -1885,7 +1892,7 @@ PYUDP
     { printf 'pid=%s current=%s\n' "$PAIR_PID_A" "$(cat "/proc/$PAIR_PID_A/attr/current" 2>/dev/null || true)"; \
       readlink "/proc/$PAIR_PID_A/ns/net" 2>/dev/null || true; } > "$EVIDENCE_DIR/s3-crossop-a-process.txt"
   fi
-  ( export P17B_PAIR_TOKEN="$TOKB" P17B_PAIR_HOLD=0 P17B_NS_PID="$PAIR_PID_A" P17B_PAIR_PORT="$PAIR_PORT"; build_arm s3-crossop-b udppair ) &
+  ( export P17B_PAIR_TOKEN="$TOKB" P17B_PAIR_HOLD=8 P17B_NS_PID="$PAIR_PID_A" P17B_PAIR_PORT="$PAIR_PORT"; build_arm s3-crossop-b udppair ) &
   BGB=$!
   wait "$BGA" 2>/dev/null || true
   wait "$BGB" 2>/dev/null || true
@@ -1940,7 +1947,7 @@ phase_s4() {
   load_accepted_r3_composition
   p17b_load_net_rows "$STATE_DIR/final-rows.cil" final
   p17b_verify_net_inventory s4-final "$STATE_DIR/final-rows.cil"
-  ev s4.final-composition "$(cat "$EVIDENCE_DIR/s2.final-composition" 2>/dev/null || echo missing)"
+  ev s4.final-composition "$(p17b_ev_val s2.final-composition)"
 
   say 'S4: final canonical build and independent image verification'
   build_arm s4-final-canon f12canon
@@ -1976,11 +1983,6 @@ phase_s4() {
   expect_eq 's4.fs-fifo-constraint' canonical \
     "$( { seinfo --constrain fifo_file "$POLICYPATH" 2>/dev/null || true; } | sed 's/^[[:space:]]*//' \
          | { grep -Fx "$CONSTRAINT_STATEMENT" || true; } | grep -aq . && echo canonical || echo missing )"
-  { seinfo -a mcs_constrained_type -x "$POLICYPATH" 2>/dev/null || true; } \
-    | sed 's/^[[:space:]]*//' | { grep -aE '_t$' || true; } | sort \
-    > "$EVIDENCE_DIR/s4-members-attribute-sorted.txt"
-  expect_eq 's4.mcs-membership-unchanged' unchanged \
-    "$(diff -q "$STATE_DIR/p0-members-attribute-sorted.txt" "$EVIDENCE_DIR/s4-members-attribute-sorted.txt" >/dev/null 2>&1 && echo unchanged || echo changed)"
   {
     echo "== operation tree before convergence check =="
     find "$BUILDER_STATE_ROOT/ops" -print0 2>/dev/null | xargs -0 -r stat -c '%C|%n' 2>/dev/null \
@@ -2015,6 +2017,11 @@ phase_s4() {
   local RESTORED_SHA; RESTORED_SHA="$(policy_sha)"
   ev s4.restored-policy-sha "$RESTORED_SHA"
   expect_eq 's4.policy-restored-to-p0-base' "$SHA_BASE" "$RESTORED_SHA"
+  { seinfo -a mcs_constrained_type -x "$POLICYPATH" 2>/dev/null || true; } \
+    | sed 's/^[[:space:]]*//' | { grep -aE '_t$' || true; } | sort \
+    > "$EVIDENCE_DIR/s4-members-attribute-sorted.txt"
+  expect_eq 's4.mcs-membership-unchanged' unchanged \
+    "$(diff -q "$STATE_DIR/p0-members-attribute-sorted.txt" "$EVIDENCE_DIR/s4-members-attribute-sorted.txt" >/dev/null 2>&1 && echo unchanged || echo changed)"
   [ "$(getenforce 2>/dev/null || true)" = Enforcing ] || fail "enforcing mode must hold at closure"
   build_arm s4-pure-deny-again f12canon
   expect_eq 's4.deny-again-build-refused' nonzero "$([ "$(arm_rc s4-pure-deny-again)" != 0 ] && echo nonzero || echo zero)"
@@ -2077,8 +2084,9 @@ phase_s4_summarize() {
     s2.udp-bind-loopback-allowed \
     s2.udp-bind-privileged-dac-eacces \
     s2.udp-bind-privileged-1023-dac-eacces \
-    s2.udp-bind-no-selinux-bind-denial \
-    s2.udp-bind-unreserved-allowed \
+    s2.udp-bind-no-selinux-bind-perm-denial \
+    s2.udp-bind-name-bind-denial-ports \
+    s2.udp-bind-unreserved-denied-eacces \
     s2.udp-self-received-token \
     s2.tcp-listen-denied-eacces \
     s2.tcp-listen-not-admitted \

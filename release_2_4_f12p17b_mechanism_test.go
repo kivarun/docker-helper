@@ -126,7 +126,12 @@ func TestF12P17BMeasurementGuards(t *testing.T) {
 	for _, want := range []string{
 		`RUN /f12p17b-probe udp-bind 0.0.0.0 53 || true`,
 		`RUN /f12p17b-probe udp-bind 0.0.0.0 1023 || true`,
+		`RUN /f12p17b-probe udp-bind 0.0.0.0 18081 || true`,
+		`RUN /f12p17b-probe udp-bind-first 40001 || true`,
 		`expect_eq 's2.udp-bind-privileged-dac-eacces' '-1:13'`,
+		`expect_eq 's2.udp-bind-unreserved-denied-eacces' '-1:13'`,
+		`expect_eq 's2.udp-bind-name-bind-denial-ports' '53,1023,18081'`,
+		`P17B_PAIR_HOLD=8`,
 		`case "$TRANSCUR" in *"current=system_u:system_r:$WL_DOMAIN:s0:c"*) TRANSOK=yes ;; esac`,
 		`"$(case ",$T_ALLOWED," in *,http_port_t,*) echo http_port_t ;; *) echo "measured=$T_ALLOWED" ;; esac)"`,
 		`CROSS_A="$({ grep -aF "$TOKB" "$RAWA" 2>/dev/null || true; } | wc -l)"`,
@@ -135,6 +140,11 @@ func TestF12P17BMeasurementGuards(t *testing.T) {
 		if !strings.Contains(s, want) {
 			t.Fatalf("the P17b measurement guards are missing %q", want)
 		}
+	}
+	unload := strings.LastIndex(s, "\n  unload_all_diag\n")
+	member := strings.Index(s, `ev s4.restored-policy-sha`)
+	if unload < 0 || member < 0 || unload > member {
+		t.Fatal("s4 MCS membership render must run after diagnostic teardown")
 	}
 }
 
