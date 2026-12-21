@@ -173,8 +173,8 @@ func TestSELinuxPolicyInitTAndSystemPermissions(t *testing.T) {
 	// rule must both carry siginh. G32 r3 adds setexec: the launcher child's
 	// own forced-context write is the only setexec surface (the manager
 	// domain carries none).
-	if !strings.Contains(content, "class process { transition siginh noatsecure rlimitinh sigkill setexec signull signal setpgid };") {
-		t.Error("process class declaration must include siginh (and the kernel-required noatsecure/rlimitinh/sigkill), the launcher's setexec, the R7 manager child-lifecycle signull/signal, and the R7 OCI-worker setpgid")
+	if !strings.Contains(content, "class process { transition siginh noatsecure rlimitinh sigkill setexec signull signal setpgid setcap };") {
+		t.Error("process class declaration must include siginh (and the kernel-required noatsecure/rlimitinh/sigkill), the launcher's setexec, the R7 manager child-lifecycle signull/signal, the R7 OCI-worker setpgid, and the R7-F12-P17 rootlesskit stage-2 re-exec setcap")
 	}
 	if !strings.Contains(content, "allow init_t docker_helper_t:process { transition siginh };") {
 		t.Error("init_t -> docker_helper_t process rule must include siginh")

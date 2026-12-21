@@ -6101,6 +6101,139 @@ func TestSELinuxPolicyRootlesskitNetconfFile(t *testing.T) {
 	}
 }
 
+// TestSELinuxPolicyRootlesskitCapset pins the R7-F12-P17 reference-
+// environment roll's rootlesskit 3.4.0 grant: the stage-2 re-exec's
+// capability-set update (Go's forkExec child CAPSET before the
+// /proc/self/exe execve for the ambient set, and the child's
+// dropInheritableAndAmbientCaps CAPSET) triggers selinux_capset's
+// process:setcap check from docker_helper_rootlesskit_t to itself.
+// Live enforcing AVC evidence (run 50760878052, rootlesskit-3.4.0-1.1 /
+// kernel 7.3.9-1-default / selinux-policy-20261215-1.1): denied
+// { setcap } comm="rootlesskit" scontext/tcontext
+// docker_helper_rootlesskit_t:s0:c1 tclass=process permissive=0, the
+// parent's "failed to start the child: fork/exec /proc/self/exe:
+// permission denied". The grant is exactly the ONE bare canonical
+// self:process singleton: no getcap, no other process permission, no
+// explicit-target spelling, no braced/parallel form, no duplicate, and
+// no other subject (the manager, launcher, network helper and UID/GID-
+// map helpers get no process:setcap). The require block must declare
+// the permission so the module resolves it.
+func TestSELinuxPolicyRootlesskitCapset(t *testing.T) {
+	policy := readSELinuxPolicyFile(t, "packaging/selinux/docker-helper.te")
+	pinnedSetcap := "allow docker_helper_rootlesskit_t self:process setcap;"
+	pinnedRequire := "class process { transition siginh noatsecure rlimitinh sigkill setexec signull signal setpgid setcap };"
+	if !strings.Contains(policy, pinnedSetcap) {
+		t.Fatalf("the rootlesskit stage-2 re-exec capset grant must be exact: %q", pinnedSetcap)
+	}
+	if !strings.Contains(policy, pinnedRequire) {
+		t.Fatalf("the module require block must declare process:setcap: %q", pinnedRequire)
+	}
+	// capsetViolations returns one violation per line of module text that
+	// breaks the setcap invariants: exactly one process:setcap allow rule
+	// may exist in the whole module and it must be the exact bare
+	// canonical rootlesskit self singleton; no process:getcap rule may
+	// exist; no other subject may hold process:setcap in any spelling.
+	capsetViolations := func(text string) []string {
+		var violations []string
+		setcapCount := 0
+		for _, line := range strings.Split(text, "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "#") {
+				continue
+			}
+			if !strings.HasPrefix(trimmed, "allow ") {
+				continue
+			}
+			if strings.Contains(trimmed, ":process") && strings.Contains(trimmed, "getcap") {
+				violations = append(violations, "the module must hold no process:getcap grant (the measured permission is setcap only): "+trimmed)
+			}
+			if !strings.Contains(trimmed, ":process") {
+				continue
+			}
+			if !strings.Contains(trimmed, "setcap") && !strings.Contains(trimmed, "{ setcap") && !strings.Contains(trimmed, " setcap }") {
+				continue
+			}
+			setcapCount++
+			if trimmed != pinnedSetcap {
+				violations = append(violations, "the process:setcap authority must be exactly the bare rootlesskit self singleton (no braced form, no explicit target, no widening, no second rule, no other subject): "+trimmed)
+			}
+		}
+		if setcapCount == 0 {
+			violations = append(violations, "the rootlesskit stage-2 re-exec setcap singleton (docker_helper_rootlesskit_t self:process setcap) is missing")
+		} else if setcapCount > 1 {
+			violations = append(violations, fmt.Sprintf("exactly one process:setcap allow rule may exist, found %d", setcapCount))
+		}
+		return violations
+	}
+	if violations := capsetViolations(policy); len(violations) > 0 {
+		t.Errorf("the committed policy violates the rootlesskit capset invariants: %v", violations)
+	}
+	// The replacement/removal regressions: each must APPLY and must trip.
+	for _, regressed := range []struct {
+		name string
+		rule string
+	}{
+		{"missing whole rule", ""},
+		{"braced singleton form", "allow docker_helper_rootlesskit_t self:process { setcap };"},
+		{"explicit-target self spelling", "allow docker_helper_rootlesskit_t docker_helper_rootlesskit_t:process setcap;"},
+		{"widened with getcap", "allow docker_helper_rootlesskit_t self:process { setcap getcap };"},
+		{"widened with share", "allow docker_helper_rootlesskit_t self:process { setcap share };"},
+		{"widened with setpgid", "allow docker_helper_rootlesskit_t self:process { setcap setpgid };"},
+		{"widened with setexec", "allow docker_helper_rootlesskit_t self:process { setcap setexec };"},
+		{"replaced by getcap only", "allow docker_helper_rootlesskit_t self:process getcap;"},
+		{"wrong class (capability setpcap)", "allow docker_helper_rootlesskit_t self:capability setpcap;"},
+		{"wrong class (cap_userns setcap)", "allow docker_helper_rootlesskit_t self:cap_userns setcap;"},
+	} {
+		mutated := strings.Replace(policy, pinnedSetcap, regressed.rule, 1)
+		applied := func() bool {
+			if regressed.rule == "" {
+				return !strings.Contains(mutated, pinnedSetcap)
+			}
+			return strings.Contains(mutated, regressed.rule)
+		}
+		if !applied() {
+			t.Errorf("the rootlesskit capset regression %q was not applied", regressed.name)
+			continue
+		}
+		if len(capsetViolations(mutated)) == 0 {
+			t.Errorf("the rootlesskit capset regression %q must fail the capset invariants", regressed.name)
+		}
+	}
+	// The duplicate and parallel-rule regressions.
+	for _, mut := range []struct {
+		name string
+		rule string
+	}{
+		{"duplicate identical singleton", pinnedSetcap + "\n" + pinnedSetcap},
+		{"parallel explicit-target rule", pinnedSetcap + "\nallow docker_helper_rootlesskit_t docker_helper_rootlesskit_t:process setcap;"},
+		{"parallel braced rule", pinnedSetcap + "\nallow docker_helper_rootlesskit_t self:process { setcap };"},
+		{"parallel getcap rule", pinnedSetcap + "\nallow docker_helper_rootlesskit_t self:process getcap;"},
+	} {
+		if len(capsetViolations(policy+"\n"+mut.rule)) == 0 {
+			t.Errorf("mutation %q must trip the rootlesskit capset invariants", mut.name)
+		}
+	}
+	// The subject regressions: no other domain may hold process:setcap.
+	for _, mut := range []struct {
+		name string
+		rule string
+	}{
+		{"setcap for the daemon", "allow docker_helper_t self:process setcap;"},
+		{"setcap for the manager", "allow docker_helper_builder_t self:process setcap;"},
+		{"setcap for the launcher", "allow docker_helper_builder_launcher_t self:process setcap;"},
+		{"setcap for the buildkitd worker", "allow docker_helper_buildkitd_t self:process setcap;"},
+		{"setcap for the network helper", "allow docker_helper_slirp4netns_t self:process setcap;"},
+		{"setcap for the UID-map helper", "allow docker_helper_newuidmap_t self:process setcap;"},
+		{"setcap for the GID-map helper", "allow docker_helper_newgidmap_t self:process setcap;"},
+		{"cross-domain setcap to the manager", "allow docker_helper_rootlesskit_t docker_helper_builder_t:process setcap;"},
+		{"cross-domain setcap to buildkitd", "allow docker_helper_rootlesskit_t docker_helper_buildkitd_t:process setcap;"},
+	} {
+		if len(capsetViolations(policy+"\n"+mut.rule)) == 0 {
+			t.Errorf("mutation %q must trip the rootlesskit capset invariants", mut.name)
+		}
+	}
+}
+
 // TestSELinuxPolicyRootlesskitCgroupMounton pins the cgroup preservation
 // move-mount's own grant: the rootlesskit child domain's move of its rksys
 // bind onto /sys/fs/cgroup (the canonical 4C-48 run's denial: the MS_MOVE
@@ -6791,6 +6924,15 @@ func buildkitdIdentityViolations(policy string) []string {
 					// same pair — send-only, no other signal shape.
 					if trimmed != canonicalTransition && trimmed != "allow docker_helper_rootlesskit_t docker_helper_buildkitd_t:process { signal sigkill };" {
 						violations = append(violations, "the buildkitd process edges are the exact bare { transition } grant and the R7 parent child-authority { signal sigkill } rule: "+trimmed)
+					}
+				} else if target == "self" {
+					// The R7-F12-P17 reference-environment roll
+					// (run 50760878052): the stage-2 re-exec's ambient-
+					// caps CAPSET — the ONE admitted self process rule,
+					// the bare setcap singleton; no other self process
+					// permission and no other spelling.
+					if trimmed != "allow docker_helper_rootlesskit_t self:process setcap;" {
+						violations = append(violations, "the rootlesskit child's self process surface is the ONE setcap singleton (the stage-2 re-exec ambient-caps CAPSET): "+trimmed)
 					}
 				} else if standing, ok := standingRootlesskitTransitionRules[target]; ok {
 					// The R7 parent child-authority rule toward the flow's
