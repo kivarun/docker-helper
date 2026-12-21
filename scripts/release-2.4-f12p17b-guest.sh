@@ -512,12 +512,17 @@ static int bind_udp(const char *addr, unsigned port) {
   int s = socket(AF_INET, SOCK_DGRAM, 0);
   if (s < 0) { printf("TEST=udp-bind REQ=%s SOCKET_RC=-1 SOCKET_ERRNO=%d\n", req, errno); return -1; }
   errno = 0; int rc = bind(s, (struct sockaddr *)&a, sizeof(a)); int e = errno;
+  int grc = 0, ge = 0;
   if (rc == 0) {
     struct sockaddr_in got; socklen_t gl = sizeof(got);
-    if (getsockname(s, (struct sockaddr *)&got, &gl) == 0) addrstr(&got, bound, sizeof(bound));
+    errno = 0; grc = getsockname(s, (struct sockaddr *)&got, &gl); ge = errno;
+    if (grc == 0) addrstr(&got, bound, sizeof(bound));
   }
-  printf("TEST=udp-bind REQ=%s SOCKET_RC=0 BIND_RC=%d BIND_ERRNO=%d BOUND=%s\n", req, rc, e, bound);
-  fflush(stdout); close(s); return rc;
+  printf("TEST=udp-bind REQ=%s SOCKET_RC=0 BIND_RC=%d BIND_ERRNO=%d GETATTR_RC=%d GETATTR_ERRNO=%d BOUND=%s\n",
+         req, rc, e, grc, ge, bound);
+  fflush(stdout); close(s);
+  if (rc != 0) return rc;
+  return grc == 0 ? 0 : -1;
 }
 static int first_nonloopback(char *ip, size_t n) {
   struct ifaddrs *ifs = NULL, *p; if (getifaddrs(&ifs) != 0) return -1;

@@ -128,6 +128,8 @@ func TestF12P17BMeasurementGuards(t *testing.T) {
 		`RUN /f12p17b-probe udp-bind 0.0.0.0 1023 || true`,
 		`RUN /f12p17b-probe udp-bind 0.0.0.0 18081 || true`,
 		`RUN /f12p17b-probe udp-bind-first 40001 || true`,
+		`GETATTR_RC=%d GETATTR_ERRNO=%d BOUND=%s`,
+		`return grc == 0 ? 0 : -1;`,
 		`expect_eq 's2.udp-bind-privileged-dac-eacces' '-1:13'`,
 		`expect_eq 's2.udp-bind-unreserved-denied-eacces' '-1:13'`,
 		`expect_eq 's2.udp-bind-name-bind-denial-ports' '53,1023,18081'`,
