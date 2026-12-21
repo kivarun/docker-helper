@@ -92,6 +92,10 @@ r7_diag_retry_decision() { # $1=verdict-line $2=attempt $3=attempts [$4=guest-co
       printf 'terminate\n'
       return
     fi
+    if tail -n 60 "$4" 2>/dev/null | grep -aq 'R7-F12P18-CONFLICT'; then
+      printf 'terminate\n'
+      return
+    fi
     # The F12-P14a reference-environment markers are classified before the
     # generic guest failure terminals: the environment rejection is
     # non-retryable even though the
