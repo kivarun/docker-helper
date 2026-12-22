@@ -3607,20 +3607,19 @@ elif 'capset' in raw:
     order = ['B-03']
 elif 'capbset' in raw or 'bounding' in raw:
     order = ['B-01']
+elif ('ms_remount' in raw or 'remount' in raw) or ('read-only' in raw and 'mount' in raw):
+    order = ['C-08']
+elif 'ms_bind' in raw or 'mount src=' in raw:
+    order = ['C-06']
 for cid in order:
     for r in available:
         if r[2] == cid:
             print(cid); sys.exit(0)
-# Next preference: an unresolved activation/capability denial from a runc init
-# process, when the raw terminal names that runtime stage.
+# Next preference: an absolute audit path explicitly present in the raw
+# functional error (never an unrelated auxiliary denial or a bare comm/name).
 for r in available:
-    if r[2].startswith(('A-', 'B-')) and 'comm="runc' in r[4]:
-        print(r[2]); sys.exit(0)
-# Next preference: an audit path/name token explicitly present in the raw
-# functional error (never an unrelated auxiliary denial).
-for r in available:
-    for tok in re.findall(r'(?:path|name)="([^"]+)"', r[4]):
-        if len(tok) > 1 and tok.lower() in raw:
+    for tok in re.findall(r'path="([^"]+)"', r[4]):
+        if tok.startswith('/') and len(tok) > 1 and tok.lower() in raw:
             print(r[2]); sys.exit(0)
 P19APY
 }
