@@ -3607,6 +3607,8 @@ elif 'capset' in raw or 'apply caps' in raw or 'apply capabilit' in raw:
     order = ['B-03']
 elif 'exec.fifo' in raw or 'exec fifo' in raw:
     order = ['C-22', 'C-21', 'C-23', 'C-24']
+elif 'remove container state dir' in raw or 'unable to destroy container' in raw:
+    order = ['C-27', 'C-29', 'C-28', 'C-26']
 elif 'capbset' in raw or 'bounding' in raw:
     order = ['B-01']
 elif ('ms_remount' in raw or 'remount' in raw) or ('read-only' in raw and 'mount' in raw):
