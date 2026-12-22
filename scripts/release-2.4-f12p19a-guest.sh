@@ -3603,7 +3603,7 @@ elif 'attr/fscreate' in raw:
     order = ['A-01']
 elif 'setgroups' in raw:
     order = ['B-02']
-elif 'capset' in raw:
+elif 'capset' in raw or 'apply caps' in raw or 'apply capabilit' in raw:
     order = ['B-03']
 elif 'capbset' in raw or 'bounding' in raw:
     order = ['B-01']
