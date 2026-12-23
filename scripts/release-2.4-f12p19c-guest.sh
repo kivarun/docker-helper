@@ -916,7 +916,7 @@ p18_stop_pollers() {
 
 # ---- strict identity (no restoration, no roll) ----
 REF_MANIFEST="${F12_REF_MANIFEST:-/tmp/r7-diag/reference-env.manifest}"
-IDENTITY_KEYS='policy.sha256 kernel.release os.id pkg.selinux-policy pkg.selinux-policy-targeted pkg.rootlesskit pkg.slirp4netns modules.product modules.nonproduct pp.sha256 pinned-runtime.sha256'
+IDENTITY_KEYS='policy.sha256 kernel.release os.id pkg.selinux-policy pkg.selinux-policy-targeted pkg.rootlesskit pkg.slirp4netns modules.product modules.nonproduct candidate.rpm.sha256 pp.sha256 wrapper.sha256 pinned-runtime.sha256'
 MANIFEST_KEYS='reference.snapshot reference.repo.url reference.repo.repomd.sha256 reference.policy.sha256 reference.kernel.release reference.os.id reference.modules.product reference.modules.nonproduct reference.pkg.selinux-policy reference.pkg.selinux-policy-targeted reference.pkg.rootlesskit reference.pkg.slirp4netns reference.packages reference.candidate.rpm.sha256 reference.pp.sha256 reference.wrapper.sha256 reference.pinned-runtime.sha256'
 manifest_get() { p18_manifest_get "$REF_MANIFEST" "$1"; }
 manifest_require_keys() {
@@ -936,7 +936,7 @@ identity_collect() {
     printf 'pkg.slirp4netns=%s\n' "$(pkg_evr slirp4netns)"
     printf 'modules.product=%s\n' "$(semodule -l 2>/dev/null | grep -aE '^docker_helper$|^docker-helper-fifo-rw-constraint$' | sort | paste -sd, -)"
     printf 'modules.nonproduct=%s\n' "$(semodule -l 2>/dev/null | grep -aq '^docker-af-alg-deny$' && echo docker-af-alg-deny || echo absent)"
-    printf 'candidate.rpm.sha256=%s\n' "$(sha256sum "$RPM" 2>/dev/null | awk '{print $1}')"
+    printf 'candidate.rpm.sha256=%s\n' "$(sha256sum "${F12P19C_BASELINE_RPM:-$RPM}" 2>/dev/null | awk '{print $1}')"
     printf 'pp.sha256=%s\n' "$(sha256sum "$SHIP_PP" 2>/dev/null | awk '{print $1}')"
     printf 'wrapper.sha256=%s\n' "$(sha256sum "$WRAP" 2>/dev/null | awk '{print $1}')"
     printf 'pinned-runtime.sha256=%s\n' "$(sha256sum "$PINNED_RUNTIME" 2>/dev/null | awk '{print $1}')"
@@ -1326,6 +1326,13 @@ phase_p0() {
   [ -n "$PRINCIPAL_HOME" ] && [ -d "$PRINCIPAL_HOME" ] || fail "principal home not found"
   [ "$(sha256sum "$RPM" | awk '{print $1}')" = "$R7_ARTIFACT_SHA256" ] \
     || conflict "candidate RPM sha mismatch against the dispatch artifact"
+  [ -f "$F12P19C_BASELINE_RPM" ] || conflict "historical baseline candidate RPM is missing"
+  [ "$(sha256sum "$F12P19C_BASELINE_RPM" | awk '{print $1}')" = "$F12P19C_BASELINE_RPM_SHA256" ] \
+    || conflict "historical baseline RPM sha mismatch against the dispatch identity"
+  [ "$F12P19C_BASELINE_RPM_SHA256" = "$P18_RPM_SHA" ] \
+    || conflict "historical baseline RPM identity does not equal the accepted 20261219 candidate identity"
+  ev p0.new-candidate-rpm-sha256 "$(sha256sum "$RPM" | awk '{print $1}')"
+  ev p0.baseline-rpm-sha256 "$(sha256sum "$F12P19C_BASELINE_RPM" | awk '{print $1}')"
   getenforce 2>/dev/null | grep -qx Enforcing || fail "enforcing SELinux is required"
   ev p0.enforcing-at-entry "$(getenforce 2>/dev/null || true)"
   if command -v auditctl >/dev/null 2>&1; then
@@ -1344,9 +1351,9 @@ phase_p0() {
   # Install the exact candidate and initialize the host before comparing the
   # live environment, without any restoration path.
   if ! rpm -q docker-helper >/dev/null 2>&1; then
-    zypper --non-interactive install -y --allow-unsigned-rpm "$RPM" \
+    zypper --non-interactive install -y --allow-unsigned-rpm "$F12P19C_BASELINE_RPM" \
       > "$EVIDENCE_DIR/p0-provision-rpm.log" 2>&1 \
-      || { tail -20 "$EVIDENCE_DIR/p0-provision-rpm.log"; fail "candidate provisioning install failed"; }
+      || { tail -20 "$EVIDENCE_DIR/p0-provision-rpm.log"; fail "historical baseline provisioning install failed"; }
     local INIT_OUT="$STATE_DIR/init.out"
     /usr/bin/docker-helper init --allowed-root "$PRINCIPAL_HOME" \
       > "$INIT_OUT" 2>&1 \
@@ -1355,9 +1362,19 @@ phase_p0() {
     rm -f "$INIT_OUT"
     ev p0.init "success (admin token withheld from the evidence set)"
   fi
+  local P0_BIN_SHA P0_RPM_SHA
+  P0_BIN_SHA="$(sha256sum /usr/bin/docker-helper 2>/dev/null | awk '{print $1}')"
+  P0_RPM_SHA="$(sha256sum "$F12P19C_BASELINE_RPM" | awk '{print $1}')"
+  [ "$P0_BIN_SHA" != "" ] || fail "baseline product binary missing after provisioning"
+  printf '%s\n' "$P0_BIN_SHA" > "$EVIDENCE_DIR/p19c-installed-binary-baseline.sha256"
+  printf '%s\n' "$(rpm -q docker-helper 2>/dev/null || true)" > "$EVIDENCE_DIR/p19c-installed-package-baseline.txt"
+  printf '%s\n' "$P0_RPM_SHA" > "$STATE_DIR/p19c-baseline-rpm-sha256"
+  printf '%s\n' "$P0_BIN_SHA" > "$STATE_DIR/p19c-baseline-binary-sha256"
+  ev p0.baseline-binary-sha256 "$P0_BIN_SHA"
   p18_strict_identity_gate
-  p19c_verify_wrapper_identity p0-candidate
+  p19c_verify_wrapper_identity p0-baseline
   expect_eq 'p0.reference-wrapper-anchor' "$P18_WRAPPER_SHA" "$(manifest_get reference.wrapper.sha256)"
+  expect_eq 'p0.baseline-wrapper-reference-match' yes "$([ "$(sha256sum "$WRAP" 2>/dev/null | awk '{print $1}')" = "$P18_WRAPPER_SHA" ] && echo yes || echo no)"
   local NEED_TOOLS=0 tc
   for tc in seinfo sesearch semanage gcc python3 ss zstd rpm2cpio cpio strace; do
     command -v "$tc" >/dev/null 2>&1 || NEED_TOOLS=1
@@ -3943,8 +3960,14 @@ p19c_phase_a() {
   done_phase a && { say 'A: already complete'; return 0; }
   ledger_purge_phase a
   say 'A: accepted P18 positive control with the historical candidate'
-  p19c_install_candidate baseline "$F12P19C_BASELINE_RPM" "$F12P19C_BASELINE_RPM_SHA256"
   local base_rpm_sha base_bin
+  if [ -f "$STATE_DIR/p19c-baseline-binary-sha256" ] && [ "$(sha256sum /usr/bin/docker-helper 2>/dev/null | awk '{print $1}')" = "$(cat "$STATE_DIR/p19c-baseline-binary-sha256")" ]; then
+    ev a.baseline-already-provisioned yes
+    unset DOCKER_HELPER_SESSION_TOKEN || true
+    ensure_session
+  else
+    p19c_install_candidate baseline "$F12P19C_BASELINE_RPM" "$F12P19C_BASELINE_RPM_SHA256"
+  fi
   base_rpm_sha="$(sha256sum "$F12P19C_BASELINE_RPM" | awk '{print $1}')"
   expect_eq 'a.baseline-rpm-reference' "$P18_RPM_SHA" "$base_rpm_sha"
   base_bin="$(cat "$EVIDENCE_DIR/p19c-installed-binary-baseline.sha256")"
