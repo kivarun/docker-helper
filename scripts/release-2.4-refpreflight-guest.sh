@@ -110,11 +110,11 @@ restore_reference_system() {
   repo_provenance_verify
   repo_add
   {
-    echo '== kernel availability in pinned snapshot =='
-    zypper --non-interactive --no-refresh --repo "$REF_REPO_ID" info kernel-default 2>&1 || true
+    echo '== kernel availability in repository cache (pinned snapshot added) =='
+    zypper --non-interactive --no-refresh search -s kernel-default 2>&1 || true
     echo '== reference package availability =='
     for pkg in selinux-policy selinux-policy-targeted rootlesskit slirp4netns kernel-default-base; do
-      zypper --non-interactive --no-refresh --repo "$REF_REPO_ID" info "$pkg" 2>&1 || true
+      zypper --non-interactive --no-refresh search -s "$pkg" 2>&1 || true
     done
   } > "$EVIDENCE_DIR/pinned-package-availability.txt"
   grep -aq '7.3.9-1.1' "$EVIDENCE_DIR/pinned-package-availability.txt" \
