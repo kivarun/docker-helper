@@ -3830,7 +3830,7 @@ for line in open(sys.argv[1], errors='replace'):
     if ' cmd=' in line:
         m = re.search(r'cmd=(.*)$', line.rstrip('\n'))
         if m:
-            for t in m.group(2).split():
+            for t in m.group(1).split():
                 if t.startswith('--config'): argv += 1
 if configs or argv:
     print('ERROR unexpected config observations=%d argv=%d' % (configs, argv))
