@@ -80,9 +80,9 @@ vm_fail() { printf '[tumbleweed-vm] FAILED: %s\n' "$*" >&2; exit 1; }
 
 # --- transport (preserves remote exit status: vm_ssh returns ssh's status) ---
 vm_ssh_argv() { # $1=array-name; remaining arguments are the remote command
-  local -n __argv="$1"
+  local -n __r7_ssh_target="$1"
   shift
-  __argv=(ssh "${VM_SSH_OPTS[@]}" -p "$VM_SSH_PORT" "${VM_USER}@127.0.0.1" "$@")
+  __r7_ssh_target=(ssh "${VM_SSH_OPTS[@]}" -p "$VM_SSH_PORT" "${VM_USER}@127.0.0.1" "$@")
 }
 vm_ssh() {
   local -a __argv=()

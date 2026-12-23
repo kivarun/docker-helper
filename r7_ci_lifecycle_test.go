@@ -410,6 +410,8 @@ VM_USER=opc
 argv=()
 vm_ssh_argv argv echo hi
 printf 'ssh_argv=%%s\n' "${argv[*]}"
+ssh() { printf 'ssh_call=%%s\n' "$*"; }
+vm_ssh remote-command
 `, work, statusPath)
 	start := time.Now()
 	out, _ := runLifecycleBash(t, script)
@@ -418,6 +420,12 @@ printf 'ssh_argv=%%s\n' "${argv[*]}"
 	}
 	if strings.Contains(out, "workdir_left") || strings.Contains(out, "pid_alive") {
 		t.Fatalf("VM cleanup did not remove workdir or bounded kill qemu:\n%s", out)
+	}
+	if strings.Contains(out, "circular name reference") {
+		t.Fatalf("vm_ssh emitted a circular nameref warning:\n%s", out)
+	}
+	if !strings.Contains(out, "ssh_call=-o TestOption=yes -p 2222 opc@127.0.0.1 remote-command") {
+		t.Fatalf("vm_ssh did not produce expected ssh invocation:\n%s", out)
 	}
 	if strings.Contains(out, "ssh_argv=") == false || !strings.Contains(out, "ssh -o TestOption=yes -p 2222 opc@127.0.0.1 echo hi") {
 		t.Fatalf("vm_ssh_argv did not produce expected ssh argv:\n%s", out)
