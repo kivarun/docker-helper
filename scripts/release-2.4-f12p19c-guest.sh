@@ -3746,7 +3746,9 @@ p19c_global_config_snapshot() {
 }
 
 p19c_verify_config_arm() {
-  local arm="$1" file="$EVIDENCE_DIR/$arm-config-sampler.txt" out="$EVIDENCE_DIR/$arm-config-verification.txt"
+  local arm="$1"
+  local file="$EVIDENCE_DIR/$arm-config-sampler.txt"
+  local out="$EVIDENCE_DIR/$arm-config-verification.txt"
   [ -s "$file" ] || conflict "$arm: config sampler is missing or empty"
   if ! python3 - "$file" "$BUILDER_STATE_ROOT" "$P19C_CONFIG_SHA" "$P19C_CONFIG_HEX" > "$out" <<'P19CCFG'
 import os, re, sys
@@ -3815,7 +3817,9 @@ P19CCFG
 }
 
 p19c_verify_no_config_arm() {
-  local arm="$1" file="$EVIDENCE_DIR/$arm-config-sampler.txt" out="$EVIDENCE_DIR/$arm-config-verification.txt"
+  local arm="$1"
+  local file="$EVIDENCE_DIR/$arm-config-sampler.txt"
+  local out="$EVIDENCE_DIR/$arm-config-verification.txt"
   [ -s "$file" ] || conflict "$arm: config sampler is missing or empty"
   if ! python3 - "$file" > "$out" <<'P19CNOCFG'
 import re, sys
@@ -3853,7 +3857,11 @@ p19c_assert_cleanup() {
 }
 
 p19c_scan_procstat() {
-  local arm="$1" out="$EVIDENCE_DIR/$arm-procstat-classification.txt" raw="$EVIDENCE_DIR/$arm.raw" win="$EVIDENCE_DIR/$arm-audit-window.txt" rc
+  local arm="$1"
+  local out="$EVIDENCE_DIR/$arm-procstat-classification.txt"
+  local raw="$EVIDENCE_DIR/$arm.raw"
+  local win="$EVIDENCE_DIR/$arm-audit-window.txt"
+  local rc
   rc="$(arm_rc "$arm")"
   python3 - "$win" "$raw" "$rc" "$arm" "$out" <<'P19CPROC'
 import re, sys
@@ -3945,7 +3953,8 @@ p19c_verify_prospective() { # tag
 }
 
 p19c_verify_failure_control() {
-  local arm="$1" raw="$EVIDENCE_DIR/$arm.raw"
+  local arm="$1"
+  local raw="$EVIDENCE_DIR/$arm.raw"
   expect_eq "$arm.build-rc-nonzero" nonzero "$([ "$(arm_rc "$arm")" != 0 ] && echo nonzero || echo zero)"
   expect_match "$arm.failure-marker" "$(grep -aq 'F12P19C-FAIL-BEGIN' "$raw" && echo 1 || echo 0)"
   expect_eq "$arm.no-procstat-fatal" 0 "$(grep -aq 'open /proc/stat: permission denied' "$raw" && echo 1 || echo 0)"
