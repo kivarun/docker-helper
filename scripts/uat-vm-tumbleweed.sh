@@ -79,7 +79,16 @@ vm_log()  { printf '[tumbleweed-vm] %s\n' "$*"; }
 vm_fail() { printf '[tumbleweed-vm] FAILED: %s\n' "$*" >&2; exit 1; }
 
 # --- transport (preserves remote exit status: vm_ssh returns ssh's status) ---
-vm_ssh() { ssh "${VM_SSH_OPTS[@]}" -p "$VM_SSH_PORT" "${VM_USER}@127.0.0.1" "$@"; }
+vm_ssh_argv() { # $1=array-name; remaining arguments are the remote command
+  local -n __argv="$1"
+  shift
+  __argv=(ssh "${VM_SSH_OPTS[@]}" -p "$VM_SSH_PORT" "${VM_USER}@127.0.0.1" "$@")
+}
+vm_ssh() {
+  local -a __argv=()
+  vm_ssh_argv __argv "$@"
+  "${__argv[@]}"
+}
 vm_scp() { scp "${VM_SSH_OPTS[@]}" -P "$VM_SSH_PORT" "$@"; }
 
 # --- diagnostics ---
@@ -90,18 +99,89 @@ vm_serial_tail() {
   echo "============================================================"
 }
 
+vm_cleanup_now_ms() { # $1=var
+  local __var="$1" __e="${EPOCHREALTIME:-}" __sec __frac
+  if [[ "$__e" =~ ^([0-9]+)\.([0-9]+)$ ]]; then
+    __sec="${BASH_REMATCH[1]}"
+    __frac="${BASH_REMATCH[2]}"
+    while [ "${#__frac}" -lt 3 ]; do __frac="${__frac}0"; done
+    printf -v "$__var" '%s' "${__sec}${__frac:0:3}"
+  else
+    printf -v "$__var" '%s' "$(date +%s%3N)"
+  fi
+}
+
+vm_pid_active() { # pid; true for a live non-zombie process
+  local __pid="$1" __line="" __rest=""
+  [ -r "/proc/$__pid/stat" ] || return 1
+  IFS= read -r __line < "/proc/$__pid/stat" 2>/dev/null || return 1
+  __rest="${__line##*) }"
+  [ "$__rest" != "$__line" ] || return 1
+  [ "${__rest:0:1}" != Z ]
+}
+
 vm_cleanup() {
+  local __timeout="${VM_CLEANUP_TIMEOUT_SECONDS:-15}"
+  local __t0 __now __deadline __pid="" __timed_out=0 __duration __cleanup_rc=0
+  vm_cleanup_now_ms __t0
   if [ -n "$VM_KEEP" ]; then
     vm_log "UAT_KEEP set: leaving workdir at $VM_WORKDIR"
+    __duration=$(( $(date +%s%3N 2>/dev/null || echo 0) - __t0 ))
     return 0
   fi
   if [ -n "$VM_WORKDIR" ] && [ -f "$VM_WORKDIR/qemu.pid" ]; then
-    kill "$(cat "$VM_WORKDIR/qemu.pid")" 2>/dev/null || true
+    __pid="$(cat "$VM_WORKDIR/qemu.pid" 2>/dev/null || true)"
+    if [ -n "$__pid" ]; then
+      kill -TERM "$__pid" 2>/dev/null || true
+      vm_cleanup_now_ms __deadline
+      __deadline=$((__deadline + __timeout * 1000))
+      while vm_pid_active "$__pid"; do
+        vm_cleanup_now_ms __now
+        [ "$__now" -ge "$__deadline" ] && break
+        sleep 0.1
+      done
+      if vm_pid_active "$__pid"; then
+        kill -KILL "$__pid" 2>/dev/null || true
+        vm_cleanup_now_ms __deadline
+        __deadline=$((__deadline + 2000))
+        while vm_pid_active "$__pid"; do
+          vm_cleanup_now_ms __now
+          [ "$__now" -ge "$__deadline" ] && break
+          sleep 0.05
+        done
+      fi
+      if vm_pid_active "$__pid"; then
+        __timed_out=1
+      else
+        wait "$__pid" 2>/dev/null || true
+      fi
+    fi
   fi
   if [ -n "$VM_WORKDIR" ]; then
     cd /tmp 2>/dev/null || true
-    rm -rf "$VM_WORKDIR"
+    if ! timeout --signal=TERM --kill-after=2 5 rm -rf "$VM_WORKDIR" 2>/dev/null; then
+      __timed_out=1
+    fi
   fi
+  vm_cleanup_now_ms __now
+  __duration=$((__now - __t0))
+  if [ -n "${VM_CLEANUP_STATUS_FILE:-}" ]; then
+    { printf 'cleanup_outcome=%s qemu_pid=%s duration_ms=%s timeout=%s\n'         "$([ "$__timed_out" = 1 ] && echo timeout || echo ok)" "${__pid:-none}" "$__duration" "$__timed_out"; }       > "$VM_CLEANUP_STATUS_FILE" 2>/dev/null || true
+  fi
+  if [ "$__timed_out" = 1 ]; then
+    __cleanup_rc=1
+    printf '[tumbleweed-vm] R7-CLEANUP-TIMEOUT qemu_pid=%s duration_ms=%s\n' "${__pid:-none}" "$__duration" >&2
+    vm_log "VM cleanup timed out after ${__duration}ms (qemu_pid=${__pid:-none})"
+  fi
+  return "$__cleanup_rc"
+}
+
+vm_cleanup_exit() {
+  local __rc=$?
+  if ! vm_cleanup; then
+    [ "$__rc" = 0 ] && __rc=124
+  fi
+  exit "$__rc"
 }
 
 # --- image download (bounded mirror fallback; every attempt capped) ---
@@ -250,8 +330,9 @@ vm_init() {
   VM_WORKDIR="$(mktemp -d /tmp/tumbleweed-vm-uat.XXXXXX)"
   cd "$VM_WORKDIR"
   VM_SSH_OPTS=(-i "$VM_WORKDIR/id_ed25519" -o StrictHostKeyChecking=no \
-    -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -o LogLevel=ERROR)
-  trap vm_cleanup EXIT
+    -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 -o LogLevel=ERROR \
+    -o ServerAliveInterval=15 -o ServerAliveCountMax=2)
+  trap vm_cleanup_exit EXIT
 
   vm_log "== 1. virtualization + accelerator =="
   if [ -e /dev/kvm ]; then

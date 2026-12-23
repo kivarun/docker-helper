@@ -16,8 +16,14 @@ func TestF12P19cAuthorizationSelftest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("P19c authorization self-test failed: %v\n%s", err, out)
 	}
-	if strings.TrimSpace(string(out)) != "P19C-AUTHORIZATION-SELFTEST=PASS" {
-		t.Fatalf("P19c authorization self-test output: %q", out)
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(lines) == 0 || lines[0] != "P19C-AUTHORIZATION-SELFTEST=PASS" {
+		t.Fatalf("P19 authorization self-test output: %q", out)
+	}
+	for _, line := range lines[1:] {
+		if !strings.Contains(line, "R7-BOUNDARY") {
+			t.Fatalf("unexpected authorization self-test output line: %q", line)
+		}
 	}
 }
 

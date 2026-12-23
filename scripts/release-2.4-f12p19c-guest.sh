@@ -29,7 +29,7 @@ conflict() {
 }
 trap 'printf "[release-2.4-f12p19c] ERR rc=%d line=%d cmd=%s\n" "$?" "$LINENO" "${BASH_COMMAND:-?}" >&2' ERR
 
-if [ "$P18_SELFTEST" = 0 ] && [ "$P19C_SELFTEST" = 0 ] && [ "${R7_POLLER_SELFTEST:-0}" = 0 ] && [ "${R7_POLLER_INTERRUPT_SELFTEST:-0}" = 0 ]; then
+if [ "$P18_SELFTEST" = 0 ] && [ "$P19C_SELFTEST" = 0 ] && [ "${R7_POLLER_SELFTEST:-0}" = 0 ] && [ "${R7_POLLER_INTERRUPT_SELFTEST:-0}" = 0 ] && [ "${R7_POLLER_TERMINATION_SELFTEST:-0}" = 0 ]; then
   : "${R7_ARTIFACT:?R7_ARTIFACT required}"
   : "${R7_ARTIFACT_SHA256:?R7_ARTIFACT_SHA256 required}"
   : "${F12P19C_EXPECTED_PP_SHA256:?F12P19C_EXPECTED_PP_SHA256 required}"
@@ -509,9 +509,11 @@ p18_restore_constraint() {
   fi
 }
 p18_cleanup() {
+  r7_boundary cleanup-start
   p18_stop_pollers 2>/dev/null || true
   p18_http_stop_all 2>/dev/null || true
   p18_restore_constraint 2>/dev/null || true
+  r7_boundary cleanup-end
 }
 trap 'p18_cleanup' EXIT
 
@@ -839,7 +841,7 @@ p18_proc_starttime_var() {
   local __pid="$1" __var="$2" __line="" __rest="" __out
   local -a __f=()
   [ -r "$P18_PROC_ROOT/$__pid/stat" ] || return 1
-  IFS= read -r __line < "$P18_PROC_ROOT/$__pid/stat" 2>/dev/null || return 1
+  { IFS= read -r __line < "$P18_PROC_ROOT/$__pid/stat"; } 2>/dev/null || return 1
   __rest="${__line##*) }"
   [ "$__rest" != "$__line" ] || return 1
   IFS=' ' read -r -a __f <<< "$__rest" || true
@@ -882,16 +884,126 @@ p18_collect_candidate_pids() {
   [ "$__ng" = 1 ] || shopt -u nullglob
 }
 
+r7_boundary() { # $1=type $2=detail
+  local __ts
+  printf -v __ts '%(%Y-%m-%dT%H:%M:%SZ)T' -1
+  printf '%s R7-BOUNDARY t=%s type=%s %s\n' "$PREFIX" "$__ts" "$1" "${2:-}"
+}
+
+p18_bounded_now_ms() { # $1=var
+  local __var="$1" __e="${EPOCHREALTIME:-}" __sec __frac
+  if [[ "$__e" =~ ^([0-9]+)\.([0-9]+)$ ]]; then
+    __sec="${BASH_REMATCH[1]}"
+    __frac="${BASH_REMATCH[2]}"
+    while [ "${#__frac}" -lt 3 ]; do __frac="${__frac}0"; done
+    printf -v "$__var" '%s' "${__sec}${__frac:0:3}"
+  else
+    printf -v "$__var" '%s' "$(date +%s%3N)"
+  fi
+}
+
+p18_proc_state_var() { # pid var
+  local __pid="$1" __var="$2" __line="" __rest=""
+  [ -r "$P18_PROC_ROOT/$__pid/stat" ] || return 1
+  { IFS= read -r __line < "$P18_PROC_ROOT/$__pid/stat"; } 2>/dev/null || return 1
+  __rest="${__line##*) }"
+  [ "$__rest" != "$__line" ] || return 1
+  printf -v "$__var" '%s' "${__rest:0:1}"
+}
+
+p18_proc_ppid_var() { # pid var
+  local __pid="$1" __var="$2" __line="" __rest="" __out
+  local -a __f=()
+  [ -r "$P18_PROC_ROOT/$__pid/stat" ] || return 1
+  { IFS= read -r __line < "$P18_PROC_ROOT/$__pid/stat"; } 2>/dev/null || return 1
+  __rest="${__line##*) }"
+  [ "$__rest" != "$__line" ] || return 1
+  IFS=' ' read -r -a __f <<< "$__rest" || true
+  [ "${#__f[@]}" -ge 2 ] || return 1
+  __out="${__f[1]}"
+  printf -v "$__var" '%s' "$__out"
+}
+
+p18_collect_tree_identities() { # root assoc-array-name
+  local __root="$1"
+  local -n __idmap="$2"
+  local -a __queue=("$__root")
+  local -A __seen=()
+  local __cur __child_file __kids __kid __st __ppid
+  local -A __children=()
+  local __saw_children=0
+  __idmap=()
+  while [ "${#__queue[@]}" -gt 0 ]; do
+    __cur="${__queue[0]}"
+    __queue=("${__queue[@]:1}")
+    [ -z "${__seen[$__cur]:-}" ] || continue
+    __seen["$__cur"]=1
+    if p18_proc_starttime_var "$__cur" __st; then
+      __idmap["$__cur"]="$__st"
+    elif [ "$__cur" = "$__root" ]; then
+      __idmap["$__root"]=""
+    fi
+    for __child_file in "$P18_PROC_ROOT/$__cur/task"/*/children; do
+      [ -r "$__child_file" ] || continue
+      __saw_children=1
+      __kids=""
+      IFS= read -r __kids < "$__child_file" 2>/dev/null || true
+      [ -n "$__kids" ] || continue
+      for __kid in $__kids; do
+        [[ "$__kid" =~ ^[0-9]+$ ]] || continue
+        [ -z "${__seen[$__kid]:-}" ] || continue
+        __queue+=("$__kid")
+      done
+    done
+  done
+  if [ "$__saw_children" = 0 ] && [ -d "$P18_PROC_ROOT" ]; then
+    local __pf
+    for __pf in "$P18_PROC_ROOT"/[0-9]*; do
+      __kid="${__pf##*/}"
+      [[ "$__kid" =~ ^[0-9]+$ ]] || continue
+      __ppid=""
+      p18_proc_ppid_var "$__kid" __ppid || continue
+      __children["$__kid"]="$__ppid"
+    done
+    local __changed=1
+    while [ "$__changed" = 1 ]; do
+      __changed=0
+      for __kid in "${!__children[@]}"; do
+        __ppid="${__children[$__kid]}"
+        if [ -n "${__seen[$__ppid]:-}" ] && [ -z "${__seen[$__kid]:-}" ]; then
+          __seen["$__kid"]=1
+          __st=""
+          if p18_proc_starttime_var "$__kid" __st; then __idmap["$__kid"]="$__st"; fi
+          __changed=1
+        fi
+      done
+    done
+  fi
+}
+
+p18_poller_identity_matches() { # pid expected-starttime
+  local __pid="$1" __want="$2" __cur=""
+  if [ -n "$__want" ]; then
+    p18_proc_starttime_var "$__pid" __cur && [ "$__cur" = "$__want" ]
+  else
+    kill -0 "$__pid" 2>/dev/null
+  fi
+}
+
 p18_poller_registry_add() {
   local __pid="$1" __dir="$STATE_DIR/r7-poller-pids" __st=""
   [ -n "$__pid" ] || return 0
   mkdir -p "$__dir"
   p18_proc_starttime_var "$__pid" __st || __st=""
   printf '%s\n' "$__st" > "$__dir/$__pid.start"
+  r7_boundary observer-start "pid=$__pid"
 }
 
 p18_poller_stop_pid() {
-  local __pid="$1" __dir="$STATE_DIR/r7-poller-pids" __want="" __cur="" __i
+  local __pid="$1" __dir="$STATE_DIR/r7-poller-pids" __want="" __cur="" __state="" __i
+  local __grace_ms="${R7_POLLER_STOP_GRACE_MS:-1000}" __kill_grace_ms="${R7_POLLER_KILL_GRACE_MS:-500}"
+  local __t0 __now __deadline __timed_out=0 __p __duration
+  local -A __tree=() __extra=()
   [ -n "$__pid" ] || return 0
   if [ -r "$__dir/$__pid.start" ]; then
     IFS= read -r __want < "$__dir/$__pid.start" || true
@@ -899,32 +1011,77 @@ p18_poller_stop_pid() {
   if [ -n "$__want" ]; then
     if ! p18_proc_starttime_var "$__pid" __cur; then
       rm -f "$__dir/$__pid.start"
+      r7_boundary observer-stop "pid=$__pid outcome=already-gone"
       return 0
     fi
     if [ "$__cur" != "$__want" ]; then
       rm -f "$__dir/$__pid.start"
+      r7_boundary observer-stop "pid=$__pid outcome=stale-identity"
       return 0
     fi
   fi
-  kill "$__pid" 2>/dev/null || true
-  wait "$__pid" 2>/dev/null || true
-  for ((__i=0; __i<100; __i++)); do
-    kill -0 "$__pid" 2>/dev/null || break
-    if [ -n "$__want" ]; then
-      if ! p18_proc_starttime_var "$__pid" __cur; then break; fi
-      [ "$__cur" = "$__want" ] || break
+  r7_boundary observer-stop-request "pid=$__pid"
+  p18_collect_tree_identities "$__pid" __tree
+  p18_bounded_now_ms __t0
+  for __p in "${!__tree[@]}"; do
+    if p18_poller_identity_matches "$__p" "${__tree[$__p]}"; then
+      kill -TERM "$__p" 2>/dev/null || true
     fi
+  done
+  __deadline=$((__t0 + __grace_ms))
+  while :; do
+    local __alive=0
+    for __p in "${!__tree[@]}"; do
+      if p18_poller_identity_matches "$__p" "${__tree[$__p]}"; then __alive=1; break; fi
+    done
+    [ "$__alive" = 0 ] && break
+    p18_bounded_now_ms __now
+    [ "$__now" -ge "$__deadline" ] && break
     sleep 0.02
   done
-  if [ -n "$__want" ]; then
-    if p18_proc_starttime_var "$__pid" __cur && [ "$__cur" = "$__want" ]; then
-      kill -KILL "$__pid" 2>/dev/null || true
+  p18_collect_tree_identities "$__pid" __extra
+  for __p in "${!__extra[@]}"; do
+    [ -n "${__tree[$__p]+x}" ] || __tree["$__p"]="${__extra[$__p]}"
+  done
+  for __p in "${!__tree[@]}"; do
+    if p18_poller_identity_matches "$__p" "${__tree[$__p]}"; then
+      kill -KILL "$__p" 2>/dev/null || true
     fi
-  else
-    kill -0 "$__pid" 2>/dev/null && kill -KILL "$__pid" 2>/dev/null || true
-  fi
-  wait "$__pid" 2>/dev/null || true
+  done
+  p18_bounded_now_ms __now
+  __deadline=$((__now + __kill_grace_ms))
+  while :; do
+    local __alive=0
+    for __p in "${!__tree[@]}"; do
+      if p18_poller_identity_matches "$__p" "${__tree[$__p]}"; then __alive=1; break; fi
+    done
+    [ "$__alive" = 0 ] && break
+    p18_bounded_now_ms __now
+    [ "$__now" -ge "$__deadline" ] && break
+    sleep 0.02
+  done
+  for __p in "${!__tree[@]}"; do
+    if p18_proc_state_var "$__p" __state && [ "$__state" = Z ]; then
+      wait "$__p" 2>/dev/null || true
+    elif ! p18_proc_starttime_var "$__p" __cur; then
+      wait "$__p" 2>/dev/null || true
+    fi
+  done
+  for __p in "${!__tree[@]}"; do
+    if p18_poller_identity_matches "$__p" "${__tree[$__p]}"; then __timed_out=1; break; fi
+  done
   rm -f "$__dir/$__pid.start"
+  [ ! -e "$__dir/$__pid.start" ] || __timed_out=1
+  p18_bounded_now_ms __now
+  __duration=$((__now - __t0))
+  if [ "$__timed_out" = 1 ]; then
+    printf '%s R7-OBSERVER-TIMEOUT pid=%s duration_ms=%s\n' "$PREFIX" "$__pid" "$__duration" >&2
+    { printf 'pid=%s duration_ms=%s\n' "$__pid" "$__duration"; } >> "$EVIDENCE_DIR/observer-timeouts.txt" 2>/dev/null || true
+    r7_boundary observer-stop "pid=$__pid outcome=timeout duration_ms=$__duration"
+    return 1
+  fi
+  r7_boundary observer-stop "pid=$__pid outcome=terminated duration_ms=$__duration"
+  return 0
 }
 
 p18_poller_alive() {
@@ -1123,10 +1280,10 @@ p18_strace_start() { # $1=arm
   sleep 0.5
 }
 p18_stop_pollers() {
-  local v pid file dir="$STATE_DIR/r7-poller-pids" found=0
+  local v pid file dir="$STATE_DIR/r7-poller-pids" found=0 rc=0
   for v in P18_OCI_POLLER_PID P18_NETNS_POLLER_PID P18_OVERLAP_PID P18_CAP_PID P18_ATTR_PID P18_LABEL_PID P18_INTEGRITY_PID P18_MOUNTINFO_PID P18_META_PID P19C_CONFIG_PID P18_STRACE_DAEMON_PID P18_STRACE_BUILDER_PID; do
     if [ -n "${!v:-}" ]; then
-      p18_poller_stop_pid "${!v}"
+      p18_poller_stop_pid "${!v}" || rc=1
       eval "$v=''"
     fi
   done
@@ -1137,11 +1294,79 @@ p18_stop_pollers() {
       found=1
       pid="${file##*/}"
       pid="${pid%.start}"
-      p18_poller_stop_pid "$pid"
+      p18_poller_stop_pid "$pid" || rc=1
     done
     [ "$found" = 1 ] || break
   done
   rmdir "$dir" 2>/dev/null || true
+  return "$rc"
+}
+
+p18_poller_termination_selftest() {
+  local tmp saved_proc_root="${P18_PROC_ROOT:-}" saved_state="$STATE_DIR" saved_ev="$EVIDENCE_DIR"
+  local saved_grace="${R7_POLLER_STOP_GRACE_MS:-}" pid child_pid victim t0 t1 dur_normal dur_term dur_desc
+  local i raw
+  tmp="$(mktemp -d /tmp/r7-poller-termination-selftest.XXXXXX)"
+  mkdir -p "$tmp/state" "$tmp/ev"
+  STATE_DIR="$tmp/state"
+  EVIDENCE_DIR="$tmp/ev"
+  P18_PROC_ROOT=/proc
+  R7_POLLER_STOP_GRACE_MS="${R7_POLLER_STOP_GRACE_MS:-200}"
+  # normal observer
+  sleep 30 &
+  pid=$!
+  p18_poller_registry_add "$pid"
+  p18_bounded_now_ms t0
+  if ! p18_poller_stop_pid "$pid"; then echo "TERMINATION-SELFTEST normal stop failed" >&2; return 1; fi
+  p18_bounded_now_ms t1
+  dur_normal=$((t1 - t0))
+  if kill -0 "$pid" 2>/dev/null; then echo "TERMINATION-SELFTEST normal pid survived" >&2; return 1; fi
+  printf 'P18-TERM-CASE normal=PASS duration_ms=%s\n' "$dur_normal"
+  # SIGTERM-resistant observer
+  bash -c 'trap "" TERM; while :; do sleep 0.2; done' &
+  pid=$!
+  p18_poller_registry_add "$pid"
+  p18_bounded_now_ms t0
+  if ! p18_poller_stop_pid "$pid"; then echo "TERMINATION-SELFTEST TERM-resistant stop failed" >&2; return 1; fi
+  p18_bounded_now_ms t1
+  dur_term=$((t1 - t0))
+  if kill -0 "$pid" 2>/dev/null; then echo "TERMINATION-SELFTEST TERM-resistant pid survived" >&2; return 1; fi
+  printf 'P18-TERM-CASE term_resistant=PASS duration_ms=%s\n' "$dur_term"
+  # observer with a SIGTERM-resistant descendant
+  bash -c 'trap "" TERM; (trap "" TERM; exec sleep 30) & echo $! > "$1"; wait' _ "$tmp/child.pid" &
+  pid=$!
+  for i in $(seq 1 100); do
+    [ -s "$tmp/child.pid" ] && break
+    sleep 0.02
+  done
+  if [ ! -s "$tmp/child.pid" ]; then echo "TERMINATION-SELFTEST descendant pid missing" >&2; return 1; fi
+  IFS= read -r child_pid < "$tmp/child.pid"
+  p18_poller_registry_add "$pid"
+  p18_bounded_now_ms t0
+  if ! p18_poller_stop_pid "$pid"; then echo "TERMINATION-SELFTEST descendant stop failed" >&2; return 1; fi
+  p18_bounded_now_ms t1
+  dur_desc=$((t1 - t0))
+  if kill -0 "$pid" 2>/dev/null || kill -0 "$child_pid" 2>/dev/null; then
+    echo "TERMINATION-SELFTEST descendant survived" >&2; return 1
+  fi
+  printf 'P18-TERM-CASE descendant=PASS duration_ms=%s\n' "$dur_desc"
+  # stale/reused pid identity must not signal the live unrelated process
+  sleep 30 &
+  victim=$!
+  printf '999999999\n' > "$STATE_DIR/r7-poller-pids/$victim.start"
+  if ! p18_poller_stop_pid "$victim"; then echo "TERMINATION-SELFTEST stale identity stop failed" >&2; return 1; fi
+  if ! kill -0 "$victim" 2>/dev/null; then echo "TERMINATION-SELFTEST stale identity killed unrelated pid" >&2; return 1; fi
+  if [ -e "$STATE_DIR/r7-poller-pids/$victim.start" ]; then echo "TERMINATION-SELFTEST stale registry survived" >&2; return 1; fi
+  printf 'P18-TERM-CASE stale_identity=PASS\n'
+  kill -KILL "$victim" 2>/dev/null || true
+  wait "$victim" 2>/dev/null || true
+  STATE_DIR="$saved_state"
+  EVIDENCE_DIR="$saved_ev"
+  P18_PROC_ROOT="$saved_proc_root"
+  if [ -n "$saved_grace" ]; then R7_POLLER_STOP_GRACE_MS="$saved_grace"; else unset R7_POLLER_STOP_GRACE_MS; fi
+  rm -rf "$tmp"
+  printf 'P18-POLLER-TERMINATION-SELFTEST=PASS normal_ms=%s term_resistant_ms=%s descendant_ms=%s\n' \
+    "$dur_normal" "$dur_term" "$dur_desc"
 }
 
 p18_poller_interrupt_selftest() {
@@ -1518,6 +1743,7 @@ EXECEOF
   ev "$arm-fixture" "kind=$kind stamp=$stamp"
 }
 build_arm() {
+  r7_boundary build-arm-start "arm=$1 fixture=${2:-none}"
   local ARM="$1" FIXTURE="${2:-none}"
   local ctx="$WS/ctx-$ARM" STAMP OUT RC start
   STAMP="$(date +%s%N)"
@@ -1596,6 +1822,7 @@ build_arm() {
   sleep 1
   extract_since /var/log/audit/audit.log "$((start - 2))" "$EVIDENCE_DIR/$ARM-audit-window.txt"
   { echo "== $ARM BUILD rc=$RC =="; cat "$EVIDENCE_DIR/$ARM.raw" 2>/dev/null || true; } > "$EVIDENCE_DIR/$ARM.log"
+  r7_boundary build-arm-end "arm=$1 rc=${RC:-unknown}"
 }
 p18_verify_canonical_image() {
   local ARM="$1" IMG="$2"
@@ -3879,10 +4106,12 @@ p19c_force_cleanup() {
   set -e
 }
 p19c_cleanup_trap() {
+  r7_boundary cleanup-start
   if [ -n "${EVIDENCE_DIR:-}" ] && [ -d "${EVIDENCE_DIR:-}" ]; then
     { echo "trace-cleanup:"; semodule -l 2>/dev/null | sort; } > "$EVIDENCE_DIR/trace-cleanup-store.txt" 2>&1 || true
   fi
   p19c_force_cleanup
+  r7_boundary cleanup-end
 }
 p19c_normalize() { # tag
   local tag="$1" base sha mods
@@ -3908,6 +4137,7 @@ p19c_normalize() { # tag
 }
 
 p19c_build_arm() {
+  r7_boundary build-arm-start "arm=$1 fixture=${2:-none}"
   local ARM="$1" FIXTURE="${2:-none}"
   local ctx="$WS/ctx-$ARM" STAMP OUT RC start IMAGE_TAG RT
   STAMP="$(date +%s%N)"
@@ -3947,6 +4177,7 @@ p19c_build_arm() {
     cp "$EVIDENCE_DIR/$ARM-kernel-ring.txt" "$EVIDENCE_DIR/$ARM-audit-window.txt"
   fi
   { echo "== $ARM BUILD rc=$RC =="; cat "$EVIDENCE_DIR/$ARM.raw" 2>/dev/null || true; } > "$EVIDENCE_DIR/$ARM.log"
+  r7_boundary build-arm-end "arm=$1 rc=${RC:-unknown}"
 }
 
 p19c_config_poller_start() {
@@ -4933,6 +5164,10 @@ p19c_phase_z() {
 }
 
 # ---- P19c phase driver ----
+if [ "${R7_POLLER_TERMINATION_SELFTEST:-0}" = 1 ]; then
+  p18_poller_termination_selftest
+  exit 0
+fi
 if [ "${R7_POLLER_INTERRUPT_SELFTEST:-0}" = 1 ]; then
   p18_poller_interrupt_selftest
 fi
@@ -4951,6 +5186,8 @@ p19c_write_files
 trap 'p19c_cleanup_trap' EXIT
 heal_marks
 for PHASE_FN in phase_p0 p19c_phase_a p19c_phase_b p19c_phase_c p19c_phase_w p19c_phase_v p19c_phase_z; do
+  r7_boundary phase-start "phase=$PHASE_FN"
   "$PHASE_FN"
+  r7_boundary phase-end "phase=$PHASE_FN"
 done
 say 'R7-F12-P19c guest harness completed'

@@ -67,9 +67,10 @@ func TestR7P19RetryWiringAndMandatoryEvidence(t *testing.T) {
 		t.Error("P19/P19c final verdict block still treats UNRESOLVED as a successful completion")
 	}
 	collect := strings.Index(o, `cp "$RUNNER_TEMP/r7-diag-guest.log" "$EVIDENCE_DIR/guest-attempt$attempt.log"`)
-	tarCollect := strings.Index(o, `vm_ssh "tar -C '$GUEST_EVIDENCE_DIR' -czf - ."`)
+	tarCollect := strings.Index(o, `vm_ssh_argv ev_ssh "tar -C '$GUEST_EVIDENCE_DIR' -czf - ."`)
+	boundedEvidence := strings.Index(o, `r7_bounded_capture "$R7_EVIDENCE_TIMEOUT_SECONDS" "$EVIDENCE_DIR/guest-evidence-attempt$attempt.tar.gz"`)
 	p19Branch := strings.Index(o, `elif [ "$R7_MODE" = "f12p19a" ] || [ "$R7_MODE" = "f12p19c" ]; then`)
-	if collect < 0 || tarCollect < 0 || p19Branch < 0 || collect > p19Branch || tarCollect > p19Branch {
+	if collect < 0 || tarCollect < 0 || boundedEvidence < 0 || p19Branch < 0 || collect > p19Branch || tarCollect > p19Branch || boundedEvidence > p19Branch {
 		t.Error("guest evidence collection is not mandatory before the P19 retry/verdict decision")
 	}
 	if strings.Count(o, `log "collect guest evidence`) < 1 {
@@ -79,8 +80,8 @@ func TestR7P19RetryWiringAndMandatoryEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read VM cleanup lib: %v", err)
 	}
-	if !strings.Contains(string(vmLib), "trap vm_cleanup EXIT") {
-		t.Error("VM cleanup trap is not registered as an EXIT trap")
+	if !strings.Contains(string(vmLib), "trap vm_cleanup_exit EXIT") {
+		t.Error("bounded VM cleanup trap is not registered as an EXIT trap")
 	}
 	wf, err := os.ReadFile(".github/workflows/release-2.4-r7-diag.yml")
 	if err != nil {

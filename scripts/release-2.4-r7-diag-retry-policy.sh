@@ -31,6 +31,17 @@
 #     output without a failure terminal) stays a transient
 #     infrastructure interruption: retry within the budget.
 #
+# A seventh distinction (the CI lifecycle owner):
+#
+#   - bounded guest-command timeouts, stream redaction/tee failures,
+#     evidence-collection timeouts/failures, and cleanup
+#     timeouts/failures are explicit non-PASS lifecycle outcomes. A
+#     guest timeout or stream/evidence/cleanup failure terminates
+#     without retrying as ordinary CI infrastructure flakiness and
+#     cannot be masked by a PASS string in the streamed console;
+#   - SSH transport losses are retryable infrastructure interruptions
+#     within the attempt budget and fail closed when the budget ends.
+#
 # Fail-closed semantics are preserved: a FAILED verdict still surfaces
 # as a FAILED round (the caller breaks, and r7_diag_final_exit maps
 # the negative verdict to a failed job conclusion so the evidence
@@ -67,8 +78,47 @@
 #     R7-F12P14A-ENVIRONMENT-UNREACHABLE-REPO marker) is a
 #     transient infrastructure failure: retry within the budget.
 
-r7_diag_retry_decision() { # $1=verdict-line $2=attempt $3=attempts [$4=guest-console-log]
-  local verdict="$1" attempt="$2" attempts="$3" last=""
+r7_diag_retry_decision() { # $1=verdict-line $2=attempt $3=attempts [$4=guest-console-log] [$5=lifecycle-outcome]
+  local verdict="$1" attempt="$2" attempts="$3" last="" lifecycle="${5:-ok}"
+  case "$lifecycle" in
+    ok) ;;
+    guest-timeout)
+      printf 'terminate-guest-timeout\n'
+      return
+      ;;
+    stream-failure)
+      printf 'terminate-stream-failure\n'
+      return
+      ;;
+    evidence-timeout)
+      printf 'terminate-evidence-timeout\n'
+      return
+      ;;
+    evidence-failure)
+      printf 'terminate-evidence-failure\n'
+      return
+      ;;
+    cleanup-timeout)
+      printf 'terminate-cleanup-timeout\n'
+      return
+      ;;
+    cleanup-failure)
+      printf 'terminate-cleanup-failure\n'
+      return
+      ;;
+    guest-transport-failure|evidence-transport-failure)
+      if [ "$attempt" -ge "$attempts" ]; then
+        printf 'fail-transport\n'
+      else
+        printf 'retry-infra\n'
+      fi
+      return
+      ;;
+    *)
+      printf 'terminate-lifecycle-failure\n'
+      return
+      ;;
+  esac
   case "$verdict" in
     *"-VERDICT=PASS"*)
       printf 'complete\n'

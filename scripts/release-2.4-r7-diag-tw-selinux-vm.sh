@@ -560,6 +560,53 @@ source "$SCRIPT_DIR/uat-vm-tumbleweed.sh"
 source "$SCRIPT_DIR/uat-vm-opensuse-selinux-lib.sh"
 # shellcheck source=scripts/release-2.4-r7-diag-retry-policy.sh
 source "$SCRIPT_DIR/release-2.4-r7-diag-retry-policy.sh"
+# shellcheck source=scripts/release-2.4-r7-diag-bounded.sh
+source "$SCRIPT_DIR/release-2.4-r7-diag-bounded.sh"
+R7_GUEST_TIMEOUT_SECONDS="${R7_GUEST_TIMEOUT_SECONDS:-14400}"
+R7_EVIDENCE_TIMEOUT_SECONDS="${R7_EVIDENCE_TIMEOUT_SECONDS:-300}"
+R7_CLEANUP_TIMEOUT_SECONDS="${R7_CLEANUP_TIMEOUT_SECONDS:-60}"
+R7_BOUNDED_KILL_AFTER_SECONDS="${R7_BOUNDED_KILL_AFTER_SECONDS:-5}"
+R7_TRANSPORT_QUIESCE_SECONDS="${R7_TRANSPORT_QUIESCE_SECONDS:-120}"
+R7_TRANSPORT_VERIFY_TIMEOUT_SECONDS="${R7_TRANSPORT_VERIFY_TIMEOUT_SECONDS:-30}"
+export VM_CLEANUP_STATUS_FILE="${VM_CLEANUP_STATUS_FILE:-$EVIDENCE_DIR/vm-cleanup-status.txt}"
+export VM_CLEANUP_TIMEOUT_SECONDS="$R7_CLEANUP_TIMEOUT_SECONDS"
+mkdir -p "$EVIDENCE_DIR"
+
+r7_wait_previous_guest_inactive() { # $1=attempt label
+  local __tag="${1:-attempt}" __start __now __deadline __check_timeout
+  local __out="$RUNNER_TEMP/r7-transport-quiesce.out"
+  local __err="$RUNNER_TEMP/r7-transport-quiesce.err"
+  local __status="$RUNNER_TEMP/r7-transport-quiesce.status"
+  local __result
+  local -a __ssh=()
+  __check_timeout="$R7_TRANSPORT_VERIFY_TIMEOUT_SECONDS"
+  r7_bounded_now_ms __start
+  __deadline=$((__start + R7_TRANSPORT_QUIESCE_SECONDS * 1000))
+  while :; do
+    __ssh=()
+    vm_ssh_argv __ssh 'if [ -r /tmp/r7-diag/guest-invocation.pid ]; then pid=$(cat /tmp/r7-diag/guest-invocation.pid 2>/dev/null || true); case "$pid" in ""|*[!0-9]*) echo inactive ;; *) if [ -r "/proc/$pid/cmdline" ] && grep -aq "release-2.4-r7-diag-guest.sh" "/proc/$pid/cmdline" 2>/dev/null; then echo active; else echo inactive; fi ;; esac; else echo inactive; fi'
+    r7_bounded_capture "$__check_timeout" "$__out" "$__err" "" "$__status" "${__ssh[@]}" || true
+    __result="$(head -1 "$__out" 2>/dev/null || true)"
+    printf 'check_outcome=%s rc=%s result=%s duration_ms=%s\n' \
+      "${R7_BOUNDED_OUTCOME:-unknown}" "${R7_BOUNDED_RC:-unknown}" "${__result:-unknown}" "${R7_BOUNDED_DURATION_MS:-0}" \
+      >> "$EVIDENCE_DIR/transport-quiesce-$__tag.txt" 2>/dev/null || true
+    if [ "${R7_BOUNDED_OUTCOME:-}" = normal ] && [ "${R7_BOUNDED_RC:-1}" = 0 ] && [ "$__result" = inactive ]; then
+      log "previous guest invocation verified inactive (quiesce check $__tag)"
+      return 0
+    fi
+    if [ "${R7_BOUNDED_OUTCOME:-}" = normal ] && [ "${R7_BOUNDED_RC:-1}" = 0 ] && [ "$__result" = active ]; then
+      log "previous guest invocation still active; waiting before retry (check $__tag)"
+    else
+      log "previous guest verification unavailable (outcome=${R7_BOUNDED_OUTCOME:-unknown} rc=${R7_BOUNDED_RC:-unknown}); waiting before retry (check $__tag)"
+    fi
+    r7_bounded_now_ms __now
+    if [ "$__now" -ge "$__deadline" ]; then
+      log "previous guest invocation could not be verified inactive within ${R7_TRANSPORT_QUIESCE_SECONDS}s (last result=${__result:-unknown})"
+      return 1
+    fi
+    sleep 2
+  done
+}
 
 on_err() { vm_serial_tail || true; }
 trap on_err ERR
@@ -749,7 +796,7 @@ for attempt in $(seq 1 "$ATTEMPTS"); do
     log "re-entry: waiting for SSH after the observed mid-diagnosis reboot"
     vm_wait_ssh
   fi
-  vm_ssh 'sudo bash -s' <<RMT >"$RUNNER_TEMP/r7-diag-guest.log" 2>&1
+  cat > "$RUNNER_TEMP/r7-diag-guest-input.sh" <<RMT
 export R7_BACKEND=selinux R7_INSTALL=rpm
 export R7_ARTIFACT=/opt/uat-import/docker-helper.rpm
 export R7_ARTIFACT_SHA256="$UAT_RPM_SHA256"
@@ -816,21 +863,105 @@ export F12P19C_BASELINE_RPM_SHA256="${F12P19C_BASELINE_RPM_SHA256:-}"
 # any F12P14A dispatch even without reference mode).
 export F12_REF_MANIFEST='/tmp/r7-diag/reference-env.manifest'
 export F12_REFERENCE_ENV=$( { [ "$R7_MODE" = f12p14 ] || [ "$R7_MODE" = f12p14a ] || [ "$R7_MODE" = f12p14r3 ] || [ "$R7_MODE" = f12p15 ] || [ "$R7_MODE" = f12p17 ] || [ "$R7_MODE" = f12p17b ] || [ "$R7_MODE" = f12p18 ] || [ "$R7_MODE" = f12p19a ] || [ "$R7_MODE" = f12p19c ]; } && echo 1 || echo 0 )
-bash /tmp/r7-diag/release-2.4-r7-diag-guest.sh
+printf '%s\n' "\$\$" > /tmp/r7-diag/guest-invocation.pid
+exec bash /tmp/r7-diag/release-2.4-r7-diag-guest.sh
 RMT
-  GUEST_RC=$?
-  cat "$RUNNER_TEMP/r7-diag-guest.log"
+  guest_ssh=()
+  vm_ssh_argv guest_ssh 'sudo bash -s'
+  r7_bounded_stream "$R7_GUEST_TIMEOUT_SECONDS" "$RUNNER_TEMP/r7-diag-guest.log" \
+    "$RUNNER_TEMP/r7-diag-guest-input.sh" "$RUNNER_TEMP/r7-diag-guest.status" \
+    "${guest_ssh[@]}" || true
+  GUEST_RC="${R7_BOUNDED_RC:-125}"
+  GUEST_OUTCOME="${R7_BOUNDED_OUTCOME:-unknown}"
+  GUEST_DURATION_MS="${R7_BOUNDED_DURATION_MS:-0}"
+  cp "$RUNNER_TEMP/r7-diag-guest.status" "$EVIDENCE_DIR/guest-attempt$attempt.status.txt" 2>/dev/null || true
 
   # Per-attempt evidence files: each attempt's console log and evidence
   # tarball is preserved under its own suffix (a later attempt never
-  # overwrites an earlier attempt's captured evidence).
+  # overwrites an earlier attempt's captured evidence). Evidence collection
+  # is bounded and retains any partial stream; it never inherits the guest
+  # command's exit status.
   log "collect guest evidence (survives the verdict; attempt $attempt)"
   mkdir -p "$EVIDENCE_DIR"
   cp "$RUNNER_TEMP/r7-diag-guest.log" "$EVIDENCE_DIR/guest-attempt$attempt.log"
-  if vm_ssh "test -d '$GUEST_EVIDENCE_DIR'" 2>/dev/null; then
-    vm_ssh "tar -C '$GUEST_EVIDENCE_DIR' -czf - ." > "$EVIDENCE_DIR/guest-evidence-attempt$attempt.tar.gz" || true
-    mkdir -p "$EVIDENCE_DIR/guest-attempt$attempt"
-    tar -xzf "$EVIDENCE_DIR/guest-evidence-attempt$attempt.tar.gz" -C "$EVIDENCE_DIR/guest-attempt$attempt" 2>/dev/null || true
+  EVIDENCE_OUTCOME=ok
+  EVIDENCE_TIMEOUT=0
+  ev_ssh=()
+  vm_ssh_argv ev_ssh "test -d '$GUEST_EVIDENCE_DIR'"
+  r7_bounded_capture "$R7_EVIDENCE_TIMEOUT_SECONDS" "$RUNNER_TEMP/ev-test.out" \
+    "$RUNNER_TEMP/ev-test.err" "" "$RUNNER_TEMP/ev-test.status" "${ev_ssh[@]}" || true
+  EVIDENCE_TEST_RC="${R7_BOUNDED_RC:-125}"
+  if [ "${R7_BOUNDED_TIMEOUT:-0}" = 1 ]; then
+    EVIDENCE_OUTCOME=timeout; EVIDENCE_TIMEOUT=1
+  elif [ "$EVIDENCE_TEST_RC" = 0 ]; then
+    ev_ssh=()
+    vm_ssh_argv ev_ssh "tar -C '$GUEST_EVIDENCE_DIR' -czf - ."
+    r7_bounded_capture "$R7_EVIDENCE_TIMEOUT_SECONDS" "$EVIDENCE_DIR/guest-evidence-attempt$attempt.tar.gz" \
+      "$RUNNER_TEMP/ev-tar-attempt$attempt.err" "" "$RUNNER_TEMP/ev-tar-attempt$attempt.status" "${ev_ssh[@]}" || true
+    if [ "${R7_BOUNDED_TIMEOUT:-0}" = 1 ]; then
+      EVIDENCE_OUTCOME=timeout; EVIDENCE_TIMEOUT=1
+    elif [ "${R7_BOUNDED_RC:-125}" = 255 ]; then
+      EVIDENCE_OUTCOME=transport-failure
+    elif [ "${R7_BOUNDED_RC:-125}" != 0 ]; then
+      EVIDENCE_OUTCOME=failure
+    else
+      mkdir -p "$EVIDENCE_DIR/guest-attempt$attempt"
+      tar -xzf "$EVIDENCE_DIR/guest-evidence-attempt$attempt.tar.gz" -C "$EVIDENCE_DIR/guest-attempt$attempt" 2>/dev/null || true
+    fi
+  elif [ "$EVIDENCE_TEST_RC" = 255 ]; then
+    EVIDENCE_OUTCOME=transport-failure
+  fi
+  cp "$RUNNER_TEMP/ev-test.status" "$EVIDENCE_DIR/evidence-test-attempt$attempt.status.txt" 2>/dev/null || true
+  if [ -f "$RUNNER_TEMP/ev-tar-attempt$attempt.status" ]; then
+    cp "$RUNNER_TEMP/ev-tar-attempt$attempt.status" "$EVIDENCE_DIR/evidence-tar-attempt$attempt.status.txt" 2>/dev/null || true
+  fi
+  LIFECYCLE_OUTCOME=ok
+  if [ "$GUEST_OUTCOME" = timeout ]; then
+    LIFECYCLE_OUTCOME=guest-timeout
+  elif [ "$GUEST_OUTCOME" = stream-failure ]; then
+    LIFECYCLE_OUTCOME=stream-failure
+  elif [ "$GUEST_OUTCOME" = normal ] && [ "$GUEST_RC" = 255 ]; then
+    LIFECYCLE_OUTCOME=guest-transport-failure
+  fi
+  if [ "$LIFECYCLE_OUTCOME" = ok ]; then
+    if [ "$EVIDENCE_OUTCOME" = timeout ]; then LIFECYCLE_OUTCOME=evidence-timeout
+    elif [ "$EVIDENCE_OUTCOME" = transport-failure ]; then LIFECYCLE_OUTCOME=evidence-transport-failure
+    elif [ "$EVIDENCE_OUTCOME" = failure ]; then LIFECYCLE_OUTCOME=evidence-failure
+    fi
+  fi
+  printf 'guest_outcome=%s guest_rc=%s guest_duration_ms=%s evidence_outcome=%s lifecycle_outcome=%s\n' \
+    "$GUEST_OUTCOME" "$GUEST_RC" "$GUEST_DURATION_MS" "$EVIDENCE_OUTCOME" "$LIFECYCLE_OUTCOME" \
+    > "$EVIDENCE_DIR/lifecycle-attempt$attempt.txt"
+  log "attempt $attempt lifecycle outcome: guest=$GUEST_OUTCOME rc=$GUEST_RC duration_ms=$GUEST_DURATION_MS evidence=$EVIDENCE_OUTCOME"
+  if [ "$LIFECYCLE_OUTCOME" != ok ]; then
+    DECISION="$(r7_diag_retry_decision "" "$attempt" "$ATTEMPTS" "$RUNNER_TEMP/r7-diag-guest.log" "$LIFECYCLE_OUTCOME")"
+    case "$DECISION" in
+      retry-infra)
+        if [ "$LIFECYCLE_OUTCOME" = guest-transport-failure ] || [ "$LIFECYCLE_OUTCOME" = evidence-transport-failure ]; then
+          log "attempt $attempt lifecycle transport failure ($LIFECYCLE_OUTCOME); verifying the previous guest invocation is inactive before retry"
+          if ! r7_wait_previous_guest_inactive "$attempt"; then
+            log "attempt $attempt transport retry refused: previous guest invocation is active or unverifiable"
+            LIFECYCLE_FAILURE=1
+            LIFECYCLE_FAILURE_NAME="${LIFECYCLE_OUTCOME}:previous-guest-active-or-unverified"
+            VERDICT=""
+            break
+          fi
+          log "previous guest invocation verified inactive before transport retry (attempt $attempt of $ATTEMPTS)"
+        fi
+        log "attempt $attempt lifecycle transport failure ($LIFECYCLE_OUTCOME); retrying within the attempt budget (attempt $attempt of $ATTEMPTS)"
+        continue
+        ;;
+      terminate-*|fail-*)
+        log "attempt $attempt lifecycle failure ($LIFECYCLE_OUTCOME); terminating without accepting a verdict: $DECISION"
+        LIFECYCLE_FAILURE=1
+        LIFECYCLE_FAILURE_NAME="$LIFECYCLE_OUTCOME"
+        VERDICT=""
+        break
+        ;;
+      *)
+        fail "unknown lifecycle retry decision '$DECISION' for $LIFECYCLE_OUTCOME"
+        ;;
+    esac
   fi
 
   if [ "$R7_MODE" = "mcs-audit" ]; then
@@ -1263,6 +1394,9 @@ RMT
   fi
 done
 set -e
+if [ "${LIFECYCLE_FAILURE:-0}" = 1 ]; then
+  fail "lifecycle failure (${LIFECYCLE_FAILURE_NAME:-unknown}) terminated the round without accepting a verdict"
+fi
 
 if [ "$R7_MODE" = "f12p19a" ] || [ "$R7_MODE" = "f12p19c" ]; then
   if [ "$R7_MODE" = "f12p19c" ]; then FINAL_TAG='R7-F12P19C-VERDICT='; FINAL_NAME='F12p19c'; else FINAL_TAG='R7-F12P19A-VERDICT='; FINAL_NAME='F12p19a'; fi
