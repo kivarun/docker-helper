@@ -1153,22 +1153,33 @@ RMT
         ;;
     esac
   elif [ "$R7_MODE" = "f12p19a" ] || [ "$R7_MODE" = "f12p19c" ]; then
-    if [ "$R7_MODE" = "f12p19c" ]; then P19_VERDICT_PREFIX='R7-F12P19C-VERDICT='; P19_NAME='F12P19c'; else P19_VERDICT_PREFIX='R7-F12P19A-VERDICT='; P19_NAME='F12P19a'; fi
+    if [ "$R7_MODE" = "f12p19c" ]; then P19_VERDICT_PREFIX='R7-F12P19C-VERDICT='; P19_NAME='F12p19c'; else P19_VERDICT_PREFIX='R7-F12P19A-VERDICT='; P19_NAME='F12p19a'; fi
     VERDICT="$(grep -aoE "$P19_VERDICT_PREFIX"'(PASS|UNRESOLVED-CONFLICT|UNRESOLVED|FAILED)([^[:cntrl:]]*)' "$RUNNER_TEMP/r7-diag-guest.log" | tail -1 || true)"
-    case "$VERDICT" in
-      "$P19_VERDICT_PREFIX"PASS*|"$P19_VERDICT_PREFIX"UNRESOLVED-CONFLICT*|"$P19_VERDICT_PREFIX"UNRESOLVED*)
+    DECISION="$(r7_diag_retry_decision "$VERDICT" "$attempt" "$ATTEMPTS" "$RUNNER_TEMP/r7-diag-guest.log")"
+    case "$DECISION" in
+      complete)
         log "$P19_NAME measurement verdict: $VERDICT"
         break
         ;;
-      "$P19_VERDICT_PREFIX"FAILED*)
-        log "$P19_NAME measurement verdict: $VERDICT"
+      terminate)
+        log "$P19_NAME deterministic non-PASS verdict; terminating after evidence collection: $VERDICT"
         break
+        ;;
+      retry-infra)
+        log "$P19_NAME FAILED/verdict path with a recorded transient-infrastructure signature; retrying within the budget (attempt $attempt of $ATTEMPTS)"
+        ;;
+      terminate-script-failure)
+        log "$P19_NAME deterministic guest script failure (no verdict); terminating after evidence collection"
+        break
+        ;;
+      retry)
+        log "attempt $attempt produced no verdict (guest exit $GUEST_RC); retrying"
+        ;;
+      fail-no-verdict)
+        fail "the $P19_NAME round produced no verdict (guest exit $GUEST_RC)"
         ;;
       *)
-        if [ "$attempt" -eq "$ATTEMPTS" ]; then
-          fail "the $P19_NAME round produced no verdict (guest exit $GUEST_RC)"
-        fi
-        log "attempt $attempt produced no verdict (guest exit $GUEST_RC); retrying"
+        fail "unknown retry decision '$DECISION'"
         ;;
     esac
   elif [ "$R7_MODE" = "f12p6" ] || [ "$R7_MODE" = "f12p6a" ] || [ "$R7_MODE" = "f12p7" ] || [ "$R7_MODE" = "f12p8" ] || [ "$R7_MODE" = "f12p9" ] || [ "$R7_MODE" = "f12p10" ] || [ "$R7_MODE" = "f12p12" ] || [ "$R7_MODE" = "f12p14" ] || [ "$R7_MODE" = "f12p14a" ] || [ "$R7_MODE" = "f12p14r3" ] || [ "$R7_MODE" = "f12p15" ] || [ "$R7_MODE" = "f12p17" ] || [ "$R7_MODE" = "f12p17b" ] || [ "$R7_MODE" = "f12p18" ]; then
@@ -1254,18 +1265,21 @@ done
 set -e
 
 if [ "$R7_MODE" = "f12p19a" ] || [ "$R7_MODE" = "f12p19c" ]; then
-  if [ "$R7_MODE" = "f12p19c" ]; then FINAL_TAG='R7-F12P19C-VERDICT='; FINAL_NAME='F12p19c'; else FINAL_TAG='R7-F12P19A-VERDICT='; FINAL_NAME='F12P19a'; fi
+  if [ "$R7_MODE" = "f12p19c" ]; then FINAL_TAG='R7-F12P19C-VERDICT='; FINAL_NAME='F12p19c'; else FINAL_TAG='R7-F12P19A-VERDICT='; FINAL_NAME='F12p19a'; fi
   FINAL_VERDICT="$(grep -aoE "$FINAL_TAG"'(PASS|UNRESOLVED-CONFLICT|UNRESOLVED|FAILED)([^[:cntrl:]]*)' "$RUNNER_TEMP/r7-diag-guest.log" | tail -1 || true)"
-  case "$FINAL_VERDICT" in
-    "$FINAL_TAG"PASS*|"$FINAL_TAG"UNRESOLVED-CONFLICT*|"$FINAL_TAG"UNRESOLVED*)
-      log "$FINAL_NAME round complete: $FINAL_VERDICT"
-      ;;
-    "$FINAL_TAG"FAILED*)
-      log "$FINAL_NAME round negative diagnostic: $FINAL_VERDICT"
+  if [ -z "$FINAL_VERDICT" ]; then
+    fail "the $FINAL_NAME round produced no machine verdict"
+  fi
+  case "$(r7_diag_final_exit "$FINAL_VERDICT")" in
+    fail)
+      log "$FINAL_NAME round non-PASS verdict; failing the job conclusion: $FINAL_VERDICT"
       exit 1
       ;;
+    ok)
+      log "$FINAL_NAME round complete: $FINAL_VERDICT"
+      ;;
     *)
-      fail "the $FINAL_NAME round produced no machine verdict"
+      fail "unknown final exit classification for the $FINAL_NAME round"
       ;;
   esac
 fi
@@ -1278,15 +1292,15 @@ fi
 # negative diagnostic in a green job conclusion.)
 if [ "$R7_MODE" = "f12p6" ] || [ "$R7_MODE" = "f12p6a" ] || [ "$R7_MODE" = "f12p7" ] || [ "$R7_MODE" = "f12p8" ] || [ "$R7_MODE" = "f12p9" ] || [ "$R7_MODE" = "f12p10" ] || [ "$R7_MODE" = "f12p12" ] || [ "$R7_MODE" = "f12p14" ] || [ "$R7_MODE" = "f12p14a" ] || [ "$R7_MODE" = "f12p14r3" ] || [ "$R7_MODE" = "f12p15" ] || [ "$R7_MODE" = "f12p17" ] || [ "$R7_MODE" = "f12p17b" ] || [ "$R7_MODE" = "f12p18" ]; then
   FINAL_VERDICT="$(grep -aoE 'R7-F12P(6|6A|7|8|9|10|12|14|14A|14R3|15|17B|17)-VERDICT=.*|R7-F12P18-VERDICT=.*' "$RUNNER_TEMP/r7-diag-guest.log" | tail -1 || true)"
+  if [ -z "$FINAL_VERDICT" ]; then
+    fail "the F12 round produced no machine verdict"
+  fi
   case "$(r7_diag_final_exit "$FINAL_VERDICT")" in
     fail)
       log "F12 round verdict is a negative diagnostic; failing the job conclusion: $FINAL_VERDICT"
       exit 1
       ;;
     ok)
-      if [ -z "$FINAL_VERDICT" ]; then
-        fail "the F12 round produced no machine verdict"
-      fi
       log "F12 round verdict: $FINAL_VERDICT"
       ;;
   esac

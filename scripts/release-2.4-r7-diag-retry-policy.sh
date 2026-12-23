@@ -76,10 +76,18 @@ r7_diag_retry_decision() { # $1=verdict-line $2=attempt $3=attempts [$4=guest-co
       ;;
     *"-VERDICT=FAILED"*)
       if [ $# -ge 4 ] && [ -f "$4" ] \
-        && grep -aq 'failed to resolve source metadata for docker.io/' "$4" 2>/dev/null; then
+        && grep -aqE 'failed to resolve source metadata for docker.io/|R7-F12-REGISTRY-UNREACHABLE' "$4" 2>/dev/null; then
         printf 'retry-infra\n'
         return
       fi
+      printf 'terminate\n'
+      return
+      ;;
+    *"-VERDICT=UNRESOLVED-CONFLICT"*)
+      printf 'terminate\n'
+      return
+      ;;
+    *"-VERDICT=UNRESOLVED"*)
       printf 'terminate\n'
       return
       ;;
@@ -88,11 +96,7 @@ r7_diag_retry_decision() { # $1=verdict-line $2=attempt $3=attempts [$4=guest-co
     # The F12-P17b authorization/architecture conflict is a deterministic
     # stop-gate refusal: never retry the same boot against the same
     # unauthorized or mismatched authority inventory.
-    if tail -n 60 "$4" 2>/dev/null | grep -aq 'R7-F12P17B-CONFLICT'; then
-      printf 'terminate\n'
-      return
-    fi
-    if tail -n 60 "$4" 2>/dev/null | grep -aq 'R7-F12P18-CONFLICT'; then
+    if tail -n 200 "$4" 2>/dev/null | grep -aqE 'R7-F12P17B-CONFLICT|R7-F12P18-CONFLICT|R7-F12P19A-CONFLICT|R7-F12P19C-CONFLICT'; then
       printf 'terminate\n'
       return
     fi
@@ -101,11 +105,11 @@ r7_diag_retry_decision() { # $1=verdict-line $2=attempt $3=attempts [$4=guest-co
     # non-retryable even though the
     # console also ends on the guest's fail() terminal, and the
     # repository outage is retryable for the same reason.
-    if tail -n 60 "$4" 2>/dev/null | grep -aq 'R7-F12P14A-ENVIRONMENT-REJECTED'; then
+    if tail -n 200 "$4" 2>/dev/null | grep -aq 'R7-F12P14A-ENVIRONMENT-REJECTED'; then
       printf 'terminate\n'
       return
     fi
-    if tail -n 60 "$4" 2>/dev/null | grep -aq 'R7-F12P14A-ENVIRONMENT-UNREACHABLE-REPO'; then
+    if tail -n 200 "$4" 2>/dev/null | grep -aq 'R7-F12P14A-ENVIRONMENT-UNREACHABLE-REPO'; then
       printf 'retry-infra\n'
       return
     fi
@@ -113,7 +117,7 @@ r7_diag_retry_decision() { # $1=verdict-line $2=attempt $3=attempts [$4=guest-co
     # image prewarm/pull paths fail() after their own bounded retries
     # when the registry is unreachable — transient infrastructure,
     # not a deterministic script failure
-    if tail -n 60 "$4" 2>/dev/null | grep -aq 'R7-F12-REGISTRY-UNREACHABLE'; then
+    if tail -n 200 "$4" 2>/dev/null | grep -aq 'R7-F12-REGISTRY-UNREACHABLE'; then
       printf 'retry-infra\n'
       return
     fi
@@ -123,7 +127,7 @@ r7_diag_retry_decision() { # $1=verdict-line $2=attempt $3=attempts [$4=guest-co
     # very last line. A killed boot still ends mid-stream without one.
     # The terminal shape ([release-...]) is orchestrator-owned and does
     # not occur in the serial console stream.
-    if tail -n 60 "$4" 2>/dev/null | grep -aqE '\] FAILED: |\] ERR rc=' 2>/dev/null; then
+    if tail -n 200 "$4" 2>/dev/null | grep -aqE '\] FAILED: |\] ERR rc=' 2>/dev/null; then
       printf 'terminate-script-failure\n'
       return
     fi
@@ -137,11 +141,11 @@ r7_diag_retry_decision() { # $1=verdict-line $2=attempt $3=attempts [$4=guest-co
 
 r7_diag_final_exit() { # $1=verdict-line -> fail|ok (the job conclusion owner)
   case "$1" in
-    *"-VERDICT=FAILED"*)
-      printf 'fail\n'
+    *"-VERDICT=PASS"*)
+      printf 'ok\n'
       ;;
     *)
-      printf 'ok\n'
+      printf 'fail\n'
       ;;
   esac
 }

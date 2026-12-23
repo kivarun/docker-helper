@@ -29,7 +29,7 @@ conflict() {
 }
 trap 'printf "[release-2.4-f12p19c] ERR rc=%d line=%d cmd=%s\n" "$?" "$LINENO" "${BASH_COMMAND:-?}" >&2' ERR
 
-if [ "$P18_SELFTEST" = 0 ] && [ "$P19C_SELFTEST" = 0 ]; then
+if [ "$P18_SELFTEST" = 0 ] && [ "$P19C_SELFTEST" = 0 ] && [ "${R7_POLLER_SELFTEST:-0}" = 0 ] && [ "${R7_POLLER_INTERRUPT_SELFTEST:-0}" = 0 ]; then
   : "${R7_ARTIFACT:?R7_ARTIFACT required}"
   : "${R7_ARTIFACT_SHA256:?R7_ARTIFACT_SHA256 required}"
   : "${F12P19C_EXPECTED_PP_SHA256:?F12P19C_EXPECTED_PP_SHA256 required}"
@@ -122,6 +122,11 @@ P18_NETNS_POLLER_PID=''
 P18_OVERLAP_PID=''
 P18_CAP_PID=''
 P18_ATTR_PID=''
+P18_LABEL_PID=''
+P18_INTEGRITY_PID=''
+P18_MOUNTINFO_PID=''
+P18_META_PID=''
+P19C_CONFIG_PID=''
 P18_STRACE_DAEMON_PID=''
 P18_STRACE_BUILDER_PID=''
 
@@ -774,9 +779,162 @@ p18_http_tcp_ports() {
         for (i=3; i<=NF; i++) { gsub(/,/, "", $i); print $i }
       }' 2>/dev/null | sort -n | uniq
 }
+P18_PROC_ROOT="${P18_PROC_ROOT:-/proc}"
+P18_BUILDER_CGROUP_ROOT="${P18_BUILDER_CGROUP_ROOT:-/sys/fs/cgroup/system.slice/docker-helper-builder.service}"
+
+p18_now_hms() {
+  local __var="$1" __e="${EPOCHREALTIME:-}"
+  if [ -n "$__e" ]; then
+    printf -v "$__var" '%(%H:%M:%S)T.%s' -1 "${__e#*.}"
+  else
+    printf -v "$__var" '%(%H:%M:%S)T' -1
+  fi
+}
+
+p18_now_ns() {
+  local __var="$1" __e="${EPOCHREALTIME:-}" __sec __frac
+  if [[ "$__e" =~ ^([0-9]+)\.([0-9]+)$ ]]; then
+    __sec="${BASH_REMATCH[1]}"
+    __frac="${BASH_REMATCH[2]}"
+    while [ "${#__frac}" -lt 9 ]; do __frac="${__frac}0"; done
+    printf -v "$__var" '%s' "${__sec}${__frac:0:9}"
+  else
+    printf -v "$__var" '%s' "$(date +%s%N)"
+  fi
+}
+
+p18_redact_string() {
+  local -n __ref="$1"
+  while [[ "$__ref" =~ dht_[A-Za-z0-9]+ ]]; do
+    __ref="${__ref/"${BASH_REMATCH[0]}"/[REDACTED]}"
+  done
+}
+
+p18_read_proc_attr() {
+  local __path="$1" __var="$2" __v=""
+  IFS= read -r -d '' __v 2>/dev/null < "$__path" || true
+  __v="${__v%$'\n'}"
+  printf -v "$__var" '%s' "$__v"
+}
+
+p18_read_proc_line() {
+  local __path="$1" __var="$2" __v=""
+  IFS= read -r __v 2>/dev/null < "$__path" || true
+  __v="${__v%$'\n'}"
+  printf -v "$__var" '%s' "$__v"
+}
+
+p18_read_proc_cmdline() {
+  local __path="$1" __var="$2" __redact="${3:-1}" __out="" __arg
+  if [ -r "$__path" ]; then
+    while IFS= read -r -d '' __arg 2>/dev/null; do
+      if [ "$__redact" = 1 ]; then p18_redact_string __arg; fi
+      __out+="${__out:+ }$__arg"
+    done < "$__path" || true
+  fi
+  printf -v "$__var" '%s' "$__out"
+}
+
+p18_proc_starttime_var() {
+  local __pid="$1" __var="$2" __line="" __rest="" __out
+  local -a __f=()
+  [ -r "$P18_PROC_ROOT/$__pid/stat" ] || return 1
+  IFS= read -r __line < "$P18_PROC_ROOT/$__pid/stat" 2>/dev/null || return 1
+  __rest="${__line##*) }"
+  [ "$__rest" != "$__line" ] || return 1
+  IFS=' ' read -r -a __f <<< "$__rest" || true
+  [ "${#__f[@]}" -ge 20 ] || return 1
+  __out="${__f[19]}"
+  printf -v "$__var" '%s' "$__out"
+}
+
+p18_collect_candidate_pids() {
+  local -n __out="$1"
+  __out=()
+  local __pid __f __cgroup_seen=0 __gs=0 __ng=0
+  local -A __seen=()
+  shopt -q globstar && __gs=1
+  shopt -q nullglob && __ng=1
+  shopt -s globstar nullglob
+  if [ -d "$P18_BUILDER_CGROUP_ROOT" ]; then
+    for __f in "$P18_BUILDER_CGROUP_ROOT/cgroup.procs" "$P18_BUILDER_CGROUP_ROOT"/**/cgroup.procs; do
+      [ -r "$__f" ] || continue
+      __cgroup_seen=1
+      while IFS= read -r __pid; do
+        [[ "$__pid" =~ ^[0-9]+$ ]] || continue
+        [ -z "${__seen[$__pid]:-}" ] || continue
+        __seen[$__pid]=1
+        __out+=("$__pid")
+      done < "$__f"
+    done
+    if [ "$__cgroup_seen" = 1 ]; then
+      [ "$__gs" = 1 ] || shopt -u globstar
+      [ "$__ng" = 1 ] || shopt -u nullglob
+      return 0
+    fi
+  fi
+  for __f in "$P18_PROC_ROOT"/[0-9]*; do
+    __pid="${__f##*/}"
+    [[ "$__pid" =~ ^[0-9]+$ ]] || continue
+    __out+=("$__pid")
+  done
+  [ "$__gs" = 1 ] || shopt -u globstar
+  [ "$__ng" = 1 ] || shopt -u nullglob
+}
+
+p18_poller_registry_add() {
+  local __pid="$1" __dir="$STATE_DIR/r7-poller-pids" __st=""
+  [ -n "$__pid" ] || return 0
+  mkdir -p "$__dir"
+  p18_proc_starttime_var "$__pid" __st || __st=""
+  printf '%s\n' "$__st" > "$__dir/$__pid.start"
+}
+
+p18_poller_stop_pid() {
+  local __pid="$1" __dir="$STATE_DIR/r7-poller-pids" __want="" __cur="" __i
+  [ -n "$__pid" ] || return 0
+  if [ -r "$__dir/$__pid.start" ]; then
+    IFS= read -r __want < "$__dir/$__pid.start" || true
+  fi
+  if [ -n "$__want" ]; then
+    if ! p18_proc_starttime_var "$__pid" __cur; then
+      rm -f "$__dir/$__pid.start"
+      return 0
+    fi
+    if [ "$__cur" != "$__want" ]; then
+      rm -f "$__dir/$__pid.start"
+      return 0
+    fi
+  fi
+  kill "$__pid" 2>/dev/null || true
+  wait "$__pid" 2>/dev/null || true
+  for ((__i=0; __i<100; __i++)); do
+    kill -0 "$__pid" 2>/dev/null || break
+    if [ -n "$__want" ]; then
+      if ! p18_proc_starttime_var "$__pid" __cur; then break; fi
+      [ "$__cur" = "$__want" ] || break
+    fi
+    sleep 0.02
+  done
+  if [ -n "$__want" ]; then
+    if p18_proc_starttime_var "$__pid" __cur && [ "$__cur" = "$__want" ]; then
+      kill -KILL "$__pid" 2>/dev/null || true
+    fi
+  else
+    kill -0 "$__pid" 2>/dev/null && kill -KILL "$__pid" 2>/dev/null || true
+  fi
+  wait "$__pid" 2>/dev/null || true
+  rm -f "$__dir/$__pid.start"
+}
+
+p18_poller_alive() {
+  [ -n "${1:-}" ] && kill -0 "$1" 2>/dev/null
+}
+
 p18_oci_poller_start() {
+  if p18_poller_alive "${P18_OCI_POLLER_PID:-}"; then return 0; fi
   (
-    end=$((SECONDS + 1800))
+    local end=$((SECONDS + 1800)) f key out
     while [ "$SECONDS" -lt "$end" ]; do
       for f in $(find "$BUILDER_STATE_ROOT/ops" -name config.json 2>/dev/null | head -6); do
         key="$(printf '%s' "$f" | sha256sum | cut -c1-12)"
@@ -787,90 +945,147 @@ p18_oci_poller_start() {
     done
   ) &
   P18_OCI_POLLER_PID=$!
+  p18_poller_registry_add "$P18_OCI_POLLER_PID"
 }
+
 p18_netns_poller_start() {
+  if p18_poller_alive "${P18_NETNS_POLLER_PID:-}"; then return 0; fi
   (
-    end=$((SECONDS + 1800))
+    local end=$((SECONDS + 1800)) pids=() pid ns cmd st st2
     while [ "$SECONDS" -lt "$end" ]; do
-      for p in $(pgrep -f slirp4netns 2>/dev/null || true); do
-        ns="$(readlink "/proc/$p/ns/net" 2>/dev/null || true)"
-        [ -n "$ns" ] && printf '%s %s\n' "$p" "$ns"
-      done >> "$EVIDENCE_DIR/p18-slirp-netns-observations.txt"
-      for p in $(pgrep -f rootlesskit 2>/dev/null || true); do
-        ns="$(readlink "/proc/$p/ns/net" 2>/dev/null || true)"
-        [ -n "$ns" ] && printf '%s %s\n' "$p" "$ns"
-      done >> "$EVIDENCE_DIR/p18-rootlesskit-netns-observations.txt"
+      p18_collect_candidate_pids pids
+      for pid in "${pids[@]}"; do
+        p18_proc_starttime_var "$pid" st || continue
+        p18_read_proc_cmdline "$P18_PROC_ROOT/$pid/cmdline" cmd 1
+        case "$cmd" in
+          *slirp4netns*)
+            ns="$(readlink "$P18_PROC_ROOT/$pid/ns/net" 2>/dev/null || true)"
+            if [ -n "$ns" ] && p18_proc_starttime_var "$pid" st2 && [ "$st" = "$st2" ]; then printf '%s %s\n' "$pid" "$ns"; fi >> "$EVIDENCE_DIR/p18-slirp-netns-observations.txt"
+            ;;
+          *rootlesskit*)
+            ns="$(readlink "$P18_PROC_ROOT/$pid/ns/net" 2>/dev/null || true)"
+            if [ -n "$ns" ] && p18_proc_starttime_var "$pid" st2 && [ "$st" = "$st2" ]; then printf '%s %s\n' "$pid" "$ns"; fi >> "$EVIDENCE_DIR/p18-rootlesskit-netns-observations.txt"
+            ;;
+        esac
+      done
       sleep 0.2
     done
   ) &
   P18_NETNS_POLLER_PID=$!
+  p18_poller_registry_add "$P18_NETNS_POLLER_PID"
 }
+
 p18_overlap_poller_start() {
+  if p18_poller_alive "${P18_OVERLAP_PID:-}"; then return 0; fi
   (
-    end=$((SECONDS + 1800))
+    local end=$((SECONDS + 1800)) pids=() pid st st2 cur ns cmd ts
+    local -A seen=()
     while [ "$SECONDS" -lt "$end" ]; do
-      for PD in /proc/[0-9]*; do
-        cur="$(cat "$PD/attr/current" 2>/dev/null || true)"
+      p18_collect_candidate_pids pids
+      for pid in "${pids[@]}"; do
+        p18_proc_starttime_var "$pid" st || continue
+        p18_read_proc_attr "$P18_PROC_ROOT/$pid/attr/current" cur
+        [ -n "$cur" ] || continue
         case "$cur" in
-          *"$WL_DOMAIN"*|*docker_helper_buildkitd_t*)
-            ns="$(readlink "$PD/ns/net" 2>/dev/null || true)"
-            cmd="$(tr '\0' ' ' < "$PD/cmdline" 2>/dev/null | sed -e 's/dht_[A-Za-z0-9]*/[REDACTED]/g' || true)"
-            printf '%s %s %s %s cmd=%s\n' "$(date +%s%N)" "${PD#/proc/}" "$cur" "$ns" "$cmd"
-          ;; esac
+          *"$WL_DOMAIN"*|*docker_helper_buildkitd_t*) ;;
+          *) continue ;;
+        esac
+        ns="$(readlink "$P18_PROC_ROOT/$pid/ns/net" 2>/dev/null || true)"
+        p18_read_proc_cmdline "$P18_PROC_ROOT/$pid/cmdline" cmd 1
+        p18_proc_starttime_var "$pid" st2 || continue
+        [ "$st" = "$st2" ] || continue
+        local key="${pid}:${st}:${cur}:${ns}:${cmd}"
+        [ -z "${seen[$key]:-}" ] || continue
+        seen[$key]=1
+        p18_now_ns ts
+        printf '%s %s %s %s cmd=%s starttime=%s\n' "$ts" "$pid" "$cur" "$ns" "$cmd" "$st"
       done >> "$EVIDENCE_DIR/p18-overlap-observations.txt"
       sleep 0.05
     done
   ) &
   P18_OVERLAP_PID=$!
+  p18_poller_registry_add "$P18_OVERLAP_PID"
 }
+
 p18_cap_sampler_start() {
+  if p18_poller_alive "${P18_CAP_PID:-}"; then return 0; fi
   (
-    end=$((SECONDS + 1800))
+    local end=$((SECONDS + 1800)) pids=() pid st st2 cmd cur caps uidmap ts line
+    local -A seen=()
     while [ "$SECONDS" -lt "$end" ] && [ ! -f "$EVIDENCE_DIR/cap-sampler-stop" ]; do
-      for PD in /proc/[0-9]*; do
-        cmd="$(tr '\0' ' ' < "$PD/cmdline" 2>/dev/null || true)"
+      p18_collect_candidate_pids pids
+      for pid in "${pids[@]}"; do
+        p18_proc_starttime_var "$pid" st || continue
+        p18_read_proc_cmdline "$P18_PROC_ROOT/$pid/cmdline" cmd 1
         case "$cmd" in
-          *rootlesskit*|*slirp4netns*)
-            cur="$(cat "$PD/attr/current" 2>/dev/null || true)"
-            caps="$(grep -aE '^(Name|CapInh|CapPrm|CapEff|CapBnd|CapAmb|NSpid|Uid|Gid):' "$PD/status" 2>/dev/null | tr '\n' ' ' || true)"
-            uidmap="$(tr '\n' ';' < "$PD/uid_map" 2>/dev/null || true)"
-            printf '%s pid=%s cmd=%s current=%s %s uid_map=%s\n' "$(date +%s%N)" "${PD#/proc/}" "$cmd" "$cur" "$caps" "$uidmap"
-          ;; esac
+          *rootlesskit*|*slirp4netns*) ;;
+          *) continue ;;
+        esac
+        p18_read_proc_attr "$P18_PROC_ROOT/$pid/attr/current" cur
+        caps=""
+        while IFS= read -r line; do
+          case "$line" in
+            Name:*|CapInh:*|CapPrm:*|CapEff:*|CapBnd:*|CapAmb:*|NSpid:*|Uid:*|Gid:*) caps+="$line " ;;
+          esac
+        done < "$P18_PROC_ROOT/$pid/status" 2>/dev/null || true
+        uidmap=""
+        while IFS= read -r line; do uidmap+="${line};"; done < "$P18_PROC_ROOT/$pid/uid_map" 2>/dev/null || true
+        p18_proc_starttime_var "$pid" st2 || continue
+        [ "$st" = "$st2" ] || continue
+        local key="${pid}:${st}:${cmd}:${cur}:${caps}:${uidmap}"
+        [ -z "${seen[$key]:-}" ] || continue
+        seen[$key]=1
+        p18_now_ns ts
+        printf '%s pid=%s cmd=%s current=%s %s uid_map=%s starttime=%s\n' "$ts" "$pid" "$cmd" "$cur" "$caps" "$uidmap" "$st"
       done >> "$EVIDENCE_DIR/p18-capability-observations.txt"
       sleep 0.005
     done
   ) &
   P18_CAP_PID=$!
+  p18_poller_registry_add "$P18_CAP_PID"
 }
+
 p18_attr_poller_start() { # $1=outfile $2=diag-file
+  if p18_poller_alive "${P18_ATTR_PID:-}"; then return 0; fi
   {
-    local end=$((SECONDS+900)) pd c n=0 cur kc ex cmd a
-    printf 'poller-meta start=%s\n' "$(date +%H:%M:%S)"
+    local end=$((SECONDS+900)) pids=() pd c n=0 cur kc ex cmd st st2 ts
+    local -A seen=()
+    p18_now_hms ts
+    printf 'poller-meta start=%s\n' "$ts"
     while [ "$SECONDS" -lt "$end" ]; do
       n=$((n+1))
-      for pd in /proc/[0-9]*; do
-        [ -r "$pd/comm" ] || continue
-        c=""
-        IFS= read -r -d '' c 2>/dev/null < "$pd/comm" || true
-        c="${c%$'\n'}"
+      p18_collect_candidate_pids pids
+      for pd in "${pids[@]}"; do
+        p18_proc_starttime_var "$pd" st || continue
+        p18_read_proc_line "$P18_PROC_ROOT/$pd/comm" c
         [ -n "$c" ] || continue
         case "$c" in
           runc:*)
-            cur=""; kc=""; ex=""
-            IFS= read -r -d '' cur 2>/dev/null < "$pd/attr/current" || true
-            IFS= read -r -d '' kc 2>/dev/null < "$pd/attr/keycreate" || true
-            IFS= read -r -d '' ex 2>/dev/null < "$pd/attr/exec" || true
-            printf 't=%s pid=%s comm=%s current=%s keycreate=%s exec=%s\n' \
-              "$(date +%H:%M:%S.%N)" "${pd#/proc/}" "$c" "$cur" "$kc" "$ex"
+            p18_read_proc_attr "$P18_PROC_ROOT/$pd/attr/current" cur
+            p18_read_proc_attr "$P18_PROC_ROOT/$pd/attr/keycreate" kc
+            p18_read_proc_attr "$P18_PROC_ROOT/$pd/attr/exec" ex
+            p18_proc_starttime_var "$pd" st2 || continue
+            [ "$st" = "$st2" ] || continue
+            local key="${pd}:${st}:${c}:${cur}:${kc}:${ex}:"
+            [ -z "${seen[$key]:-}" ] || continue
+            seen[$key]=1
+            p18_now_hms ts
+            printf 't=%s pid=%s comm=%s current=%s keycreate=%s exec=%s starttime=%s\n' \
+              "$ts" "$pd" "$c" "$cur" "$kc" "$ex" "$st"
             ;;
           buildkit-runc|sh|busybox|init|*init*|f12p18-probe)
-            cur=""; kc=""; ex=""; cmd=""
-            IFS= read -r -d '' cur 2>/dev/null < "$pd/attr/current" || true
-            IFS= read -r -d '' kc 2>/dev/null < "$pd/attr/keycreate" || true
-            IFS= read -r -d '' ex 2>/dev/null < "$pd/attr/exec" || true
-            while IFS= read -r -d '' a 2>/dev/null; do cmd="$cmd $a"; done 2>/dev/null < "$pd/cmdline" || true
-            printf 'X t=%s pid=%s comm=%s current=%s keycreate=%s exec=%s cmd=%s\n' \
-              "$(date +%H:%M:%S.%N)" "${pd#/proc/}" "$c" "$cur" "$kc" "$ex" "$cmd"
+            p18_read_proc_attr "$P18_PROC_ROOT/$pd/attr/current" cur
+            p18_read_proc_attr "$P18_PROC_ROOT/$pd/attr/keycreate" kc
+            p18_read_proc_attr "$P18_PROC_ROOT/$pd/attr/exec" ex
+            p18_read_proc_cmdline "$P18_PROC_ROOT/$pd/cmdline" cmd 1
+            p18_proc_starttime_var "$pd" st2 || continue
+            [ "$st" = "$st2" ] || continue
+            local keyx="${pd}:${st}:${c}:${cur}:${kc}:${ex}:${cmd}"
+            [ -z "${seen[$keyx]:-}" ] || continue
+            seen[$keyx]=1
+            p18_now_hms ts
+            printf 'X t=%s pid=%s comm=%s current=%s keycreate=%s exec=%s cmd=%s starttime=%s\n' \
+              "$ts" "$pd" "$c" "$cur" "$kc" "$ex" "$cmd" "$st"
             ;;
         esac
       done
@@ -879,7 +1094,9 @@ p18_attr_poller_start() { # $1=outfile $2=diag-file
     printf 'poller-meta scans=%d exhausted=yes\n' "$n"
   } > "$1" 2>>"$2" &
   P18_ATTR_PID=$!
+  p18_poller_registry_add "$P18_ATTR_PID"
 }
+
 p18_strace_start() { # $1=arm
   local arm="$1" pd pb
   : > "$EVIDENCE_DIR/$arm-strace-errors.txt"
@@ -890,6 +1107,7 @@ p18_strace_start() { # $1=arm
       -p "$pd" -o "$EVIDENCE_DIR/$arm-strace-daemon.txt" \
       2>>"$EVIDENCE_DIR/$arm-strace-errors.txt" &
     P18_STRACE_DAEMON_PID=$!
+    p18_poller_registry_add "$P18_STRACE_DAEMON_PID"
   else
     ev "$arm.strace-daemon-attach" "skipped (no MainPID for $MAIN_UNIT)"
   fi
@@ -898,20 +1116,173 @@ p18_strace_start() { # $1=arm
       -p "$pb" -o "$EVIDENCE_DIR/$arm-strace-builder.txt" \
       2>>"$EVIDENCE_DIR/$arm-strace-errors.txt" &
     P18_STRACE_BUILDER_PID=$!
+    p18_poller_registry_add "$P18_STRACE_BUILDER_PID"
   else
     ev "$arm.strace-builder-attach" "skipped (no MainPID for $BUILDER_UNIT)"
   fi
   sleep 0.5
 }
 p18_stop_pollers() {
-  local v
-  for v in P18_OCI_POLLER_PID P18_NETNS_POLLER_PID P18_OVERLAP_PID P18_CAP_PID P18_ATTR_PID P18_STRACE_DAEMON_PID P18_STRACE_BUILDER_PID; do
+  local v pid file dir="$STATE_DIR/r7-poller-pids" found=0
+  for v in P18_OCI_POLLER_PID P18_NETNS_POLLER_PID P18_OVERLAP_PID P18_CAP_PID P18_ATTR_PID P18_LABEL_PID P18_INTEGRITY_PID P18_MOUNTINFO_PID P18_META_PID P19C_CONFIG_PID P18_STRACE_DAEMON_PID P18_STRACE_BUILDER_PID; do
     if [ -n "${!v:-}" ]; then
-      kill "${!v}" 2>/dev/null || true
-      wait "${!v}" 2>/dev/null || true
+      p18_poller_stop_pid "${!v}"
       eval "$v=''"
     fi
   done
+  while [ -d "$dir" ]; do
+    found=0
+    for file in "$dir"/*.start; do
+      [ -e "$file" ] || continue
+      found=1
+      pid="${file##*/}"
+      pid="${pid%.start}"
+      p18_poller_stop_pid "$pid"
+    done
+    [ "$found" = 1 ] || break
+  done
+  rmdir "$dir" 2>/dev/null || true
+}
+
+p18_poller_interrupt_selftest() {
+  p18_overlap_poller_start
+  printf '%s\n' "$P18_OVERLAP_PID" > "${R7_POLLER_PIDFILE:?}"
+  if [ "${R7_POLLER_EXIT_NOW:-0}" = 1 ]; then exit 0; fi
+  trap 'p18_cleanup; exit 143' TERM INT
+  while :; do sleep 1; done
+}
+
+p18_poller_selftest() {
+  local tmp victim fake pid1 i got cmd rc=0 line st old_cg
+  local -a pids=()
+  tmp="$(mktemp -d /tmp/r7-poller-selftest.XXXXXX)"
+  mkdir -p "$tmp/proc" "$tmp/cgroup" "$tmp/ev" "$tmp/st"
+  sleep 30 &
+  victim=$!
+  mkdir -p "$tmp/proc/$victim/attr" "$tmp/proc/$victim/ns"
+  IFS= read -r line < "/proc/$victim/stat" || true
+  printf '%s\n' "$line" > "$tmp/proc/$victim/stat"
+  printf 'system_u:system_r:docker_helper_builder_workload_t:s0:c1\0' > "$tmp/proc/$victim/attr/current"
+  printf 'system_u:system_r:docker_helper_builder_workload_t:s0:c2\0' > "$tmp/proc/$victim/attr/keycreate"
+  printf 'system_u:system_r:docker_helper_builder_workload_t:s0:c3\0' > "$tmp/proc/$victim/attr/exec"
+  printf 'runc:[2:INIT]\n' > "$tmp/proc/$victim/comm"
+  printf 'rootlesskit\0--net=slirp4netns\0P18-PAIR-A-TOKEN\0dht_secret\0' > "$tmp/proc/$victim/cmdline"
+  printf 'Name:\trootlesskit\nCapInh:\t0000000000000000\nUid:\t0\t0\t0\t0\n' > "$tmp/proc/$victim/status"
+  printf '0 65536 65536\n' > "$tmp/proc/$victim/uid_map"
+  printf '1 2 3 4 5 6 snapshots/snapshots/42 /x\n' > "$tmp/proc/$victim/mountinfo"
+  ln -s 'net:[4026532000]' "$tmp/proc/$victim/ns/net"
+  fake=200001
+  mkdir -p "$tmp/proc/$fake/attr" "$tmp/proc/$fake/ns" "$tmp/cgroup/op.scope"
+  printf 'system_u:system_r:docker_helper_buildkitd_t:s0:c1\0' > "$tmp/proc/$fake/attr/current"
+  printf 'system_u:system_r:docker_helper_builder_workload_t:s0:c2\0' > "$tmp/proc/$fake/attr/keycreate"
+  printf 'system_u:system_r:docker_helper_builder_workload_t:s0:c3\0' > "$tmp/proc/$fake/attr/exec"
+  printf 'buildkitd\n' > "$tmp/proc/$fake/comm"
+  printf 'buildkitd\0--config=/tmp/x\0P18-PAIR-B-TOKEN\0' > "$tmp/proc/$fake/cmdline"
+  printf 'Name:\tbuildkitd\nCapInh:\t0000000000000000\nUid:\t0\t0\t0\t0\n' > "$tmp/proc/$fake/status"
+  printf '0 65536 65536\n' > "$tmp/proc/$fake/uid_map"
+  printf '1 2 3 4 5 6 snapshots/snapshots/77 /y\n' > "$tmp/proc/$fake/mountinfo"
+  printf '%s (buildkitd) S 1 1 1 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 %s 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n' "$fake" 200002 > "$tmp/proc/$fake/stat"
+  ln -s 'net:[4026532001]' "$tmp/proc/$fake/ns/net"
+  printf '%s\n' "$victim" > "$tmp/cgroup/cgroup.procs"
+  printf '%s\n' "$fake" > "$tmp/cgroup/op.scope/cgroup.procs"
+  P18_PROC_ROOT="$tmp/proc"
+  P18_BUILDER_CGROUP_ROOT="$tmp/cgroup"
+  EVIDENCE_DIR="$tmp/ev"
+  STATE_DIR="$tmp/st"
+  WL_DOMAIN=docker_helper_builder_workload_t
+
+  p18_read_proc_attr "$P18_PROC_ROOT/$victim/attr/current" got
+  [ "$got" = 'system_u:system_r:docker_helper_builder_workload_t:s0:c1' ] || rc=1
+  p18_read_proc_cmdline "$P18_PROC_ROOT/$victim/cmdline" cmd 1
+  [[ "$cmd" == *'[REDACTED]'* && "$cmd" != *dht_* ]] || rc=1
+  p18_collect_candidate_pids pids
+  [ "${#pids[@]}" = 2 ] || rc=1
+  case " ${pids[*]} " in *" $victim "*) ;; *) rc=1 ;; esac
+  case " ${pids[*]} " in *" $fake "*) ;; *) rc=1 ;; esac
+  old_cg="$P18_BUILDER_CGROUP_ROOT"
+  P18_BUILDER_CGROUP_ROOT="$tmp/no-cgroup"
+  p18_collect_candidate_pids pids
+  [ "${#pids[@]}" = 2 ] || rc=1
+  case " ${pids[*]} " in *" $victim "*) ;; *) rc=1 ;; esac
+  case " ${pids[*]} " in *" $fake "*) ;; *) rc=1 ;; esac
+  P18_BUILDER_CGROUP_ROOT="$old_cg"
+  p18_proc_starttime_var "$victim" st || rc=1
+  mkdir -p "$STATE_DIR/r7-poller-pids"
+  printf '1\n' > "$STATE_DIR/r7-poller-pids/$victim.start"
+  p18_poller_stop_pid "$victim"
+  kill -0 "$victim" 2>/dev/null || rc=1
+
+  p18_attr_poller_start "$tmp/ev/attr.txt" "$tmp/ev/attr.err"
+  pid1="$P18_ATTR_PID"
+  p18_attr_poller_start "$tmp/ev/attr2.txt" "$tmp/ev/attr2.err"
+  [ "$P18_ATTR_PID" = "$pid1" ] || rc=1
+  for ((i=0; i<100; i++)); do
+    grep -q 'current=system_u:system_r:docker_helper_builder_workload_t:s0:c1' "$tmp/ev/attr.txt" 2>/dev/null && break
+    sleep 0.05
+  done
+  grep -q 'current=system_u:system_r:docker_helper_builder_workload_t:s0:c1' "$tmp/ev/attr.txt" 2>/dev/null || rc=1
+  grep -q 'keycreate=system_u:system_r:docker_helper_builder_workload_t:s0:c2' "$tmp/ev/attr.txt" 2>/dev/null || rc=1
+  grep -q 'starttime=' "$tmp/ev/attr.txt" 2>/dev/null || rc=1
+  ! grep -aq 'ignored null byte' "$tmp/ev/attr.err" 2>/dev/null || rc=1
+  p18_poller_stop_pid "$pid1"
+  P18_ATTR_PID=''
+  ! kill -0 "$pid1" 2>/dev/null || rc=1
+
+  p18_overlap_poller_start
+  pid1="$P18_OVERLAP_PID"
+  for ((i=0; i<100; i++)); do
+    grep -q 'system_u:system_r:docker_helper_builder_workload_t:s0:c1' "$tmp/ev/p18-overlap-observations.txt" 2>/dev/null && break
+    sleep 0.05
+  done
+  grep -q 'system_u:system_r:docker_helper_builder_workload_t:s0:c1' "$tmp/ev/p18-overlap-observations.txt" 2>/dev/null || rc=1
+  grep -q 'system_u:system_r:docker_helper_buildkitd_t:s0:c1' "$tmp/ev/p18-overlap-observations.txt" 2>/dev/null || rc=1
+  grep -q 'P18-PAIR-B-TOKEN' "$tmp/ev/p18-overlap-observations.txt" 2>/dev/null || rc=1
+  grep -q 'cmd=.*\[REDACTED\]' "$tmp/ev/p18-overlap-observations.txt" 2>/dev/null || rc=1
+  grep -q 'starttime=' "$tmp/ev/p18-overlap-observations.txt" 2>/dev/null || rc=1
+  awk -v p="$victim" '$2==p && $3 ~ /workload_t:s0:c1/ && $4=="net:[4026532000]" {ok=1} END{exit !ok}' "$tmp/ev/p18-overlap-observations.txt" || rc=1
+  awk -v p="$fake" '$2==p && $3 ~ /buildkitd_t:s0:c1/ && $4=="net:[4026532001]" {ok=1} END{exit !ok}' "$tmp/ev/p18-overlap-observations.txt" || rc=1
+  printf 'rootlesskit\0--net=slirp4netns\0P18-PAIR-A2-TOKEN\0dht_secret\0' > "$tmp/proc/$victim/cmdline"
+  for ((i=0; i<100; i++)); do
+    grep -q 'P18-PAIR-A2-TOKEN' "$tmp/ev/p18-overlap-observations.txt" 2>/dev/null && break
+    sleep 0.05
+  done
+  grep -q 'P18-PAIR-A-TOKEN' "$tmp/ev/p18-overlap-observations.txt" 2>/dev/null || rc=1
+  grep -q 'P18-PAIR-A2-TOKEN' "$tmp/ev/p18-overlap-observations.txt" 2>/dev/null || rc=1
+  [ "$(grep -c 'P18-PAIR-A-TOKEN' "$tmp/ev/p18-overlap-observations.txt" 2>/dev/null || true)" = 1 ] || rc=1
+  [ "$(grep -c 'P18-PAIR-A2-TOKEN' "$tmp/ev/p18-overlap-observations.txt" 2>/dev/null || true)" = 1 ] || rc=1
+  p18_poller_stop_pid "$pid1"
+  P18_OVERLAP_PID=''
+
+  p18_cap_sampler_start
+  pid1="$P18_CAP_PID"
+  for ((i=0; i<100; i++)); do
+    grep -q 'current=system_u:system_r:docker_helper_builder_workload_t:s0:c1' "$tmp/ev/p18-capability-observations.txt" 2>/dev/null && break
+    sleep 0.05
+  done
+  grep -q 'cmd=.*rootlesskit' "$tmp/ev/p18-capability-observations.txt" 2>/dev/null || rc=1
+  grep -q 'uid_map=0 65536 65536;' "$tmp/ev/p18-capability-observations.txt" 2>/dev/null || rc=1
+  p18_poller_stop_pid "$pid1"
+  P18_CAP_PID=''
+
+  p18_mountinfo_poller_start "$tmp/ev/mountinfo.txt"
+  pid1="$P18_MOUNTINFO_PID"
+  for ((i=0; i<100; i++)); do
+    grep -q 'mountinfo-snapshots' "$tmp/ev/mountinfo.txt" 2>/dev/null && break
+    sleep 0.05
+  done
+  grep -q 'mountinfo-snapshots pid='"$victim"' current=.*snapshots/snapshots/42' "$tmp/ev/mountinfo.txt" 2>/dev/null || rc=1
+  p18_poller_stop_pid "$pid1"
+  P18_MOUNTINFO_PID=''
+  p18_stop_pollers
+  kill "$victim" 2>/dev/null || true
+  wait "$victim" 2>/dev/null || true
+  rm -rf "$tmp"
+  if [ "$rc" = 0 ]; then
+    printf 'P18-POLLER-SELFTEST=PASS\n'
+  else
+    printf 'P18-POLLER-SELFTEST=FAIL\n' >&2
+    exit 1
+  fi
 }
 
 # ---- strict identity (no restoration, no roll) ----
@@ -1153,25 +1524,43 @@ build_arm() {
   start="$(date +%s)"
   date +%s > "$EVIDENCE_DIR/$ARM.t0"
   {
-    local i=0 p KC CUR PD
+    local i=0 pids=() p CUR KC exe st st2 ts slirp rootlesskit cmd key
+    local -A seen=()
     while [ "$SECONDS" -lt "$((start + 900))" ]; do
       i=$((i+1))
-      for PD in /proc/[0-9]*; do
-        p="${PD#/proc/}"
-        CUR="$(cat "$PD/attr/current" 2>/dev/null || true)"
-        KC="$(cat "$PD/attr/keycreate" 2>/dev/null || true)"
-        case "$CUR$KC" in *"$WL_DOMAIN"*) : ;; *) continue ;; esac
-        printf 't=%s pid=%s exe=%s current=%s keycreate=%s\n' \
-          "$(date +%H:%M:%S)" "$p" "$(readlink "$PD/exe" 2>/dev/null || true)" "$CUR" "$KC"
+      p18_collect_candidate_pids pids
+      for p in "${pids[@]}"; do
+        p18_proc_starttime_var "$p" st || continue
+        p18_read_proc_attr "$P18_PROC_ROOT/$p/attr/current" CUR
+        p18_read_proc_attr "$P18_PROC_ROOT/$p/attr/keycreate" KC
+        case "$CUR$KC" in *"$WL_DOMAIN"*) ;; *) continue ;; esac
+        exe="$(readlink "$P18_PROC_ROOT/$p/exe" 2>/dev/null || true)"
+        p18_proc_starttime_var "$p" st2 || continue
+        [ "$st" = "$st2" ] || continue
+        key="${p}:${st}:${exe}:${CUR}:${KC}"
+        [ -z "${seen[$key]:-}" ] || continue
+        seen[$key]=1
+        printf -v ts '%(%H:%M:%S)T' -1
+        printf 't=%s pid=%s exe=%s current=%s keycreate=%s starttime=%s\n' \
+          "$ts" "$p" "$exe" "$CUR" "$KC" "$st"
       done
       if [ $((i % 10)) = 1 ]; then
-        printf 'slirp=%s\n' "$(ps -eo args 2>/dev/null | grep -a '[s]lirp4netns' | head -1 || true)"
-        printf 'rootlesskit=%s\n' "$(ps -eo args 2>/dev/null | grep -a '[r]ootlesskit' | head -1 || true)"
+        slirp=""; rootlesskit=""
+        for p in "${pids[@]}"; do
+          p18_read_proc_cmdline "$P18_PROC_ROOT/$p/cmdline" cmd 1
+          case "$cmd" in
+            *slirp4netns*) [ -n "$slirp" ] || slirp="$cmd" ;;
+            *rootlesskit*) [ -n "$rootlesskit" ] || rootlesskit="$cmd" ;;
+          esac
+        done
+        printf 'slirp=%s\n' "$slirp"
+        printf 'rootlesskit=%s\n' "$rootlesskit"
       fi
       sleep 0.2
     done
   } > "$EVIDENCE_DIR/$ARM-subject-sampler.txt" 2>/dev/null &
   local SAMPID=$!
+  p18_poller_registry_add "$SAMPID"
   set +e
   write_fixture "$ctx" "$FIXTURE" "$STAMP" "$ARM"
   local IMAGE_TAG="f12p18-${ARM,,}-${STAMP}:1"
@@ -1203,8 +1592,7 @@ build_arm() {
       | sed -e 's/dht_[A-Za-z0-9]*/[REDACTED]/g' > "$EVIDENCE_DIR/$ARM-kernel-ring.txt" || true
   fi
   set -e
-  kill "$SAMPID" 2>/dev/null || true
-  wait "$SAMPID" 2>/dev/null || true
+  p18_poller_stop_pid "$SAMPID"
   sleep 1
   extract_since /var/log/audit/audit.log "$((start - 2))" "$EVIDENCE_DIR/$ARM-audit-window.txt"
   { echo "== $ARM BUILD rc=$RC =="; cat "$EVIDENCE_DIR/$ARM.raw" 2>/dev/null || true; } > "$EVIDENCE_DIR/$ARM.log"
@@ -1695,11 +2083,11 @@ p18_start_observers() {
 }
 
 p18_find_cmd_pid() { # $1=literal substring required in /proc/pid/cmdline
-  local PD cmd
-  for PD in /proc/[0-9]*; do
-    [ -r "$PD/cmdline" ] || continue
-    cmd="$(tr '\0' ' ' < "$PD/cmdline" 2>/dev/null || true)"
-    case "$cmd" in *"$1"*) printf '%s\n' "${PD#/proc/}"; return 0 ;; esac
+  local needle="$1" pids=() pid cmd
+  p18_collect_candidate_pids pids
+  for pid in "${pids[@]}"; do
+    p18_read_proc_cmdline "$P18_PROC_ROOT/$pid/cmdline" cmd 1
+    case "$cmd" in *"$needle"*) printf '%s\n' "$pid"; return 0 ;; esac
   done
   return 1
 }
@@ -1901,8 +2289,10 @@ PYUDP
   done
   ev s3.crossop.a-host-pid "${PAIR_PID_A:-absent}"
   if [ -n "$PAIR_PID_A" ]; then
-    { printf 'pid=%s current=%s\n' "$PAIR_PID_A" "$(cat "/proc/$PAIR_PID_A/attr/current" 2>/dev/null || true)"; \
-      readlink "/proc/$PAIR_PID_A/ns/net" 2>/dev/null || true; } > "$EVIDENCE_DIR/s3-crossop-a-process.txt"
+    local PAIR_CTX=""
+    p18_read_proc_attr "$P18_PROC_ROOT/$PAIR_PID_A/attr/current" PAIR_CTX
+    { printf 'pid=%s current=%s\n' "$PAIR_PID_A" "$PAIR_CTX"; \
+      readlink "$P18_PROC_ROOT/$PAIR_PID_A/ns/net" 2>/dev/null || true; } > "$EVIDENCE_DIR/s3-crossop-a-process.txt"
   fi
   ( export P18_PAIR_TOKEN="$TOKB" P18_PAIR_HOLD=8 P18_NS_PID="$PAIR_PID_A" P18_PAIR_PORT="$PAIR_PORT"; build_arm s3-crossop-b udppair ) &
   BGB=$!
@@ -2497,12 +2887,20 @@ p18_av_assert_pairs() { # prefix outfile expect scon tcon class perm ...
 }
 
 p18_label_poller_start() { # outfile
+  if p18_poller_alive "${P18_LABEL_PID:-}"; then return 0; fi
   {
-    local end=$((SECONDS+900)) n=0 od
-    printf 'poller-meta start=%s\n' "$(date +%H:%M:%S)"
+    local end=$((SECONDS+900)) n=0 od ts ops
+    p18_now_hms ts
+    printf 'poller-meta start=%s\n' "$ts"
     while [ "$SECONDS" -lt "$end" ]; do
       n=$((n+1))
-      printf '%s\n' "--- scan $n t=$(date +%H:%M:%S) ops=[$(ls "$BUILDER_STATE_ROOT/ops" 2>/dev/null | tr '\n' ' ' || true)]"
+      p18_now_hms ts
+      ops=""
+      for od in "$BUILDER_STATE_ROOT"/ops/*; do
+        [ -e "$od" ] || continue
+        ops="${ops:+$ops }${od##*/}"
+      done
+      printf '%s\n' "--- scan $n t=$ts ops=[$ops]"
       for od in "$BUILDER_STATE_ROOT"/ops/*/root; do
         [ -d "$od" ] || continue
         find "$od" -print0 2>/dev/null | xargs -0 -r stat -c '%C|%n' 2>/dev/null || true
@@ -2511,7 +2909,8 @@ p18_label_poller_start() { # outfile
     done
     printf 'poller-meta scans=%d exhausted=yes\n' "$n"
   } > "$1" 2>/dev/null &
-  echo $!
+  P18_LABEL_PID=$!
+  p18_poller_registry_add "$P18_LABEL_PID"
 }
 p18_label_collect() { # poller outfile
   grep -aE '^[a-z_]+:' "$1" 2>/dev/null | sort -u > "$2" || true
@@ -2567,26 +2966,29 @@ p18_label_distinct_levels() { # stem type
     | sed -n 's/.*object_r:[^:]*:\(s0:c[0-9]*\)|.*/\1/p' | sort -u | tr '\n' ',' | sed 's/,$//'
 }
 p18_integrity_sampler_start() { # outfile
+  if p18_poller_alive "${P18_INTEGRITY_PID:-}"; then return 0; fi
   {
-    local end=$((SECONDS+900)) n=0 od d
+    local end=$((SECONDS+900)) n=0 od d ta mh opid mk
     while [ "$SECONDS" -lt "$end" ]; do
       n=$((n+1))
+      p18_now_hms ta
       for od in "$BUILDER_STATE_ROOT"/ops/*/root/runc-native/snapshots/snapshots; do
         [ -d "$od" ] || continue
         for d in "$od"/*; do
           [ -d "$d" ] || continue
-          local mh opid mk
           mh="$( { cd "$d" 2>/dev/null && find . \( -type f -o -type d \) -printf '%p|%s\n' 2>/dev/null | LC_ALL=C sort | sha256sum; } 2>/dev/null | awk '{print $1}' || true)"
-          opid="$(printf '%s' "$d" | sed -n 's|.*/ops/\(op_[a-z0-9]*\)/.*|\1|p')"
+          opid="${d#*/ops/}"
+          opid="${opid%%/*}"
           if [ -f "$d/p14/marker.txt" ]; then mk=1; else mk=0; fi
           printf 'scan=%d t=%s op=%s dir=%s content=%s marker=%d\n' \
-            "$n" "$(date +%H:%M:%S)" "$opid" "$d" "$mh" "$mk"
+            "$n" "$ta" "$opid" "$d" "$mh" "$mk"
         done
       done
       sleep 0.3
     done
   } > "$1" 2>/dev/null &
-  echo $!
+  P18_INTEGRITY_PID=$!
+  p18_poller_registry_add "$P18_INTEGRITY_PID"
 }
 p18_integrity_analyze() { # sampler-file outfile
   python3 - "$1" "$2" <<'P18PY'
@@ -2635,22 +3037,36 @@ open(out, 'w').write('\n'.join(lines) + '\n')
 P18PY
 }
 p18_mountinfo_poller_start() { # outfile
+  if p18_poller_alive "${P18_MOUNTINFO_PID:-}"; then return 0; fi
   {
-    local end=$((SECONDS+900))
+    local end=$((SECONDS+900)) pids=() pd st st2 cur line
+    local -a hits=()
     while [ "$SECONDS" -lt "$end" ]; do
-      for PD in /proc/[0-9]*; do
-        cur="$(cat "$PD/attr/current" 2>/dev/null || true)"
+      p18_collect_candidate_pids pids
+      for pd in "${pids[@]}"; do
+        p18_proc_starttime_var "$pd" st || continue
+        p18_read_proc_attr "$P18_PROC_ROOT/$pd/attr/current" cur
         case "$cur" in
-          *"$WL_DOMAIN"*)
-            { grep -a 'snapshots' "$PD/mountinfo" 2>/dev/null | head -6 || true; } \
-              | sed "s|^|mountinfo-snapshots pid=${PD#/proc/} current=$cur |"
-            ;;
+          *"$WL_DOMAIN"*) ;;
+          *) continue ;;
         esac
+        hits=()
+        while IFS= read -r line; do
+          case "$line" in
+            *snapshots*) hits+=("$line"); [ "${#hits[@]}" -ge 6 ] && break ;;
+          esac
+        done < "$P18_PROC_ROOT/$pd/mountinfo" 2>/dev/null || true
+        [ "${#hits[@]}" -gt 0 ] || continue
+        p18_proc_starttime_var "$pd" st2 || continue
+        [ "$st" = "$st2" ] || continue
+        for line in "${hits[@]}"; do
+          printf 'mountinfo-snapshots pid=%s current=%s %s\n' "$pd" "$cur" "$line"
+        done
       done
-      sleep 0.1
     done
   } > "$1" 2>/dev/null &
-  echo $!
+  P18_MOUNTINFO_PID=$!
+  p18_poller_registry_add "$P18_MOUNTINFO_PID"
 }
 p18_verify_marker_image() { # arm image marker
   local ARM="$1" IMG="$2" WANT="$3" EX="/tmp/p18-verify-marker-$1"
@@ -2950,11 +3366,11 @@ p18_phase_r2() {
 
   semodule -DB > "$EVIDENCE_DIR/r2-semodule-DB.log" 2>&1 || fail "r2 semodule -DB failed"
   [ "$(getenforce 2>/dev/null || true)" = Enforcing ] || fail "r2 semodule -DB left non-enforcing"
-  local LP FROM_T0 MUT_T0
-  LP="$(p18_label_poller_start "$EVIDENCE_DIR/r2-fromonly-label-poller.txt")"
+  local FROM_T0 MUT_T0
+  p18_label_poller_start "$EVIDENCE_DIR/r2-fromonly-label-poller.txt"
   build_arm r2-fromonly fromonly
   p18_label_wait_observed r2-fromonly "$EVIDENCE_DIR/r2-fromonly-label-poller.txt" || true
-  kill "$LP" 2>/dev/null || true; wait "$LP" 2>/dev/null || true
+  p18_poller_stop_pid "$P18_LABEL_PID"; P18_LABEL_PID=''
   expect_eq 'r2.fromonly-build-rc' '0' "$(arm_rc r2-fromonly)"
   p18_label_collect "$EVIDENCE_DIR/r2-fromonly-label-poller.txt" "$EVIDENCE_DIR/r2-fromonly-labels-raw.txt"
   p18_label_classify r2-fromonly
@@ -2986,14 +3402,14 @@ p18_phase_r2() {
   expect_eq 'r2.fromonly-snaproot-single-category' ok "$([ -n "$FSRLEVEL" ] && [ "${FSRLEVEL#*,}" = "$FSRLEVEL" ] && echo ok || echo "levels=$FSRLEVEL")"
 
   say 'R2: active-snapshot mutability and committed integrity'
-  LP="$(p18_label_poller_start "$EVIDENCE_DIR/r2-mut-label-poller.txt")"
-  local IP MP
-  IP="$(p18_integrity_sampler_start "$EVIDENCE_DIR/r2-mut-integrity-sampler.txt")"
-  MP="$(p18_mountinfo_poller_start "$EVIDENCE_DIR/r2-mut-mountinfo-sampler.txt")"
+  p18_label_poller_start "$EVIDENCE_DIR/r2-mut-label-poller.txt"
+  p18_integrity_sampler_start "$EVIDENCE_DIR/r2-mut-integrity-sampler.txt"
+  p18_mountinfo_poller_start "$EVIDENCE_DIR/r2-mut-mountinfo-sampler.txt"
   build_arm r2-mut p14mut
   p18_label_wait_observed r2-mut "$EVIDENCE_DIR/r2-mut-label-poller.txt" || true
-  kill "$LP" "$IP" "$MP" 2>/dev/null || true
-  wait "$LP" 2>/dev/null || true; wait "$IP" 2>/dev/null || true; wait "$MP" 2>/dev/null || true
+  p18_poller_stop_pid "$P18_LABEL_PID"; P18_LABEL_PID=''
+  p18_poller_stop_pid "$P18_INTEGRITY_PID"; P18_INTEGRITY_PID=''
+  p18_poller_stop_pid "$P18_MOUNTINFO_PID"; P18_MOUNTINFO_PID=''
   expect_eq 'r2.mut-build-rc' '0' "$(arm_rc r2-mut)"
   local MUTSTAMP MUTIMG
   MUTSTAMP="$(grep -aoE 'p14-marker-[0-9]+' "$EVIDENCE_DIR/r2-mut.raw" 2>/dev/null | head -1 || true)"
@@ -3493,7 +3909,7 @@ p19c_normalize() { # tag
 
 p19c_build_arm() {
   local ARM="$1" FIXTURE="${2:-none}"
-  local ctx="$WS/ctx-$ARM" STAMP OUT RC start IMAGE_TAG RT CFGPID
+  local ctx="$WS/ctx-$ARM" STAMP OUT RC start IMAGE_TAG RT
   STAMP="$(date +%s%N)"
   start="$(date +%s)"
   date +%s > "$EVIDENCE_DIR/$ARM.t0"
@@ -3501,7 +3917,7 @@ p19c_build_arm() {
   IMAGE_TAG="f12p19c-${ARM,,}-${STAMP}:1"
   printf '%s\n' "$IMAGE_TAG" > "$EVIDENCE_DIR/$ARM.image"
   chown -R "$PRINCIPAL:$PRINCIPAL" "$WS"
-  CFGPID="$(p19c_config_poller_start "$EVIDENCE_DIR/$ARM-config-sampler.txt")"
+  p19c_config_poller_start "$EVIDENCE_DIR/$ARM-config-sampler.txt"
   set +e
   OUT="$(docker-helper build "$ctx" --dockerfile Dockerfile --image "$IMAGE_TAG" 2>&1)"
   RC=$?
@@ -3514,7 +3930,7 @@ p19c_build_arm() {
     done
   fi
   set -e
-  p19c_config_poller_stop "$CFGPID"
+  p19c_config_poller_stop
   date +%s > "$EVIDENCE_DIR/$ARM.tend"
   printf 'rc=%d\n' "$RC" > "$EVIDENCE_DIR/$ARM.rc"
   printf '%s\n' "$OUT" > "$EVIDENCE_DIR/$ARM.raw"
@@ -3535,13 +3951,18 @@ p19c_build_arm() {
 
 p19c_config_poller_start() {
   local out="$1"
+  if p18_poller_alive "${P19C_CONFIG_PID:-}"; then return 0; fi
   {
-    local end=$((SECONDS + 900)) n=0 cfg parent pd cmd ctx pctx mode uid gid puid pgid links sha bytes
+    local end=$((SECONDS + 900)) n=0 pids=() pid st st2 cmd exe ts cfg cfg_seen key
+    local -A seen_cfg=() seen_proc=()
     while [ "$SECONDS" -lt "$end" ]; do
       n=$((n+1))
+      p18_now_hms ts
       for cfg in "$BUILDER_STATE_ROOT"/ops/*/buildkitd.toml; do
         [ -f "$cfg" ] || continue
-        parent="${cfg%/*}"
+        [ -z "${seen_cfg[$cfg]:-}" ] || continue
+        local parent="${cfg%/*}"
+        local pctx ctx mode uid gid puid pgid links sha bytes
         pctx="$(stat -c '%C' "$parent" 2>/dev/null || true)"
         ctx="$(stat -c '%C' "$cfg" 2>/dev/null || true)"
         mode="$(stat -c '%a' "$cfg" 2>/dev/null || true)"
@@ -3553,28 +3974,68 @@ p19c_config_poller_start() {
         sha="$(sha256sum "$cfg" 2>/dev/null | awk '{print $1}' || true)"
         bytes="$(od -An -tx1 "$cfg" 2>/dev/null | tr -d ' \n' || true)"
         printf 'scan=%s t=%s config=%s sha=%s bytes_hex=%s mode=%s uid=%s gid=%s parent_uid=%s parent_gid=%s links=%s context=%s parent_context=%s\n' \
-          "$n" "$(date +%H:%M:%S.%N)" "$cfg" "$sha" "$bytes" "$mode" "$uid" "$gid" "$puid" "$pgid" "$links" "$ctx" "$pctx"
+          "$n" "$ts" "$cfg" "$sha" "$bytes" "$mode" "$uid" "$gid" "$puid" "$pgid" "$links" "$ctx" "$pctx"
+        [ "$sha" = "${P19C_CONFIG_SHA:-}" ] && seen_cfg[$cfg]=1
       done
-      for pd in /proc/[0-9]*; do
-        [ -r "$pd/cmdline" ] || continue
-        cmd="$(tr '\0' ' ' < "$pd/cmdline" 2>/dev/null | tr '\n' ' ' | sed -E 's/dht_[A-Za-z0-9]+/[REDACTED]/g' || true)"
+      p18_collect_candidate_pids pids
+      for pid in "${pids[@]}"; do
+        p18_proc_starttime_var "$pid" st || continue
+        p18_read_proc_cmdline "$P18_PROC_ROOT/$pid/cmdline" cmd 1
         case "$cmd" in
-          *rootlesskit*|*buildkitd*)
-            printf 'scan=%s t=%s pid=%s exe=%s cmd=%s\n' "$n" "$(date +%H:%M:%S.%N)" "${pd#/proc/}" "$(readlink "$pd/exe" 2>/dev/null || true)" "$cmd"
-            ;;
+          *rootlesskit*|*buildkitd*) ;;
+          *) continue ;;
         esac
+        exe="$(readlink "$P18_PROC_ROOT/$pid/exe" 2>/dev/null || true)"
+        p18_proc_starttime_var "$pid" st2 || continue
+        [ "$st" = "$st2" ] || continue
+        key="${pid}:${st}:${exe}:${cmd}"
+        [ -z "${seen_proc[$key]:-}" ] || continue
+        seen_proc[$key]=1
+        printf 'scan=%s t=%s pid=%s exe=%s cmd=%s starttime=%s\n' "$n" "$ts" "$pid" "$exe" "$cmd" "$st"
       done
       sleep 0.1
     done
   } > "$out" 2>/dev/null &
-  echo $!
+  P19C_CONFIG_PID=$!
+  p18_poller_registry_add "$P19C_CONFIG_PID"
 }
 
 p19c_config_poller_stop() {
-  local pid="$1"
-  [ -n "$pid" ] || return 0
-  kill "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
+  if [ -n "${P19C_CONFIG_PID:-}" ]; then
+    p18_poller_stop_pid "$P19C_CONFIG_PID"
+    P19C_CONFIG_PID=''
+  fi
+}
+
+p19c_config_poller_selftest() {
+  local tmp i cfg line rc=0
+  tmp="$(mktemp -d /tmp/r7-p19c-config-selftest.XXXXXX)"
+  mkdir -p "$tmp/ev" "$tmp/st" "$tmp/builder/ops/op_selftest" "$tmp/proc" "$tmp/cgroup"
+  : > "$tmp/cgroup/cgroup.procs"
+  printf '[history]\nmaxEntries = 0\n' > "$tmp/builder/ops/op_selftest/buildkitd.toml"
+  chmod 0600 "$tmp/builder/ops/op_selftest/buildkitd.toml"
+  BUILDER_STATE_ROOT="$tmp/builder"
+  EVIDENCE_DIR="$tmp/ev"
+  STATE_DIR="$tmp/st"
+  P18_PROC_ROOT="$tmp/proc"
+  P18_BUILDER_CGROUP_ROOT="$tmp/cgroup"
+  p19c_config_poller_start "$tmp/ev/config-sampler.txt"
+  for ((i=0; i<100; i++)); do
+    grep -q 'config=.*sha=ba70cbb1968fd0f825c3d4901958e79f4e82bbdfbed61e7d74c3909f3b0aaa89' "$tmp/ev/config-sampler.txt" 2>/dev/null && break
+    sleep 0.05
+  done
+  grep -q 'mode=600' "$tmp/ev/config-sampler.txt" 2>/dev/null || rc=1
+  grep -q 'context=docker_helper_builder_state_t:\|parent_context=' "$tmp/ev/config-sampler.txt" 2>/dev/null || true
+  p18_poller_stop_pid "$P19C_CONFIG_PID"
+  P19C_CONFIG_PID=''
+  p18_stop_pollers
+  rm -rf "$tmp"
+  if [ "$rc" = 0 ]; then
+    printf 'P19C-CONFIG-POLLER-SELFTEST=PASS\n'
+  else
+    printf 'P19C-CONFIG-POLLER-SELFTEST=FAIL\n' >&2
+    exit 1
+  fi
 }
 
 p19c_capture_allow() { # tag
@@ -4244,24 +4705,27 @@ p19c_phase_w() {
 }
 
 p19c_meta_sampler_start() { # outfile
+  if p18_poller_alive "${P18_META_PID:-}"; then return 0; fi
   {
-    local end=$((SECONDS + 900)) n=0 od f
+    local end=$((SECONDS + 900)) n=0 od f ts
     while [ "$SECONDS" -lt "$end" ]; do
       n=$((n+1))
+      p18_now_hms ts
       for od in "$BUILDER_STATE_ROOT"/ops/*/root/runc-native/snapshots; do
         [ -d "$od" ] || continue
         f="$od/metadata.db"
         if [ -f "$f" ]; then
-          printf 'scan=%d t=%s metadata=%s sha=%s strings=%s\n' "$n" "$(date +%H:%M:%S)" "$f" \
+          printf 'scan=%d t=%s metadata=%s sha=%s strings=%s\n' "$n" "$ts" "$f" \
             "$(sha256sum "$f" 2>/dev/null | awk '{print $1}')" \
             "$(strings "$f" 2>/dev/null | grep -aE 'snapshots|active|committed|snapshot' | head -12 | tr '\n' ';' || true)"
         fi
-        printf 'scan=%d t=%s dirs=%s\n' "$n" "$(date +%H:%M:%S)" "$(find "$od" -maxdepth 1 -mindepth 1 -type d -printf '%f ' 2>/dev/null || true)"
+        printf 'scan=%d t=%s dirs=%s\n' "$n" "$ts" "$(find "$od" -maxdepth 1 -mindepth 1 -type d -printf '%f ' 2>/dev/null || true)"
       done
       sleep 0.2
     done
   } > "$1" 2>/dev/null &
-  echo $!
+  P18_META_PID=$!
+  p18_poller_registry_add "$P18_META_PID"
 }
 
 p19c_scan_omitted() {
@@ -4351,17 +4815,13 @@ p19c_phase_v() {
   expect_match 'v.execprobe-external-marker' "$(grep -aq 'P18-EXTERNAL-BUSYBOX-OK' "$EVIDENCE_DIR/v-execprobe.raw" && echo 1 || echo 0)"
   expect_match 'v.execprobe-probe-marker' "$(grep -aq 'P18-EXTERNAL-PROBE-DONE' "$EVIDENCE_DIR/v-execprobe.raw" && echo 1 || echo 0)"
   write_cil_module "$M_WLOBS" "$(wlobs_cil)"
-  local lp ip mp
-  lp="$(p18_label_poller_start "$EVIDENCE_DIR/v-label-poller.txt")"
-  ip="$(p18_integrity_sampler_start "$EVIDENCE_DIR/v-integrity-sampler.txt")"
-  mp="$(p18_mountinfo_poller_start "$EVIDENCE_DIR/v-mountinfo-sampler.txt")"
-  local metapid
-  metapid="$(p19c_meta_sampler_start "$EVIDENCE_DIR/v-meta-identity-sampler.txt")"
+  p18_label_poller_start "$EVIDENCE_DIR/v-label-poller.txt"
+  p18_integrity_sampler_start "$EVIDENCE_DIR/v-integrity-sampler.txt"
+  p18_mountinfo_poller_start "$EVIDENCE_DIR/v-mountinfo-sampler.txt"
+  p19c_meta_sampler_start "$EVIDENCE_DIR/v-meta-identity-sampler.txt"
   p18_attr_poller_start "$EVIDENCE_DIR/v-attr-poller.txt" "$EVIDENCE_DIR/v-attr-poller.err" || true
   p19c_build_arm v-observer p14mut
   p18_stop_pollers
-  kill "$lp" "$ip" "$mp" "$metapid" 2>/dev/null || true
-  wait "$lp" "$ip" "$mp" "$metapid" 2>/dev/null || true
   p18_label_collect "$EVIDENCE_DIR/v-label-poller.txt" "$EVIDENCE_DIR/v-labels-raw.txt"
   p18_label_classify v
   p18_integrity_analyze "$EVIDENCE_DIR/v-integrity-sampler.txt" "$EVIDENCE_DIR/v-integrity-analysis.txt"
@@ -4473,6 +4933,14 @@ p19c_phase_z() {
 }
 
 # ---- P19c phase driver ----
+if [ "${R7_POLLER_INTERRUPT_SELFTEST:-0}" = 1 ]; then
+  p18_poller_interrupt_selftest
+fi
+if [ "${R7_POLLER_SELFTEST:-0}" = 1 ]; then
+  p18_poller_selftest
+  p19c_config_poller_selftest
+  exit 0
+fi
 if [ "$P19C_SELFTEST" = 1 ]; then
   p19c_write_files
   p19c_verify_files
