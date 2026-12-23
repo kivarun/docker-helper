@@ -119,9 +119,19 @@ restore_reference_system() {
   } > "$EVIDENCE_DIR/pinned-package-availability.txt"
   grep -aq '7.3.9-1.1' "$EVIDENCE_DIR/pinned-package-availability.txt" \
     || fail "kernel-default 7.3.9-1.1 is not available in the pinned snapshot repository"
-  say "installing reference kernel/packages from pinned snapshot only"
+  rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n' 'kernel-default*' | sort \
+    > "$EVIDENCE_DIR/kernel-packages-before-install.txt" || true
+  local kernel_specs=""
+  if rpm -q kernel-default >/dev/null 2>&1; then
+    kernel_specs="kernel-default=7.3.9-1.1"
+  elif rpm -q kernel-default-base >/dev/null 2>&1; then
+    kernel_specs="kernel-default-base=7.3.9-1.1.37.6"
+  else
+    fail "no installed kernel-default kernel package selected for restoration"
+  fi
+  say "installing reference kernel/packages from pinned snapshot only (kernel flavor: $kernel_specs)"
   local specs
-  specs="$(manifest_get reference.packages) kernel-default=7.3.9-1.1 kernel-default-base=7.3.9-1.1.37.6"
+  specs="$(manifest_get reference.packages) $kernel_specs"
   zypper --non-interactive --gpg-auto-import-keys install -y \
     --oldpackage --allow-downgrade --allow-vendor-change --repo "$REF_REPO_ID" $specs \
     > "$EVIDENCE_DIR/restore-install.log" 2>&1 || {
