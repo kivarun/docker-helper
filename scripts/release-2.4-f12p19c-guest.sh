@@ -3722,6 +3722,9 @@ p19c_install_candidate() { # label rpm sha
       || { tail -20 "$EVIDENCE_DIR/p19c-install-$label.log"; fail "$label candidate provisioning install failed"; }
   fi
   systemctl daemon-reload 2>/dev/null || true
+  p19c_record_state_root "$label-before-activation"
+  p19c_reset_state_root_acl
+  p19c_record_state_root "$label-after-acl-reset"
   systemctl reset-failed "$MAIN_UNIT" "$BUILDER_UNIT" 2>/dev/null || true
   local svc_rc=0
   systemctl start "$MAIN_UNIT" > "$EVIDENCE_DIR/p19c-start-main-$label.log" 2>&1 || svc_rc=1
@@ -3743,6 +3746,39 @@ p19c_install_candidate() { # label rpm sha
   semodule -l 2>/dev/null | grep -aq "^$CONSTRAINT_MODULE" || conflict "$label FIFO constraint module missing after install"
   unset DOCKER_HELPER_SESSION_TOKEN || true
   ensure_session
+}
+
+p19c_record_state_root() { # tag
+  local tag="$1"
+  local state_path='/var/lib/'docker-helper
+  {
+    ls -ldZ "$state_path" 2>&1 || true
+    stat -c 'mode=%a uid=%u gid=%g links=%h context=%C path=%n' "$state_path" 2>&1 || true
+  } > "$EVIDENCE_DIR/p19c-state-root-$tag.txt"
+  python3 - "$state_path" "$EVIDENCE_DIR/p19c-state-root-$tag-acl.txt" <<'P19CACL'
+import os, sys
+p, out = sys.argv[1:3]
+try:
+    raw = os.getxattr(p, 'system.posix_acl_access')
+    data = raw.hex()
+except OSError as e:
+    data = 'absent:%s' % e.errno
+with open(out, 'w') as fh:
+    fh.write('path=%s\nposix_acl_access=%s\n' % (p, data))
+P19CACL
+}
+
+p19c_reset_state_root_acl() {
+  local state_path='/var/lib/'docker-helper
+  python3 - "$state_path" <<'P19CACLR'
+import os, sys
+p = sys.argv[1]
+try:
+    os.removexattr(p, 'system.posix_acl_access')
+except OSError:
+    pass
+P19CACLR
+  chmod 0700 "$state_path" 2>/dev/null || true
 }
 
 p19c_global_config_snapshot() {
