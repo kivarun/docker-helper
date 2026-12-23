@@ -3722,7 +3722,16 @@ p19c_install_candidate() { # label rpm sha
       || { tail -20 "$EVIDENCE_DIR/p19c-install-$label.log"; fail "$label candidate provisioning install failed"; }
   fi
   systemctl daemon-reload 2>/dev/null || true
-  ensure_services_active
+  systemctl reset-failed "$MAIN_UNIT" "$BUILDER_UNIT" 2>/dev/null || true
+  local svc_rc=0
+  systemctl start "$MAIN_UNIT" > "$EVIDENCE_DIR/p19c-start-main-$label.log" 2>&1 || svc_rc=1
+  systemctl start "$BUILDER_UNIT" > "$EVIDENCE_DIR/p19c-start-builder-$label.log" 2>&1 || svc_rc=1
+  if [ "$svc_rc" != 0 ]     || [ "$(systemctl is-active "$MAIN_UNIT" 2>/dev/null || true)" != active ]     || [ "$(systemctl is-active "$BUILDER_UNIT" 2>/dev/null || true)" != active ]; then
+    { systemctl status "$MAIN_UNIT" "$BUILDER_UNIT" --no-pager 2>&1 || true; } > "$EVIDENCE_DIR/p19c-service-failure-$label.log"
+    { journalctl -u "$MAIN_UNIT" -u "$BUILDER_UNIT" -n 300 --no-pager 2>&1 || true; } | sed -e 's/dht_[A-Za-z0-9]*/[REDACTED]/g' >> "$EVIDENCE_DIR/p19c-service-failure-$label.log"
+    tail -80 "$EVIDENCE_DIR/p19c-service-failure-$label.log"
+    fail "$label candidate service activation failed"
+  fi
   bin_sha="$(sha256sum /usr/bin/docker-helper 2>/dev/null | awk '{print $1}')"
   [ -n "$bin_sha" ] || fail "$label installed binary missing"
   printf '%s\n' "$bin_sha" > "$EVIDENCE_DIR/p19c-installed-binary-$label.sha256"
