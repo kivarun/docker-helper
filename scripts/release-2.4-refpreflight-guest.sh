@@ -140,30 +140,44 @@ restore_reference_system() {
     }
   rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n' 'kernel-default*' | sort \
     > "$EVIDENCE_DIR/kernel-packages-after-install.txt" || true
+  ls -la /boot > "$EVIDENCE_DIR/boot-listing.txt" 2>&1 || true
   ls -1 /boot/vmlinuz-* 2>/dev/null | sort > "$EVIDENCE_DIR/boot-kernels.txt" || true
   { [ -e "/boot/vmlinuz-$ref_kernel" ] || [ -n "$(find /boot -name "vmlinuz-$ref_kernel" 2>/dev/null | head -1 || true)" ]; } || fail "restored kernel image vmlinuz-$ref_kernel is missing under /boot"
-  # Keep the exact reference kernel as the only BLS selectable entry on this disposable VM.
-  mkdir -p "$STATE_DIR/removed-bls"
-  local entry kept=0 bls_dir first_entry
-  first_entry="$(find /boot -path '*/loader/entries/*.conf' 2>/dev/null | head -1 || true)"
-  [ -n "$first_entry" ] || fail "no BLS boot entry directory found under /boot"
-  bls_dir="$(dirname "$first_entry")"
-  for entry in "$bls_dir"/*.conf; do
-    [ -e "$entry" ] || continue
-    if grep -aq "$ref_kernel" "$entry"; then
-      kept=$((kept+1))
-    else
-      mv "$entry" "$STATE_DIR/removed-bls/"
-    fi
+  # This disposable VM has classic GRUB2. Remove the newer kernel flavour so the
+  # exact reference kernel is the only selectable boot entry after regeneration.
+  rpm -qa --qf '%{NAME} %{VERSION} %{RELEASE} %{ARCH}\n' 'kernel-default*' | while read -r name ver rel arch; do
+    [ "$ver" = "7.3.9" ] && continue
+    echo "+ zypper rm $name-$ver-$rel.$arch" >> "$EVIDENCE_DIR/remove-old-kernels.log"
+    zypper --non-interactive rm -y "$name-$ver-$rel.$arch" >> "$EVIDENCE_DIR/remove-old-kernels.log" 2>&1 || true
   done
-  [ "$kept" -ge 1 ] || fail "no BLS boot entry for reference kernel $ref_kernel"
-  ls -1 "$bls_dir" 2>/dev/null | sort > "$EVIDENCE_DIR/bls-entries.txt" || true
-  if command -v grub2-editenv >/dev/null 2>&1 && [ -f /boot/grub2/grubenv ]; then
-    entry="$(grep -al "$ref_kernel" "$bls_dir"/*.conf 2>/dev/null | head -1 || true)"
-    if [ -n "$entry" ]; then
-      grub2-editenv /boot/grub2/grubenv set saved_entry="$(basename "$entry" .conf)" \
-        > "$EVIDENCE_DIR/grubenv-set.log" 2>&1 || true
-    fi
+  rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n' 'kernel-default*' | sort \
+    > "$EVIDENCE_DIR/kernel-packages-after-removal.txt" || true
+  local entry kept=0 bls_dir first_entry
+  mkdir -p "$STATE_DIR/removed-bls"
+  first_entry="$(find /boot -path '*/loader/entries/*.conf' 2>/dev/null | head -1 || true)"
+  if [ -n "$first_entry" ]; then
+    bls_dir="$(dirname "$first_entry")"
+    for entry in "$bls_dir"/*.conf; do
+      [ -e "$entry" ] || continue
+      if grep -aq "$ref_kernel" "$entry"; then
+        kept=$((kept+1))
+      else
+        mv "$entry" "$STATE_DIR/removed-bls/"
+      fi
+    done
+    [ "$kept" -ge 1 ] || fail "no BLS boot entry for reference kernel $ref_kernel"
+    ls -1 "$bls_dir" 2>/dev/null | sort > "$EVIDENCE_DIR/bls-entries.txt" || true
+  else
+    echo "no_bls_entries=classic_grub" >> "$EVIDENCE_DIR/kernel-restore.txt"
+  fi
+  update-bootloader --config > "$EVIDENCE_DIR/update-bootloader.log" 2>&1 || true
+  grub2-mkconfig -o /boot/grub2/grub.cfg > "$EVIDENCE_DIR/grub2-mkconfig.log" 2>&1 || true
+  [ -f /boot/grub2/grub.cfg ] || fail "classic GRUB2 configuration /boot/grub2/grub.cfg is missing"
+  grep -aoE '/boot/vmlinuz-[0-9][^ ]*' /boot/grub2/grub.cfg | sort -u > "$EVIDENCE_DIR/grub-config-kernels.txt" || true
+  grep -aq "vmlinuz-$ref_kernel" "$EVIDENCE_DIR/grub-config-kernels.txt" \
+    || fail "GRUB2 configuration does not contain reference kernel $ref_kernel"
+  if grep -aq 'vmlinuz-7.3.10-1-default' "$EVIDENCE_DIR/grub-config-kernels.txt"; then
+    fail "GRUB2 configuration still contains the newer kernel entry after restoring $ref_kernel"
   fi
   boot_id_before="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)"
   printf '%s\n' "$boot_id_before" > "$STATE_DIR/boot-id-before"
