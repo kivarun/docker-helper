@@ -14,6 +14,7 @@ package main
 // context is a different composition and lives with the launcher.
 
 import (
+	"os"
 	"path/filepath"
 
 	"golang.org/x/sys/unix"
@@ -143,6 +144,34 @@ func (m *builderManager) provisionCategoryContexts(inst *builderInstance, opID, 
 			m.managerDiagf("START %s: context mismatch on %s: got %q want %q", opID, p.rel, got, want)
 			return false
 		}
+	}
+	return true
+}
+
+// verifyBuildkitConfigContext verifies the manager-created per-op BuildKit
+// config has the exact state context (type plus operation category) inherited
+// from the provisioned state directory. It is read-only: the manager has no
+// file relabel authority, and a divergent context fails the START closed.
+func (m *builderManager) verifyBuildkitConfigContext(inst *builderInstance, opID, stDir string) bool {
+	if err := verifyBuilderBuildkitConfig(stDir); err != nil {
+		m.managerDiagf("START %s: BuildKit config verification failed: %v", opID, err)
+		return false
+	}
+	path := builderBuildkitConfigPath(stDir)
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
+		m.managerDiagf("START %s: BuildKit config is not a trusted regular file: %v", opID, err)
+		return false
+	}
+	got, err := builderGetObjectXattr(path)
+	if err != nil {
+		m.managerDiagf("START %s: cannot verify BuildKit config context: %v", opID, err)
+		return false
+	}
+	want := builderObjectContext(builderStateObjectType, inst.category)
+	if got != want {
+		m.managerDiagf("START %s: BuildKit config context mismatch: got %q want %q", opID, got, want)
+		return false
 	}
 	return true
 }

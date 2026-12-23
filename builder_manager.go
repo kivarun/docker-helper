@@ -533,6 +533,21 @@ func (m *builderManager) launchInstance(inst *builderInstance) bool {
 		return false
 	}
 
+	// The per-operation BuildKit config is manager-owned and lives in the
+	// provisioned operation state tree. It is created after the state dir
+	// carries its per-op context so the file inherits that exact type and
+	// category; under SELinux the inherited context is verified below. No
+	// caller content or alternate path exists.
+	if err := builderWriteBuildkitConfig(stDir); err != nil {
+		m.managerDiagf("START %s: cannot create BuildKit config: %v", opID, err)
+		m.convergeFailedStart(inst)
+		return false
+	}
+	if provision && !m.verifyBuildkitConfigContext(inst, opID, stDir) {
+		m.convergeFailedStart(inst)
+		return false
+	}
+
 	// CA bundle (backend mechanics; fail closed when required and absent).
 	caEnv, caOK := builderResolveSystemCAFunc()
 	if !caOK {

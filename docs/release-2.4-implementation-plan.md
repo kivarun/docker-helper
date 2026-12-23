@@ -336,12 +336,20 @@ fragment):
     --rootless
     --root=/var/lib/docker-helper-builder/ops/<op_id>/root
     --addr=unix:///run/docker-helper-builder/ops/<op_id>/buildkitd.sock
+    --config=/var/lib/docker-helper-builder/ops/<op_id>/buildkitd.toml
 ```
 
-No `buildkitd.toml`: the command line owns the required settings and
-insecure entitlements stay disabled by default; a demonstrated concrete
-config requirement would stop for review, not create a parallel
-configuration owner preemptively.
+The manager owns one narrow per-operation `buildkitd.toml` in the trusted
+operation state tree, containing exactly `[history]` / `maxEntries = 0`.
+This disables BuildKit build-history persistence (and its history-specific
+resource telemetry); it does not disable all provenance, telemetry,
+progress reporting, or procfs sampling. The file is manager-provisioned,
+read-only in practice (0600 in the operation state tree, with its inherited
+per-operation SELinux context verified), and passed only through the one
+canonical `--config` argument; there is no caller-controlled configuration
+content or path, no generic BuildKit configuration passthrough, and no
+global or packaged host configuration. Other BuildKit settings remain
+command-line owned and insecure entitlements stay disabled by default.
 
 SO_PEERCRED is mandatory on both ends of the manager socket: the manager
 authenticates every accepted connection (`SO_PEERCRED.uid == 0` —
@@ -373,8 +381,9 @@ enabled. The contract is fail closed for BUILDS ONLY:
 
 One canonical RootlessKit state owner: `rootlesskit-state/` lives in the
 PERSISTENT state tree only (matching the M1 mechanics); no duplicate
-resource with the same role in the runtime tree. No `buildkitd.toml` (the
-manager argv owns address/root/rootless settings; no parallel config
+resource with the same role in the runtime tree. The only `buildkitd.toml`
+is the manager-owned per-operation history-disable file in the operation
+state tree (no shared or packaged host config; no generic configuration
 owner), and no persistent unbounded `buildkitd.log`: instance stdout/
 stderr is captured into a fixed-size internal diagnostic buffer (64 KiB
 ceiling, not config/API), whose bounded sanitized tail may be emitted to

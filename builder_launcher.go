@@ -70,6 +70,10 @@ func builderRootlessKitArgv(opID, rtDir, stDir string) []string {
 		// manager pre-creates and provisions the buildkit directory and
 		// the existing categorized grants carry the socket lifecycle.
 		"--otel-socket-path=" + filepath.Join(rtDir, "buildkit", "otel-grpc.sock"),
+		// The manager-owned per-operation BuildKit config disables BuildKit
+		// build-history persistence. It is a fixed file in the trusted
+		// operation state tree; no caller content or alternate path exists.
+		"--config=" + builderBuildkitConfigPath(stDir),
 	}
 }
 

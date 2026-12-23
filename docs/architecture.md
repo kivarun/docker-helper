@@ -2769,9 +2769,12 @@ Ownership and lifecycle:
   builds until both services run the updated binary.
 - the rootless execution chain per operation is rootlesskit
   (`--net=slirp4netns`, `--copy-up=/etc`, `--disable-host-loopback`)
-  launching the pinned bundled `buildkitd` with `--rootless` and the
-  per-op socket/state paths; the manager pre-creates and provisions the
-  per-op directories. Under enforcing SELinux the chain runs through the
+  launching the pinned bundled `buildkitd` with `--rootless`, the
+  per-op socket/state paths, and a manager-owned per-op `--config` file
+  whose fixed `[history] maxEntries = 0` setting disables BuildKit
+  build-history persistence (not all provenance, telemetry, progress, or
+  procfs sampling). The manager pre-creates and provisions the
+  per-op directories and the config file's inherited context. Under enforcing SELinux the chain runs through the
   internal launcher re-exec (the categorized
   `docker_helper_builder_launcher_t` step) into the per-operation
   categorized flow domains; under AppArmor the manager execs the distro

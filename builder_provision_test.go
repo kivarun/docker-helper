@@ -11,6 +11,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -69,6 +70,17 @@ func newProvisionFixture(t *testing.T) *provisionFixture {
 		value := f.getOverride[path]
 		if value == "" {
 			value = f.stored[path]
+		}
+		// The BuildKit config is created under the already-provisioned
+		// operation state dir and inherits its exact type/category; model
+		// that inheritance for the read-back verification.
+		if value == "" && filepath.Base(path) == builderBuildkitConfigName {
+			parent := filepath.Dir(path)
+			if v, ok := f.getOverride[parent]; ok {
+				value = v
+			} else {
+				value = f.stored[parent]
+			}
 		}
 		f.log = append(f.log, provisionLogEntry{kind: "get", path: path, value: value})
 		return []byte(value), nil
@@ -196,8 +208,9 @@ func TestBuilderProvisioningSuccessOrderContextsBeforeSpawn(t *testing.T) {
 		{"get", 5, builderRuncDirObjectType},
 	}
 	entries := f.entries()
-	if len(entries) != len(wantOrder)+1 {
-		t.Fatalf("observed %d events, want %d provisioning events + 1 spawn", len(entries), len(wantOrder))
+	// 12 dir set/get events + one BuildKit-config context read-back + spawn.
+	if len(entries) != len(wantOrder)+2 {
+		t.Fatalf("observed %d events, want %d provisioning events + config verification + 1 spawn", len(entries), len(wantOrder))
 	}
 	// Every provisioning event precedes the spawn; the spawn is last.
 	for i, e := range entries[:len(entries)-1] {
@@ -207,6 +220,14 @@ func TestBuilderProvisioningSuccessOrderContextsBeforeSpawn(t *testing.T) {
 	}
 	if last := entries[len(entries)-1]; last.kind != "spawn" {
 		t.Fatalf("last event = %q at %q, want the spawn after full verification", last.kind, last.path)
+	}
+	configCheck := entries[len(wantOrder)]
+	configPath := builderBuildkitConfigPath(opStateDir(opID))
+	if configCheck.kind != "get" || configCheck.path != configPath {
+		t.Fatalf("config verification event = %+v, want get %q", configCheck, configPath)
+	}
+	if want := builderObjectContext(builderStateObjectType, recordCategory); configCheck.value != want {
+		t.Fatalf("config context = %q, want %q", configCheck.value, want)
 	}
 	for i, w := range wantOrder {
 		e := entries[i]
@@ -314,8 +335,8 @@ func TestBuilderProvisioningReadBackTerminalNULCanonicalizes(t *testing.T) {
 	}
 
 	entries := f.entries()
-	if len(entries) != 13 {
-		t.Fatalf("observed %d events, want 12 provisioning events + 1 spawn", len(entries))
+	if len(entries) != 14 {
+		t.Fatalf("observed %d events, want 12 provisioning events + config verification + 1 spawn", len(entries))
 	}
 	if last := entries[len(entries)-1]; last.kind != "spawn" {
 		t.Fatalf("last event = %q at %q, want the spawn after full verification", last.kind, last.path)
