@@ -916,7 +916,7 @@ p18_stop_pollers() {
 
 # ---- strict identity (no restoration, no roll) ----
 REF_MANIFEST="${F12_REF_MANIFEST:-/tmp/r7-diag/reference-env.manifest}"
-IDENTITY_KEYS='policy.sha256 kernel.release os.id pkg.selinux-policy pkg.selinux-policy-targeted pkg.rootlesskit pkg.slirp4netns modules.product modules.nonproduct pp.sha256 wrapper.sha256 pinned-runtime.sha256'
+IDENTITY_KEYS='policy.sha256 kernel.release os.id pkg.selinux-policy pkg.selinux-policy-targeted pkg.rootlesskit pkg.slirp4netns modules.product modules.nonproduct pp.sha256 pinned-runtime.sha256'
 MANIFEST_KEYS='reference.snapshot reference.repo.url reference.repo.repomd.sha256 reference.policy.sha256 reference.kernel.release reference.os.id reference.modules.product reference.modules.nonproduct reference.pkg.selinux-policy reference.pkg.selinux-policy-targeted reference.pkg.rootlesskit reference.pkg.slirp4netns reference.packages reference.candidate.rpm.sha256 reference.pp.sha256 reference.wrapper.sha256 reference.pinned-runtime.sha256'
 manifest_get() { p18_manifest_get "$REF_MANIFEST" "$1"; }
 manifest_require_keys() {
@@ -951,6 +951,19 @@ identity_diff() {
   done
   printf '%s' "$out"
 }
+p19c_verify_wrapper_identity() {
+  local label="$1" wrap_sha bin_sha ref_sha
+  wrap_sha="$(sha256sum "$WRAP" 2>/dev/null | awk '{print $1}')"
+  bin_sha="$(sha256sum /usr/bin/docker-helper 2>/dev/null | awk '{print $1}')"
+  [ -n "$wrap_sha" ] && [ -n "$bin_sha" ] || conflict "$label wrapper or product binary missing"
+  [ "$wrap_sha" = "$bin_sha" ] || conflict "$label wrapper is not a byte-copy of the installed product binary"
+  ref_sha="$(manifest_get reference.wrapper.sha256)"
+  ev "$label.wrapper-sha256" "$wrap_sha"
+  ev "$label.product-binary-sha256" "$bin_sha"
+  ev "$label.reference-wrapper-anchor" "$ref_sha"
+  ev "$label.wrapper-equals-product-binary" yes
+}
+
 p18_strict_identity_gate() {
   [ -f "$REF_MANIFEST" ] || conflict "reference environment manifest missing at $REF_MANIFEST"
   local MISSING ADIFF LIVE DIFF
@@ -1343,6 +1356,8 @@ phase_p0() {
     ev p0.init "success (admin token withheld from the evidence set)"
   fi
   p18_strict_identity_gate
+  p19c_verify_wrapper_identity p0-candidate
+  expect_eq 'p0.reference-wrapper-anchor' "$P18_WRAPPER_SHA" "$(manifest_get reference.wrapper.sha256)"
   local NEED_TOOLS=0 tc
   for tc in seinfo sesearch semanage gcc python3 ss zstd rpm2cpio cpio strace; do
     command -v "$tc" >/dev/null 2>&1 || NEED_TOOLS=1
@@ -3935,6 +3950,8 @@ p19c_phase_a() {
   base_bin="$(cat "$EVIDENCE_DIR/p19c-installed-binary-baseline.sha256")"
   ev a.baseline-rpm-sha256 "$base_rpm_sha"
   ev a.baseline-binary-sha256 "$base_bin"
+  p19c_verify_wrapper_identity a
+  expect_eq 'a.baseline-wrapper-reference-match' yes "$([ "$(sha256sum "$WRAP" 2>/dev/null | awk '{print $1}')" = "$P18_WRAPPER_SHA" ] && echo yes || echo no)"
   ev a.new-candidate-rpm-sha256 "$(sha256sum "$RPM" | awk '{print $1}')"
   printf '%s\n' "$base_rpm_sha" > "$STATE_DIR/p19c-baseline-rpm-sha256"
   printf '%s\n' "$base_bin" > "$STATE_DIR/p19c-baseline-binary-sha256"
@@ -4012,6 +4029,8 @@ p19c_phase_c() {
   ev c.baseline-rpm-sha256 "$(cat "$STATE_DIR/p19c-baseline-rpm-sha256")"
   ev c.baseline-binary-sha256 "$(cat "$STATE_DIR/p19c-baseline-binary-sha256")"
   expect_eq 'c.candidate-rpm-sha256-dispatch' "$R7_ARTIFACT_SHA256" "$(sha256sum "$RPM" | awk '{print $1}')"
+  p19c_verify_wrapper_identity c
+  expect_eq 'c.candidate-wrapper-differs-from-baseline' yes "$([ "$(sha256sum "$WRAP" 2>/dev/null | awk '{print $1}')" != "$P18_WRAPPER_SHA" ] && echo yes || echo no)"
   p19c_normalize c
   p19c_verify_files
   p19c_write_lists

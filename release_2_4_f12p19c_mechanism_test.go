@@ -42,6 +42,7 @@ func TestF12P19cWiring(t *testing.T) {
 		"p19c_verify_no_config_arm",
 		"p19c_scan_procstat",
 		"p19c_scan_omitted",
+		"p19c_verify_wrapper_identity",
 		"p19c_first_boundary",
 		"p19c_cleanup_trap",
 		"R7-F12P19C-VERDICT=PASS",
