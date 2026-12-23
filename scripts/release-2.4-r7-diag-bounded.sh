@@ -17,6 +17,14 @@ r7_bounded_redact_stream() {
   awk '{ gsub(/dht_[A-Za-z0-9]+/, "[REDACTED]"); print; fflush() }'
 }
 
+r7_bounded_attempt_timeout() { # remaining_s reserve_s cap_s min_s -> prints bounded seconds
+  local __remaining="$1" __reserve="$2" __cap="$3" __min="$4" __avail
+  __avail=$((__remaining - __reserve))
+  if [ "$__avail" -gt "$__cap" ]; then __avail="$__cap"; fi
+  if [ "$__avail" -lt "$__min" ]; then return 1; fi
+  printf '%s\n' "$__avail"
+}
+
 r7_bounded_terminate_group() { # pgid grace_seconds
   local __pgid="$1" __grace_s="${2:-5}" __t0 __now __deadline
   [ -n "$__pgid" ] || return 0

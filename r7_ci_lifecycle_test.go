@@ -436,6 +436,143 @@ vm_ssh remote-command
 	}
 }
 
+func TestR7DiagDeadlineHierarchy(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash unavailable")
+	}
+	for _, tc := range []struct {
+		name      string
+		remaining int
+		reserve   int
+		cap       int
+		min       int
+		want      string
+	}{
+		{"guest-capped-at-configured-attempt", 6700, 540, 4200, 300, "4200"},
+		{"remaining-deadline-caps-guest", 1000, 540, 4200, 300, "460"},
+		{"retry-budget-caps-guest", 3000, 540, 900, 300, "900"},
+		{"insufficient-budget-fails-closed", 800, 540, 4200, 300, "FAIL"},
+		{"retry-cap-below-minimum-fails-closed", 3000, 540, 200, 300, "FAIL"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			script := fmt.Sprintf(`source scripts/release-2.4-r7-diag-bounded.sh
+if out="$(r7_bounded_attempt_timeout %d %d %d %d)"; then printf '%%s\n' "$out"; else echo FAIL; fi`,
+				tc.remaining, tc.reserve, tc.cap, tc.min)
+			out, _ := runLifecycleBash(t, script)
+			if got := strings.TrimSpace(out); got != tc.want {
+				t.Fatalf("budget result: got %q, want %q", got, tc.want)
+			}
+		})
+	}
+	orchRaw, err := os.ReadFile("scripts/release-2.4-r7-diag-tw-selinux-vm.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	orch := string(orchRaw)
+	defaults := map[string]int{}
+	for _, key := range []string{
+		"R7_WORKFLOW_TIMEOUT_SECONDS",
+		"R7_WORKFLOW_POST_RESERVE_SECONDS",
+		"R7_PROVISIONING_RESERVE_SECONDS",
+		"R7_GUEST_TIMEOUT_SECONDS",
+		"R7_RETRY_BUDGET_SECONDS",
+		"R7_EVIDENCE_TIMEOUT_SECONDS",
+		"R7_CLEANUP_TIMEOUT_SECONDS",
+		"R7_DEADLINE_SAFETY_SECONDS",
+	} {
+		re := regexp.MustCompile(key + `="\$\{` + key + `:-([0-9]+)\}"`)
+		m := re.FindStringSubmatch(orch)
+		if m == nil {
+			t.Fatalf("could not find configured default for %s", key)
+		}
+		v, err := strconv.Atoi(m[1])
+		if err != nil {
+			t.Fatalf("parse %s default %q: %v", key, m[1], err)
+		}
+		defaults[key] = v
+	}
+	total := defaults["R7_WORKFLOW_POST_RESERVE_SECONDS"] +
+		defaults["R7_PROVISIONING_RESERVE_SECONDS"] +
+		defaults["R7_GUEST_TIMEOUT_SECONDS"] +
+		defaults["R7_RETRY_BUDGET_SECONDS"] +
+		defaults["R7_EVIDENCE_TIMEOUT_SECONDS"] +
+		2*defaults["R7_CLEANUP_TIMEOUT_SECONDS"] +
+		defaults["R7_DEADLINE_SAFETY_SECONDS"]
+	if total > defaults["R7_WORKFLOW_TIMEOUT_SECONDS"] {
+		t.Fatalf("deadline hierarchy exceeds workflow budget: total=%d workflow=%d", total, defaults["R7_WORKFLOW_TIMEOUT_SECONDS"])
+	}
+	if defaults["R7_GUEST_TIMEOUT_SECONDS"] >= defaults["R7_WORKFLOW_TIMEOUT_SECONDS"] {
+		t.Fatalf("guest deadline %d must be below workflow deadline %d",
+			defaults["R7_GUEST_TIMEOUT_SECONDS"], defaults["R7_WORKFLOW_TIMEOUT_SECONDS"])
+	}
+	if !strings.Contains(orch, `log "attempt $attempt configured deadline: guest=${R7_ATTEMPT_TIMEOUT_SECONDS}s evidence=${R7_EVIDENCE_TIMEOUT_SECONDS}s cleanup=${R7_CLEANUP_TIMEOUT_SECONDS}s"`) {
+		t.Fatal("orchestrator does not record the configured attempt deadline")
+	}
+	wfRaw, err := os.ReadFile(".github/workflows/release-2.4-r7-diag.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(wfRaw), "timeout-minutes: 120") {
+		t.Fatal("workflow selinux-vm timeout is not 120 minutes (7200s)")
+	}
+}
+
+func TestR7RefPreflightWiring(t *testing.T) {
+	guestRaw, err := os.ReadFile("scripts/release-2.4-refpreflight-guest.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest := string(guestRaw)
+	for _, want := range []string{
+		"reference.repo.repomd.sha256",
+		"kernel-default=7.3.9-1.1",
+		"kernel-default-base=7.3.9-1.1.37.6",
+		"/boot/vmlinuz-",
+		"systemctl reboot",
+		"boot-id-before",
+		"identity_diff",
+		"policy_sha",
+		"getenforce",
+		"R7-REF-PREFLIGHT-VERDICT=PASS",
+		"new_candidate_rpm_sha256",
+	} {
+		if !strings.Contains(guest, want) {
+			t.Fatalf("refpreflight guest lacks %q", want)
+		}
+	}
+	if strings.Contains(guest, "p19c_phase_c") || strings.Contains(guest, "docker-helper build ") {
+		t.Fatal("refpreflight guest must not contain the full P19c experiment")
+	}
+	orchRaw, err := os.ReadFile("scripts/release-2.4-r7-diag-tw-selinux-vm.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	orch := string(orchRaw)
+	for _, want := range []string{
+		"refpreflight) GUEST_SCRIPT='release-2.4-refpreflight-guest.sh' ;;",
+		`[ "$R7_MODE" = "refpreflight" ]`,
+		`R7-REF-PREFLIGHT-VERDICT=`,
+	} {
+		if !strings.Contains(orch, want) {
+			t.Fatalf("orchestrator lacks refpreflight wiring %q", want)
+		}
+	}
+	wfRaw, err := os.ReadFile(".github/workflows/release-2.4-r7-diag.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wf := string(wfRaw)
+	for _, want := range []string{
+		"inputs.mode == 'f12p19c' || inputs.mode == 'refpreflight'",
+		"inputs.mode != 'refpreflight'",
+		"refpreflight = reference-environment preflight validation ONLY",
+	} {
+		if !strings.Contains(wf, want) {
+			t.Fatalf("workflow lacks refpreflight wiring %q", want)
+		}
+	}
+}
+
 func TestR7DiagLifecycleWiring(t *testing.T) {
 	guestScripts := []string{
 		"scripts/release-2.4-f12p18-guest.sh",
@@ -484,7 +621,10 @@ func TestR7DiagLifecycleWiring(t *testing.T) {
 		"R7_CLEANUP_TIMEOUT_SECONDS",
 		"VM_CLEANUP_STATUS_FILE",
 		"vm_ssh_argv guest_ssh",
-		"r7_bounded_stream \"$R7_GUEST_TIMEOUT_SECONDS\"",
+		"r7_bounded_stream \"$R7_ATTEMPT_TIMEOUT_SECONDS\"",
+		"r7_diag_prepare_attempt_timeout()",
+		"R7_WORKFLOW_DEADLINE_MS",
+		"R7_RETRY_SPENT_MS",
 		"r7_bounded_capture \"$R7_EVIDENCE_TIMEOUT_SECONDS\"",
 		"LIFECYCLE_OUTCOME",
 		"LIFECYCLE_FAILURE",

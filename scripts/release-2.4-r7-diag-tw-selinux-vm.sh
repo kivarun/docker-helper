@@ -545,7 +545,8 @@ case "$R7_MODE" in
   # canonical BUILD, per-op config verification, residual procfs
   # classification, individual withdrawal and omitted-row re-evaluation)
   f12p19c) GUEST_SCRIPT='release-2.4-f12p19c-guest.sh' ;;
-  *) fail "unknown R7_MODE '$R7_MODE' (diag | mcs-audit | exeseal | bprime | p21a | p21b | p21c | p21d | p21e | p21e3 | p21e3probe | p21e3proc-sys | p21e3proc-file | p21e3proc-keys | p21e3diag-keys | mnb30 | mnb32 | mnb33 | mnb36 | mnb38 | mnb39 | mnb40a | mnb40b | mnb41 | f12p1 | f12p2 | f12p3 | f12p4 | f12p5 | f12p6 | f12p6a | f12p7 | f12p8 | f12p9 | f12p12 | f12p14 | f12p14a | f12p14r3 | f12p15 | f12p17 | f12p17b | f12p18 | f12p19a | f12p19c)" ;;
+  refpreflight) GUEST_SCRIPT='release-2.4-refpreflight-guest.sh' ;;
+  *) fail "unknown R7_MODE '$R7_MODE' (diag | mcs-audit | exeseal | bprime | p21a | p21b | p21c | p21d | p21e | p21e3 | p21e3probe | p21e3proc-sys | p21e3proc-file | p21e3proc-keys | p21e3diag-keys | mnb30 | mnb32 | mnb33 | mnb36 | mnb38 | mnb39 | mnb40a | mnb40b | mnb41 | f12p1 | f12p2 | f12p3 | f12p4 | f12p5 | f12p6 | f12p6a | f12p7 | f12p8 | f12p9 | f12p12 | f12p14 | f12p14a | f12p14r3 | f12p15 | f12p17 | f12p17b | f12p18 | f12p19a | f12p19c | refpreflight)" ;;
 esac
 
 log()  { printf '%s %s\n' "$PREFIX" "$*"; }
@@ -562,12 +563,46 @@ source "$SCRIPT_DIR/uat-vm-opensuse-selinux-lib.sh"
 source "$SCRIPT_DIR/release-2.4-r7-diag-retry-policy.sh"
 # shellcheck source=scripts/release-2.4-r7-diag-bounded.sh
 source "$SCRIPT_DIR/release-2.4-r7-diag-bounded.sh"
-R7_GUEST_TIMEOUT_SECONDS="${R7_GUEST_TIMEOUT_SECONDS:-14400}"
+# CI deadline hierarchy (the workflow selinux-vm-diag limit is 7200s):
+#   workflow 7200 = post/pre reserve 300 + provisioning reserve 300
+#                   + guest attempt 4200 + retry budget 1800
+#                   + evidence 300 + guest cleanup 60 + VM cleanup 60
+#                   + deadline safety 120 + 60 slack.
+# The guest attempt is additionally capped by the live remaining deadline;
+# every attempt reserves evidence + both cleanup budgets + safety first.
+R7_WORKFLOW_TIMEOUT_SECONDS="${R7_WORKFLOW_TIMEOUT_SECONDS:-7200}"
+R7_WORKFLOW_POST_RESERVE_SECONDS="${R7_WORKFLOW_POST_RESERVE_SECONDS:-300}"
+R7_PROVISIONING_RESERVE_SECONDS="${R7_PROVISIONING_RESERVE_SECONDS:-300}"
+R7_GUEST_TIMEOUT_SECONDS="${R7_GUEST_TIMEOUT_SECONDS:-4200}"
+R7_RETRY_BUDGET_SECONDS="${R7_RETRY_BUDGET_SECONDS:-1800}"
+R7_MIN_GUEST_TIMEOUT_SECONDS="${R7_MIN_GUEST_TIMEOUT_SECONDS:-300}"
+R7_SSH_WAIT_RESERVE_SECONDS="${R7_SSH_WAIT_RESERVE_SECONDS:-600}"
+R7_DEADLINE_SAFETY_SECONDS="${R7_DEADLINE_SAFETY_SECONDS:-120}"
 R7_EVIDENCE_TIMEOUT_SECONDS="${R7_EVIDENCE_TIMEOUT_SECONDS:-300}"
 R7_CLEANUP_TIMEOUT_SECONDS="${R7_CLEANUP_TIMEOUT_SECONDS:-60}"
 R7_BOUNDED_KILL_AFTER_SECONDS="${R7_BOUNDED_KILL_AFTER_SECONDS:-5}"
 R7_TRANSPORT_QUIESCE_SECONDS="${R7_TRANSPORT_QUIESCE_SECONDS:-120}"
 R7_TRANSPORT_VERIFY_TIMEOUT_SECONDS="${R7_TRANSPORT_VERIFY_TIMEOUT_SECONDS:-30}"
+R7_RETRY_SPENT_MS=0
+r7_bounded_now_ms R7_WORKFLOW_START_MS
+R7_WORKFLOW_DEADLINE_MS=$((R7_WORKFLOW_START_MS + (R7_WORKFLOW_TIMEOUT_SECONDS - R7_WORKFLOW_POST_RESERVE_SECONDS) * 1000))
+r7_diag_prepare_attempt_timeout() { # uses current $attempt; sets R7_ATTEMPT_TIMEOUT_SECONDS
+  local __now __remaining_s __reserve_s __cap __retry_left_s
+  r7_bounded_now_ms __now
+  __remaining_s=$(( (R7_WORKFLOW_DEADLINE_MS - __now) / 1000 ))
+  __reserve_s=$(( R7_EVIDENCE_TIMEOUT_SECONDS + R7_CLEANUP_TIMEOUT_SECONDS * 2 + R7_DEADLINE_SAFETY_SECONDS ))
+  __cap="$R7_GUEST_TIMEOUT_SECONDS"
+  if [ "${attempt:-1}" -gt 1 ]; then
+    __retry_left_s=$(( R7_RETRY_BUDGET_SECONDS - (R7_RETRY_SPENT_MS + 999) / 1000 ))
+    [ "$__retry_left_s" -lt "$__cap" ] && __cap="$__retry_left_s"
+  fi
+  if ! R7_ATTEMPT_TIMEOUT_SECONDS="$(r7_bounded_attempt_timeout "$__remaining_s" "$__reserve_s" "$__cap" "$R7_MIN_GUEST_TIMEOUT_SECONDS")"; then
+    R7_ATTEMPT_TIMEOUT_SECONDS=0
+    log "attempt ${attempt:-1} budget exhausted: remaining=${__remaining_s}s reserve=${__reserve_s}s cap=${__cap}s minimum=${R7_MIN_GUEST_TIMEOUT_SECONDS}s"
+    return 1
+  fi
+  return 0
+}
 export VM_CLEANUP_STATUS_FILE="${VM_CLEANUP_STATUS_FILE:-$EVIDENCE_DIR/vm-cleanup-status.txt}"
 export VM_CLEANUP_TIMEOUT_SECONDS="$R7_CLEANUP_TIMEOUT_SECONDS"
 mkdir -p "$EVIDENCE_DIR"
@@ -625,7 +660,7 @@ if [ "$R7_MODE" = "mnb41" ]; then
   : "${MNB41_BASELINE_RPM_SHA256:?MNB41_BASELINE_RPM_SHA256 required}"
   vm_selinux_transfer_artifact "docker-helper-baseline.rpm" "$MNB41_BASELINE_RPM"
 fi
-if [ "$R7_MODE" = "f12p19c" ]; then
+if [ "$R7_MODE" = "f12p19c" ] || [ "$R7_MODE" = "refpreflight" ]; then
   : "${F12P19C_BASELINE_RPM:?F12P19C_BASELINE_RPM required}"
   : "${F12P19C_BASELINE_RPM_SHA256:?F12P19C_BASELINE_RPM_SHA256 required}"
   vm_selinux_transfer_artifact "docker-helper-baseline.rpm" "$F12P19C_BASELINE_RPM"
@@ -682,7 +717,7 @@ if [ "$R7_MODE" = "f12p4" ] || [ "$R7_MODE" = "f12p5" ] || [ "$R7_MODE" = "f12p6
   # matrix (and the F12-P9 envelope renders).
   vm_scp "$SCRIPT_DIR/mnb39-probe.c" opc@127.0.0.1:/tmp/r7-diag/mnb39-probe.c
 fi
-if [ "$R7_MODE" = "f12p14" ] || [ "$R7_MODE" = "f12p14a" ] || [ "$R7_MODE" = "f12p14r3" ] || [ "$R7_MODE" = "f12p15" ] || [ "$R7_MODE" = "f12p17" ] || [ "$R7_MODE" = "f12p17b" ] || [ "$R7_MODE" = "f12p18" ] || [ "$R7_MODE" = "f12p19a" ] || [ "$R7_MODE" = "f12p19c" ]; then
+if [ "$R7_MODE" = "f12p14" ] || [ "$R7_MODE" = "f12p14a" ] || [ "$R7_MODE" = "f12p14r3" ] || [ "$R7_MODE" = "f12p15" ] || [ "$R7_MODE" = "f12p17" ] || [ "$R7_MODE" = "f12p17b" ] || [ "$R7_MODE" = "f12p18" ] || [ "$R7_MODE" = "f12p19a" ] || [ "$R7_MODE" = "f12p19c" ] || [ "$R7_MODE" = "refpreflight" ]; then
   # The checked-in reference environment manifest rides along: the
   # guest's identity gate compares the live environment key-by-key
   # against it, and the restoration resolves ONLY from the pinned
@@ -793,9 +828,30 @@ fi
 VERDICT=""
 for attempt in $(seq 1 "$ATTEMPTS"); do
   if [ "$attempt" -gt 1 ]; then
+    if ! r7_diag_prepare_attempt_timeout; then
+      log "attempt $attempt retry refused: diagnostic deadline/budget exhausted before SSH wait"
+      LIFECYCLE_FAILURE=1
+      LIFECYCLE_FAILURE_NAME="deadline-budget-exhausted"
+      VERDICT=""
+      break
+    fi
+    if [ "$R7_ATTEMPT_TIMEOUT_SECONDS" -lt $((R7_MIN_GUEST_TIMEOUT_SECONDS + R7_SSH_WAIT_RESERVE_SECONDS)) ]; then
+      log "attempt $attempt retry refused: insufficient time for bounded SSH wait (timeout=${R7_ATTEMPT_TIMEOUT_SECONDS}s reserve=${R7_SSH_WAIT_RESERVE_SECONDS}s)"
+      LIFECYCLE_FAILURE=1
+      LIFECYCLE_FAILURE_NAME="deadline-budget-exhausted"
+      VERDICT=""
+      break
+    fi
     log "re-entry: waiting for SSH after the observed mid-diagnosis reboot"
     vm_wait_ssh
   fi
+  if ! r7_diag_prepare_attempt_timeout; then
+    LIFECYCLE_FAILURE=1
+    LIFECYCLE_FAILURE_NAME="deadline-budget-exhausted"
+    VERDICT=""
+    break
+  fi
+  log "attempt $attempt configured deadline: guest=${R7_ATTEMPT_TIMEOUT_SECONDS}s evidence=${R7_EVIDENCE_TIMEOUT_SECONDS}s cleanup=${R7_CLEANUP_TIMEOUT_SECONDS}s"
   cat > "$RUNNER_TEMP/r7-diag-guest-input.sh" <<RMT
 export R7_BACKEND=selinux R7_INSTALL=rpm
 export R7_ARTIFACT=/opt/uat-import/docker-helper.rpm
@@ -862,13 +918,13 @@ export F12P19C_BASELINE_RPM_SHA256="${F12P19C_BASELINE_RPM_SHA256:-}"
 # a mismatched environment is rejected non-retriably (the gate protects
 # any F12P14A dispatch even without reference mode).
 export F12_REF_MANIFEST='/tmp/r7-diag/reference-env.manifest'
-export F12_REFERENCE_ENV=$( { [ "$R7_MODE" = f12p14 ] || [ "$R7_MODE" = f12p14a ] || [ "$R7_MODE" = f12p14r3 ] || [ "$R7_MODE" = f12p15 ] || [ "$R7_MODE" = f12p17 ] || [ "$R7_MODE" = f12p17b ] || [ "$R7_MODE" = f12p18 ] || [ "$R7_MODE" = f12p19a ] || [ "$R7_MODE" = f12p19c ]; } && echo 1 || echo 0 )
+export F12_REFERENCE_ENV=$( { [ "$R7_MODE" = f12p14 ] || [ "$R7_MODE" = f12p14a ] || [ "$R7_MODE" = f12p14r3 ] || [ "$R7_MODE" = f12p15 ] || [ "$R7_MODE" = f12p17 ] || [ "$R7_MODE" = f12p17b ] || [ "$R7_MODE" = f12p18 ] || [ "$R7_MODE" = f12p19a ] || [ "$R7_MODE" = f12p19c ] || [ "$R7_MODE" = refpreflight ]; } && echo 1 || echo 0 )
 printf '%s\n' "\$\$" > /tmp/r7-diag/guest-invocation.pid
 exec bash /tmp/r7-diag/release-2.4-r7-diag-guest.sh
 RMT
   guest_ssh=()
   vm_ssh_argv guest_ssh 'sudo bash -s'
-  r7_bounded_stream "$R7_GUEST_TIMEOUT_SECONDS" "$RUNNER_TEMP/r7-diag-guest.log" \
+  r7_bounded_stream "$R7_ATTEMPT_TIMEOUT_SECONDS" "$RUNNER_TEMP/r7-diag-guest.log" \
     "$RUNNER_TEMP/r7-diag-guest-input.sh" "$RUNNER_TEMP/r7-diag-guest.status" \
     "${guest_ssh[@]}" || true
   GUEST_RC="${R7_BOUNDED_RC:-125}"
@@ -929,10 +985,13 @@ RMT
     elif [ "$EVIDENCE_OUTCOME" = failure ]; then LIFECYCLE_OUTCOME=evidence-failure
     fi
   fi
-  printf 'guest_outcome=%s guest_rc=%s guest_duration_ms=%s evidence_outcome=%s lifecycle_outcome=%s\n' \
-    "$GUEST_OUTCOME" "$GUEST_RC" "$GUEST_DURATION_MS" "$EVIDENCE_OUTCOME" "$LIFECYCLE_OUTCOME" \
+  if [ "$attempt" -gt 1 ]; then
+    R7_RETRY_SPENT_MS=$((R7_RETRY_SPENT_MS + GUEST_DURATION_MS))
+  fi
+  printf 'guest_outcome=%s guest_rc=%s guest_duration_ms=%s attempt_timeout_seconds=%s retry_spent_ms=%s evidence_outcome=%s lifecycle_outcome=%s\n' \
+    "$GUEST_OUTCOME" "$GUEST_RC" "$GUEST_DURATION_MS" "$R7_ATTEMPT_TIMEOUT_SECONDS" "$R7_RETRY_SPENT_MS" "$EVIDENCE_OUTCOME" "$LIFECYCLE_OUTCOME" \
     > "$EVIDENCE_DIR/lifecycle-attempt$attempt.txt"
-  log "attempt $attempt lifecycle outcome: guest=$GUEST_OUTCOME rc=$GUEST_RC duration_ms=$GUEST_DURATION_MS evidence=$EVIDENCE_OUTCOME"
+  log "attempt $attempt lifecycle outcome: guest=$GUEST_OUTCOME rc=$GUEST_RC duration_ms=$GUEST_DURATION_MS attempt_timeout_s=$R7_ATTEMPT_TIMEOUT_SECONDS evidence=$EVIDENCE_OUTCOME"
   if [ "$LIFECYCLE_OUTCOME" != ok ]; then
     DECISION="$(r7_diag_retry_decision "" "$attempt" "$ATTEMPTS" "$RUNNER_TEMP/r7-diag-guest.log" "$LIFECYCLE_OUTCOME")"
     case "$DECISION" in
@@ -1283,6 +1342,35 @@ RMT
         log "attempt $attempt produced no verdict (guest exit $GUEST_RC); retrying"
         ;;
     esac
+  elif [ "$R7_MODE" = "refpreflight" ]; then
+    VERDICT="$(grep -aoE 'R7-REF-PREFLIGHT-VERDICT=(PASS|FAILED.*)' "$RUNNER_TEMP/r7-diag-guest.log" | tail -1 || true)"
+    DECISION="$(r7_diag_retry_decision "$VERDICT" "$attempt" "$ATTEMPTS" "$RUNNER_TEMP/r7-diag-guest.log")"
+    case "$DECISION" in
+      complete)
+        log "reference-environment preflight verdict: $VERDICT"
+        break
+        ;;
+      terminate)
+        log "reference-environment preflight deterministic non-PASS verdict; terminating after evidence collection: $VERDICT"
+        break
+        ;;
+      retry-infra)
+        log "reference-environment preflight transient infrastructure signature; retrying within the budget (attempt $attempt of $ATTEMPTS)"
+        ;;
+      terminate-script-failure)
+        log "reference-environment preflight deterministic guest script failure (no verdict); terminating after evidence collection"
+        break
+        ;;
+      retry)
+        log "attempt $attempt produced no preflight verdict (guest exit $GUEST_RC); retrying"
+        ;;
+      fail-no-verdict)
+        fail "the reference-environment preflight produced no verdict (guest exit $GUEST_RC)"
+        ;;
+      *)
+        fail "unknown retry decision '$DECISION'"
+        ;;
+    esac
   elif [ "$R7_MODE" = "f12p19a" ] || [ "$R7_MODE" = "f12p19c" ]; then
     if [ "$R7_MODE" = "f12p19c" ]; then P19_VERDICT_PREFIX='R7-F12P19C-VERDICT='; P19_NAME='F12p19c'; else P19_VERDICT_PREFIX='R7-F12P19A-VERDICT='; P19_NAME='F12p19a'; fi
     VERDICT="$(grep -aoE "$P19_VERDICT_PREFIX"'(PASS|UNRESOLVED-CONFLICT|UNRESOLVED|FAILED)([^[:cntrl:]]*)' "$RUNNER_TEMP/r7-diag-guest.log" | tail -1 || true)"
@@ -1398,8 +1486,10 @@ if [ "${LIFECYCLE_FAILURE:-0}" = 1 ]; then
   fail "lifecycle failure (${LIFECYCLE_FAILURE_NAME:-unknown}) terminated the round without accepting a verdict"
 fi
 
-if [ "$R7_MODE" = "f12p19a" ] || [ "$R7_MODE" = "f12p19c" ]; then
-  if [ "$R7_MODE" = "f12p19c" ]; then FINAL_TAG='R7-F12P19C-VERDICT='; FINAL_NAME='F12p19c'; else FINAL_TAG='R7-F12P19A-VERDICT='; FINAL_NAME='F12p19a'; fi
+if [ "$R7_MODE" = "f12p19a" ] || [ "$R7_MODE" = "f12p19c" ] || [ "$R7_MODE" = "refpreflight" ]; then
+  if [ "$R7_MODE" = "f12p19c" ]; then FINAL_TAG='R7-F12P19C-VERDICT='; FINAL_NAME='F12p19c';
+  elif [ "$R7_MODE" = "refpreflight" ]; then FINAL_TAG='R7-REF-PREFLIGHT-VERDICT='; FINAL_NAME='Refpreflight';
+  else FINAL_TAG='R7-F12P19A-VERDICT='; FINAL_NAME='F12p19a'; fi
   FINAL_VERDICT="$(grep -aoE "$FINAL_TAG"'(PASS|UNRESOLVED-CONFLICT|UNRESOLVED|FAILED)([^[:cntrl:]]*)' "$RUNNER_TEMP/r7-diag-guest.log" | tail -1 || true)"
   if [ -z "$FINAL_VERDICT" ]; then
     fail "the $FINAL_NAME round produced no machine verdict"
