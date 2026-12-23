@@ -122,7 +122,7 @@ restore_reference_system() {
   say "installing reference kernel/packages from pinned snapshot only"
   local specs
   specs="$(manifest_get reference.packages) kernel-default=7.3.9-1.1 kernel-default-base=7.3.9-1.1.37.6"
-  zypper --non-interactive --gpg-auto-import-keys --no-recommends install -y \
+  zypper --non-interactive --gpg-auto-import-keys install -y \
     --oldpackage --allow-downgrade --allow-vendor-change --repo "$REF_REPO_ID" $specs \
     > "$EVIDENCE_DIR/restore-install.log" 2>&1 || {
       tail -30 "$EVIDENCE_DIR/restore-install.log" >&2
