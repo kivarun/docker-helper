@@ -919,6 +919,11 @@ export F12P19C_BASELINE_RPM_SHA256="${F12P19C_BASELINE_RPM_SHA256:-}"
 # any F12P14A dispatch even without reference mode).
 export F12_REF_MANIFEST='/tmp/r7-diag/reference-env.manifest'
 export F12_REFERENCE_ENV=$( { [ "$R7_MODE" = f12p14 ] || [ "$R7_MODE" = f12p14a ] || [ "$R7_MODE" = f12p14r3 ] || [ "$R7_MODE" = f12p15 ] || [ "$R7_MODE" = f12p17 ] || [ "$R7_MODE" = f12p17b ] || [ "$R7_MODE" = f12p18 ] || [ "$R7_MODE" = f12p19a ] || [ "$R7_MODE" = f12p19c ] || [ "$R7_MODE" = refpreflight ]; } && echo 1 || echo 0 )
+mkdir -p /tmp/r7-diag
+if [ ! -r /tmp/r7-diag/release-2.4-r7-diag-guest.sh ] && [ -r /var/lib/docker-helper-refpreflight-state/preflight-guest.sh ]; then
+  cp /var/lib/docker-helper-refpreflight-state/preflight-guest.sh /tmp/r7-diag/release-2.4-r7-diag-guest.sh
+  cp /var/lib/docker-helper-refpreflight-state/reference-env.manifest /tmp/r7-diag/reference-env.manifest 2>/dev/null || true
+fi
 printf '%s\n' "\$\$" > /tmp/r7-diag/guest-invocation.pid
 exec bash /tmp/r7-diag/release-2.4-r7-diag-guest.sh
 RMT

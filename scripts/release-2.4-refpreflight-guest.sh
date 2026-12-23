@@ -24,6 +24,13 @@ IDENTITY_KEYS='policy.sha256 kernel.release os.id pkg.selinux-policy pkg.selinux
 MANIFEST_KEYS='reference.snapshot reference.repo.url reference.repo.repomd.sha256 reference.policy.sha256 reference.kernel.release reference.os.id reference.modules.product reference.modules.nonproduct reference.pkg.selinux-policy reference.pkg.selinux-policy-targeted reference.pkg.rootlesskit reference.pkg.slirp4netns reference.packages reference.candidate.rpm.sha256 reference.pp.sha256 reference.wrapper.sha256 reference.pinned-runtime.sha256'
 
 mkdir -p "$EVIDENCE_DIR" "$STATE_DIR"
+STATE_EVIDENCE="$STATE_DIR/evidence"
+if [ -d "$STATE_EVIDENCE" ] && [ -z "$(ls -A "$EVIDENCE_DIR" 2>/dev/null || true)" ]; then
+  cp -a "$STATE_EVIDENCE"/. "$EVIDENCE_DIR"/
+fi
+if [ ! -f "$REF_MANIFEST" ] && [ -f "$STATE_DIR/reference-env.manifest" ]; then
+  REF_MANIFEST="$STATE_DIR/reference-env.manifest"
+fi
 
 fail() {
   local msg="$*"
@@ -183,6 +190,10 @@ restore_reference_system() {
   printf '%s\n' "$boot_id_before" > "$STATE_DIR/boot-id-before"
   printf 'restore_attempted=yes\nboot_id_before=%s\n' "$boot_id_before" >> "$EVIDENCE_DIR/kernel-restore.txt"
   printf 'attempted\n' > "$STATE_FILE"
+  cp "$0" "$STATE_DIR/preflight-guest.sh"
+  cp "$REF_MANIFEST" "$STATE_DIR/reference-env.manifest"
+  mkdir -p "$STATE_EVIDENCE"
+  cp -a "$EVIDENCE_DIR"/. "$STATE_EVIDENCE"/
   sync
   say "rebooting into reference kernel $ref_kernel"
   systemctl reboot || true
