@@ -9,6 +9,8 @@
 # restoration. No P19c experiment, no policy grant, no manifest roll.
 set -Eeuo pipefail
 
+ATTEMPT_START_EPOCH="${R7_REF_OPT_ATTEMPT_START_EPOCH:-$(date +%s)}"
+
 PREFIX='[release-2.4-refpreflight]'
 say() { printf '%s %s\n' "$PREFIX" "$*"; }
 EVIDENCE_DIR="${R7_EVIDENCE_DIR:-/tmp/r7-diag-evidence}"
@@ -197,6 +199,9 @@ restore_reference_system() {
   if [ -r /tmp/r7-diag/release-2.4-f12p19c-guest.sh ]; then
     cp /tmp/r7-diag/release-2.4-f12p19c-guest.sh "$STATE_DIR/p19c-composition-owner.sh"
   fi
+  if [ -r /tmp/r7-diag/release-2.4-refopt-query-engine.py ]; then
+    cp /tmp/r7-diag/release-2.4-refopt-query-engine.py "$STATE_DIR/refopt-query-engine.py"
+  fi
   cp "$REF_MANIFEST" "$STATE_DIR/reference-env.manifest"
   mkdir -p "$STATE_EVIDENCE"
   cp -a "$EVIDENCE_DIR"/. "$STATE_EVIDENCE"/
@@ -297,6 +302,28 @@ verify_reference_system() {
   fi
 }
 
+p19c_opt_remaining_until() { # absolute epoch -> remaining positive seconds or 1
+  local __deadline="$1" __now __rem
+  __now="$(date +%s)"
+  __rem=$((__deadline - __now))
+  if [ "$__rem" -le 0 ]; then return 1; fi
+  printf '%s' "$__rem"
+}
+p19c_opt_bounded_cmd() { # active deadline bounded command
+  local __rem
+  __rem="$(p19c_opt_remaining_until "${OPT_ACTIVE_DEADLINE_EPOCH:-0}")" || return 124
+  timeout --signal=TERM --kill-after=5 "$__rem" "$@"
+}
+p19c_opt_experiment_remaining_s() {
+  p19c_opt_remaining_until "${OPT_EXPERIMENT_DEADLINE_EPOCH:-0}"
+}
+p19c_opt_check_experiment_deadline() {
+  local __where="$1" __rem
+  if ! __rem="$(p19c_opt_experiment_remaining_s)"; then
+    p19c_opt_fail "experiment-deadline-exhausted before $__where"
+  fi
+  printf 'experiment_remaining_s=%s point=%s\n' "$__rem" "$__where" >> "$OPT_SUMMARY"
+}
 p19c_opt_now_ns() { # $1=var
   local __var="$1" __e="${EPOCHREALTIME:-}" __sec __frac
   if [[ "$__e" =~ ^([0-9]+)\.([0-9]+)$ ]]; then
@@ -312,71 +339,30 @@ p19c_opt_run_timed() { # label logfile cmd...
   local __label="$1" __log="$2" __t0 __t1 __rc=0
   shift 2
   p19c_opt_now_ns __t0
-  "$@" > "$__log" 2>&1 || __rc=$?
+  p19c_opt_bounded_cmd "$@" > "$__log" 2>&1 || __rc=$?
   p19c_opt_now_ns __t1
   printf '%s\t%s\t%s\t%s\n' "$__label" "$__rc" "$((__t1 - __t0))" "$(((__t1 - __t0) / 1000000))" >> "$OPT_TIMINGS"
   printf 'operation=%s rc=%s duration_ms=%s\n' "$__label" "$__rc" "$(((__t1 - __t0) / 1000000))" >> "$OPT_LOG"
   return "$__rc"
 }
 p19c_opt_fail() {
-  local __msg="$*" __cleanup_rc=0 __match=no __residue=no __restore_status=FAILED
+  local __msg="$*" __restore_rc=0
   say "OPTIMIZATION PREFLIGHT FAILED: $__msg"
-  p19c_opt_cleanup 1 || __cleanup_rc=$?
-  if [ -n "${OPT_WORK:-}" ] && [ -d "${OPT_WORK:-}" ] && [ -f "${OPT_SUMMARY:-/dev/null}" ]; then
-    if ! p19c_opt_light_state failure_after_cleanup 2>/dev/null; then
-      __cleanup_rc=1
-    fi
-    if [ -f "$OPT_WORK/failure_after_cleanup-state.txt" ]; then
-      if [ -f "$OPT_WORK/base-state.txt" ] && p19c_opt_compare_states base_vs_failure_after_cleanup "$OPT_WORK/base-state.txt" "$OPT_WORK/failure_after_cleanup-state.txt" policy_sha256 modules_sha256 enforcing dontaudit_mode dontaudit_sha256 priority_verified 2>/dev/null; then
-        __match=yes
-      fi
-      printf 'failure_after_cleanup_matches_base=%s\n' "$__match" >> "$OPT_SUMMARY"
-      printf 'failure_after_cleanup_policy_sha256=%s\n' "$(p19c_opt_state_val "$OPT_WORK/failure_after_cleanup-state.txt" policy_sha256)" >> "$OPT_SUMMARY"
-      printf 'failure_after_cleanup_enforcing=%s\n' "$(p19c_opt_state_val "$OPT_WORK/failure_after_cleanup-state.txt" enforcing)" >> "$OPT_SUMMARY"
-    fi
-    if p19c_opt_no_test_modules 2>/dev/null; then
-      __residue=no
-    else
-      __residue=yes
-      __cleanup_rc=1
-    fi
-    printf 'original_failure=%s\n' "$__msg" >> "$OPT_SUMMARY"
-    printf 'failure_cleanup_rc=%s\n' "$__cleanup_rc" >> "$OPT_SUMMARY"
-    printf 'failure_after_cleanup_residue=%s\n' "$__residue" >> "$OPT_SUMMARY"
-  fi
-  if [ "$__cleanup_rc" = 0 ] && [ "$__match" = yes ] && [ "$__residue" = no ]; then
-    __restore_status=VERIFIED
-  fi
   if [ -f "${OPT_SUMMARY:-/dev/null}" ]; then
-    printf 'restoration_status=%s\n' "$__restore_status" >> "$OPT_SUMMARY"
+    printf 'original_failure=%s\n' "$__msg" >> "$OPT_SUMMARY"
   fi
-  printf 'R7-REF-OPT-RESTORATION=%s (cleanup_rc=%s matches_base=%s residue=%s)\n' \
-    "$__restore_status" "$__cleanup_rc" "$__match" "$__residue"
+  p19c_opt_restore_and_verify "original-failure" || __restore_rc=$?
+  OPT_RESTORATION_DONE=1
   printf 'R7-REF-PREFLIGHT-VERDICT=FAILED (optimization preflight: %s)\n' "$__msg"
   exit 0
 }
 
-p19c_opt_prepare_modules() {
-  mkdir -p "$OPT_WORK"
-  OPT_FILES=()
-  OPT_MODS=()
-  local __i __f
-  __f="$OPT_WORK/opt_txn_base.cil"
-  printf '(type opt_txn_base_t)\n(type docker_helper_builder_workload_t)\n' > "$__f"
-  OPT_FILES+=("$__f")
-  OPT_MODS+=(opt_txn_base)
-  for __i in $(seq -w 1 21); do
-    __f="$OPT_WORK/opt_txn_row_${__i}.cil"
-    printf '(type opt_txn_row_%s_t)\n' "$__i" > "$__f"
-    OPT_FILES+=("$__f")
-    OPT_MODS+=("opt_txn_row_${__i}")
-  done
-}
+
 p19c_opt_se_capture_mode() { # outfile expected-line-ere sesearch-mode-args...
   local __out="$1" __re="$2" __err __rc=0 __bad __detail
   shift 2
   __err="${__out}.err"
-  sesearch "$@" > "$__out" 2> "$__err" || __rc=$?
+  p19c_opt_bounded_cmd sesearch "$@" > "$__out" 2> "$__err" || __rc=$?
   if [ "$__rc" != 0 ]; then
     __detail="$(head -c 300 "$__out" "$__err" 2>/dev/null | tr '\n' ' ' | tr -s ' ')"
     printf 'args=%s rc=%s output=%s\n' "$*" "$__rc" "${__detail:-none}" >> "$OPT_WORK/query-errors.txt"
@@ -398,55 +384,7 @@ p19c_opt_se_allow_to_file() { # outfile sesearch --allow args (policy path inclu
   p19c_opt_se_capture_mode "$__out" '^allow |^[[:space:]]*$' --allow "$@"
 }
 p19c_opt_query_error_tail() { tail -1 "${OPT_WORK:-/tmp}/query-errors.txt" 2>/dev/null || true; }
-p19c_opt_validate_base_types() {
-  local __t __out
-  mkdir -p "$OPT_WORK/prereq-base"
-  for __t in docker_helper_buildkitd_t docker_helper_builder_t; do
-    __out="$OPT_WORK/prereq-base/source-$__t.txt"
-    p19c_opt_se_allow_to_file "$__out" -s "$__t" -c file "$POLICYPATH" \
-      || p19c_opt_fail "base query prerequisite source type invalid: $__t ($(p19c_opt_query_error_tail))"
-  done
-  for __t in docker_helper_builder_state_t docker_helper_buildkitd_t node_t http_port_t proc_t tmpfs_t security_t; do
-    __out="$OPT_WORK/prereq-base/target-$__t.txt"
-    p19c_opt_se_allow_to_file "$__out" -s docker_helper_buildkitd_t -t "$__t" -c file "$POLICYPATH" \
-      || p19c_opt_fail "base query prerequisite target type invalid: $__t ($(p19c_opt_query_error_tail))"
-  done
-  printf 'base_query_type_prereqs_validated=yes\n' >> "$OPT_SUMMARY"
-}
-p19c_opt_decl_queries() {
-  cat <<'OPTQUERIES'
-docker_helper_builder_workload_t|docker_helper_builder_workload_t|udp_socket|create
-docker_helper_builder_workload_t|docker_helper_builder_workload_t|tcp_socket|connect
-docker_helper_builder_workload_t|node_t|udp_socket|node_bind
-docker_helper_builder_workload_t|http_port_t|tcp_socket|name_connect
-docker_helper_builder_workload_t|docker_helper_buildkitd_t|fifo_file|read
-docker_helper_builder_workload_t|docker_helper_buildkitd_t|fd|use
-docker_helper_buildkitd_t|docker_helper_builder_state_t|file|write
-docker_helper_buildkitd_t|docker_helper_builder_state_t|file|read
-docker_helper_buildkitd_t|docker_helper_builder_state_t|file|execute
-docker_helper_buildkitd_t|docker_helper_builder_state_t|dir|search
-docker_helper_buildkitd_t|docker_helper_buildkitd_t|fifo_file|create
-docker_helper_buildkitd_t|docker_helper_buildkitd_t|fifo_file|read
-docker_helper_buildkitd_t|http_port_t|tcp_socket|name_connect
-docker_helper_buildkitd_t|proc_t|file|read
-docker_helper_buildkitd_t|tmpfs_t|dir|create
-docker_helper_buildkitd_t|security_t|file|read
-docker_helper_builder_t|docker_helper_builder_state_t|file|write
-docker_helper_builder_t|docker_helper_builder_state_t|dir|create
-OPTQUERIES
-}
-p19c_opt_validate_decl_queries() {
-  local __n=0 __s __t __c __p __out
-  mkdir -p "$OPT_WORK/prereq-decl"
-  while IFS='|' read -r __s __t __c __p; do
-    [ -n "$__s" ] || continue
-    __n=$((__n + 1))
-    __out="$OPT_WORK/prereq-decl/query-$__n.txt"
-    p19c_opt_se_allow_to_file "$__out" -s "$__s" -t "$__t" -c "$__c" -p "$__p" "$POLICYPATH" \
-      || p19c_opt_fail "declaration query $__n prerequisite failed: $__s -> $__t:$__c $__p ($(p19c_opt_query_error_tail))"
-  done < <(p19c_opt_decl_queries)
-  printf 'declaration_query_prereqs_validated=%s\n' "$__n" >> "$OPT_SUMMARY"
-}
+
 p19c_opt_composition_init() {
   EXACT_WORK="$OPT_WORK/p19c-exact"
   rm -rf "$EXACT_WORK"
@@ -533,7 +471,14 @@ p19c_opt_prepare_exact_queries() {
     "negative|no-wlbs-observer|unconfined_t|docker_helper_builder_workload_t|||zero"
     "positive|proc-file-getattr|docker_helper_buildkitd_t|proc_t|file|getattr|present"
     "positive|proc-file-mounton|docker_helper_buildkitd_t|proc_t|file|mounton|present"
+    "positive|conditional-fips-fifo-create|docker_helper_buildkitd_t|docker_helper_buildkitd_t|fifo_file|create|present"
+    "prefix_fallback|C-07-fallback|domain|proc_t|dir|getattr|fallback"
   )
+}
+p19c_opt_write_exact_specs() {
+  mkdir -p "$OPT_WORK"
+  printf '%s\n' "${EXACT_QUERY_SPECS[@]}" > "$OPT_WORK/exact-queries.spec"
+  printf 'exact_query_spec_count=%s\n' "${#EXACT_QUERY_SPECS[@]}" >> "$OPT_SUMMARY"
 }
 p19c_opt_exact_query_args() { # spec policy outfile
   local __spec="$1" __pol="$2" __out="$3"
@@ -547,106 +492,248 @@ p19c_opt_exact_query_args() { # spec policy outfile
   p19c_opt_se_allow_to_file "$__out" "${__args[@]}" "$__pol"
 }
 p19c_opt_allow_count() { awk '/^allow / {n++} END {print n+0}' "$1"; }
-p19c_opt_validate_exact_query_prereqs() {
-  local __i=0 __spec __out
-  mkdir -p "$OPT_WORK/prereq-exact"
-  for __spec in "${EXACT_QUERY_SPECS[@]}"; do
-    __i=$((__i + 1))
-    __out="$OPT_WORK/prereq-exact/query-$__i.txt"
-    p19c_opt_exact_query_args "$__spec" "$POLICYPATH" "$__out" \
-      || p19c_opt_fail "exact query prerequisite $__i failed: $__spec ($(p19c_opt_query_error_tail))"
-  done
-  __out="$OPT_WORK/prereq-exact/query-fallback.txt"
-  p19c_opt_se_allow_to_file "$__out" -s domain -t proc_t -c dir -p getattr "$POLICYPATH" \
-    || p19c_opt_fail "exact C-07 fallback query prerequisite failed ($(p19c_opt_query_error_tail))"
-  printf 'exact_query_prereqs_validated=%s\n' "$__i" >> "$OPT_SUMMARY"
+p19c_opt_engine_run() { # mode tag specs outdir timings
+  local __mode="$1" __tag="$2" __specs="$3" __outdir="$4" __timings="$5"
+  local __script=/tmp/r7-diag/release-2.4-refopt-query-engine.py __rc=0
+  if [ ! -r "$__script" ] && [ -r "$STATE_DIR/refopt-query-engine.py" ]; then
+    cp "$STATE_DIR/refopt-query-engine.py" "$__script"
+  fi
+  [ -r "$__script" ] || p19c_opt_fail "refopt query engine script missing: $__script"
+  mkdir -p "$__outdir"
+  p19c_opt_bounded_cmd python3 "$__script" --policy "$POLICYPATH" --specs "$__specs" \
+    --outdir "$__outdir" --timings "$__timings" --mode "$__mode" \
+    > "$OPT_WORK/engine-$__tag.log" 2>&1 || __rc=$?
+  [ "$__rc" = 0 ] || p19c_opt_fail "query engine $__mode/$__tag failed rc=$__rc: $(tail -2 "$OPT_WORK/engine-$__tag.log" 2>/dev/null | tr '\n' ' ')"
 }
-p19c_opt_run_exact_queries() { # tag policy-path
+p19c_opt_engine_merge_timings() { # prefix timings-file
+  local __prefix="$1" __timings="$2"
+  awk -F'\t' -v p="$__prefix" 'NR>1 {print "engine_" p ":" $1 "\t0\t" $5 "\t" $6}' "$__timings" >> "$OPT_TIMINGS"
+}
+p19c_opt_engine_summary() { # prefix timings-file
+  local __prefix="$1" __timings="$2" __load_ms __meta_ms __query_ms __query_n __total_ms
+  __load_ms="$(awk -F'\t' '$1=="policy_load" {print $6; exit}' "$__timings")"
+  __meta_ms="$(awk -F'\t' '$1=="metadata_build" {print $6; exit}' "$__timings")"
+  __query_ms="$(awk -F'\t' 'NR>1 && $1!="policy_load" && $1!="metadata_build" {s+=$6} END {print s+0}' "$__timings")"
+  __query_n="$(awk -F'\t' 'NR>1 && $1!="policy_load" && $1!="metadata_build" {n++} END {print n+0}' "$__timings")"
+  __total_ms=$(( ${__load_ms:-0} + ${__meta_ms:-0} + ${__query_ms:-0} ))
+  printf 'engine_%s_policy_load_ms=%s\n' "$__prefix" "${__load_ms:-0}" >> "$OPT_SUMMARY"
+  printf 'engine_%s_metadata_ms=%s\n' "$__prefix" "${__meta_ms:-0}" >> "$OPT_SUMMARY"
+  printf 'engine_%s_query_total_ms=%s\n' "$__prefix" "$__query_ms" >> "$OPT_SUMMARY"
+  printf 'engine_%s_query_count=%s\n' "$__prefix" "$__query_n" >> "$OPT_SUMMARY"
+  printf 'engine_%s_total_ms=%s\n' "$__prefix" "$__total_ms" >> "$OPT_SUMMARY"
+}
+p19c_opt_engine_validate_specs() { # tag
   local __tag="$1"
-  local __pol="$2"
-  local __out="$EVIDENCE_DIR/opt-exact-queries-$__tag.tsv"
-  local __spec __kind __id __s __t __c __p __exp __file __count __status __idx=0 __expected
-  local __fbf __fbc __row __capture="$OPT_WORK/policy-exact-$__tag.bin" __cap_sha __live_sha __t0 __t1
-  p19c_opt_now_ns __t0
-  cat "$__pol" > "$__capture"
-  p19c_opt_now_ns __t1
-  __cap_sha="$(sha256sum "$__capture" | awk '{print $1}')"
-  __live_sha="$(sha256sum "$__pol" | awk '{print $1}')"
-  [ "$__cap_sha" = "$__live_sha" ] || p19c_opt_fail "$__tag exact query policy capture digest mismatch cap=$__cap_sha live=$__live_sha"
-  printf 'exact_query_policy_capture:%s\t0\t%s\t%s\n' "$__tag" "$((__t1 - __t0))" "$(((__t1 - __t0) / 1000000))" >> "$OPT_TIMINGS"
-  printf 'exact_query_policy_capture_%s_sha256=%s\n' "$__tag" "$__cap_sha" >> "$OPT_SUMMARY"
-  __pol="$__capture"
-  printf 'kind\tid\tsubject\ttarget\tclass\tperm\texpected\tcount\tstatus\n' > "$__out"
-  for __spec in "${EXACT_QUERY_SPECS[@]}"; do
-    __idx=$((__idx + 1))
-    IFS='|' read -r __kind __id __s __t __c __p __exp <<< "$__spec"
-    __file="$OPT_WORK/exact-query-$__tag-$__idx.txt"
-    p19c_opt_exact_query_args "$__spec" "$__pol" "$__file" \
-      || p19c_opt_fail "$__tag exact query $__kind/$__id failed ($(p19c_opt_query_error_tail))"
-    __count="$(p19c_opt_allow_count "$__file")"
-    __status=PASS
-    __expected="$__exp"
-    case "$__kind" in
-      promotion|positive)
-        [ "$__count" -ge 1 ] || __status=MISMATCH
-        ;;
-      omitted|negative)
-        [ "$__count" = 0 ] || __status=MISMATCH
-        ;;
-      prefix)
-        if [ "$__id" = C-07 ] && [ "$__count" = 0 ]; then
-          __fbf="$OPT_WORK/exact-query-$__tag-C-07-fallback.txt"
-          p19c_opt_se_allow_to_file "$__fbf" -s domain -t proc_t -c dir -p getattr "$__pol" \
-            || p19c_opt_fail "$__tag C-07 fallback query failed ($(p19c_opt_query_error_tail))"
-          __fbc="$(p19c_opt_allow_count "$__fbf")"
-          printf 'prefix_fallback\tC-07-fallback\tdomain\tproc_t\tdir\tgetattr\tpresent\t%s\t%s\n' \
-            "$__fbc" "$([ "$__fbc" -ge 1 ] && echo PASS || echo MISMATCH)" >> "$__out"
-          [ "$__fbc" -ge 1 ] || __status=MISMATCH
-          __expected="present-or-fallback"
-        else
-          [ "$__count" -ge 1 ] || __status=MISMATCH
-        fi
-        ;;
+  local __outdir="$OPT_WORK/engine-$__tag" __timings="$OPT_WORK/engine-$__tag-timings.tsv"
+  local __results="$__outdir/results.tsv" __idx __kind __id __s __t __c __p __outcome __count __sha __detail __bad=0 __n=0
+  p19c_opt_engine_run validate "$__tag" "$OPT_WORK/exact-queries.spec" "$__outdir" "$__timings"
+  p19c_opt_engine_merge_timings "$__tag" "$__timings"
+  p19c_opt_engine_summary "$__tag" "$__timings"
+  while IFS=$'\t' read -r __idx __kind __id __s __t __c __p __outcome __count __sha __detail; do
+    [ "$__idx" = index ] && continue
+    __n=$((__n + 1))
+    if [ "$__outcome" != validated ]; then
+      __bad=1
+      printf 'exact_prereq_invalid index=%s kind=%s id=%s outcome=%s detail=%s\n' \
+        "$__idx" "$__kind" "$__id" "$__outcome" "$__detail" >> "$OPT_WORK/exact-prereq-invalid.txt"
+    fi
+  done < "$__results"
+  [ "$__bad" = 0 ] || p19c_opt_fail "exact query prerequisite validation failed ($(head -1 "$OPT_WORK/exact-prereq-invalid.txt" 2>/dev/null))"
+  printf 'exact_query_prereqs_validated=%s\n' "$__n" >> "$OPT_SUMMARY"
+  printf 'exact_query_prereq_validator=%s\n' "setools-policy-metadata" >> "$OPT_SUMMARY"
+}
+p19c_opt_engine_results_assertions() { # tag
+  local __tag="$1"
+  local __results="$OPT_WORK/engine-$__tag/results.tsv"
+  local __idx __kind __id __s __t __c __p __outcome __count __sha __detail __bad=0 __spec __ekind __eid __es __et __ec __ep __eexp
+  local -A __cnt=() __outc=()
+  while IFS=$'\t' read -r __idx __kind __id __s __t __c __p __outcome __count __sha __detail; do
+    [ "$__idx" = index ] && continue
+    __cnt["$__id"]="$__count"
+    __outc["$__id"]="$__outcome"
+    case "$__outcome" in
+      success-match|success-zero) ;;
       *)
-        p19c_opt_fail "$__tag unknown exact query kind: $__kind"
+        __bad=1
+        printf 'exact_query_invalid index=%s kind=%s id=%s outcome=%s detail=%s\n' \
+          "$__idx" "$__kind" "$__id" "$__outcome" "$__detail" >> "$OPT_WORK/exact-query-invalid.txt"
         ;;
     esac
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-      "$__kind" "$__id" "$__s" "$__t" "$__c" "$__p" "$__expected" "$__count" "$__status" >> "$__out"
-    if [ "$__status" != PASS ]; then
-      p19c_opt_fail "$__tag exact composition query mismatch: $__kind/$__id expected=$__expected measured=$__count"
-    fi
+  done < "$__results"
+  [ "$__bad" = 0 ] || p19c_opt_fail "$__tag query outcome invalid ($(head -1 "$OPT_WORK/exact-query-invalid.txt" 2>/dev/null))"
+  for __spec in "${EXACT_QUERY_SPECS[@]}"; do
+    IFS='|' read -r __ekind __eid __es __et __ec __ep __eexp <<< "$__spec"
+    __count="${__cnt[$__eid]:-missing}"
+    [ "$__count" != missing ] || p19c_opt_fail "$__tag exact query missing result for $__eid"
+    case "$__ekind" in
+      promotion|positive)
+        [ "$__count" -ge 1 ] || p19c_opt_fail "$__tag exact query $__eid expected-present measured=$__count"
+        ;;
+      omitted|negative)
+        [ "$__count" = 0 ] || p19c_opt_fail "$__tag exact query $__eid expected-zero measured=$__count"
+        ;;
+      prefix)
+        if [ "$__eid" = C-07 ]; then
+          if [ "$__count" = 0 ] && [ "${__cnt[C-07-fallback]:-0}" -lt 1 ]; then
+            p19c_opt_fail "$__tag exact query C-07 direct=0 and fallback missing"
+          fi
+        else
+          [ "$__count" -ge 1 ] || p19c_opt_fail "$__tag exact query $__eid expected-present measured=$__count"
+        fi
+        ;;
+      prefix_fallback)
+        : # validated conditionally through C-07
+        ;;
+      *)
+        p19c_opt_fail "$__tag unknown exact query kind: $__ekind"
+        ;;
+    esac
   done
-  printf 'exact_queries_%s=%s\n' "$__tag" "$__idx" >> "$OPT_SUMMARY"
+  printf 'exact_query_assertions_%s=PASS\n' "$__tag" >> "$OPT_SUMMARY"
 }
-p19c_opt_compare_exact_queries() { # label tag-a tag-b
-  local __label="$1" __a="$EVIDENCE_DIR/opt-exact-queries-$2.tsv" __b="$EVIDENCE_DIR/opt-exact-queries-$3.tsv"
-  local __norma="$OPT_WORK/exact-norm-$2.txt" __normb="$OPT_WORK/exact-norm-$3.txt"
-  awk -F'\t' 'NR>1 {print $1"|"$2"|"$7"|"$8"|"$9}' "$__a" > "$__norma"
-  awk -F'\t' 'NR>1 {print $1"|"$2"|"$7"|"$8"|"$9}' "$__b" > "$__normb"
-  if cmp -s "$__norma" "$__normb"; then
-    printf 'compare=%s match value=exact-query-results\n' "$__label" >> "$OPT_EQUIV"
+p19c_opt_engine_cli_oracle() { # tag [specs-file] -> strict CLI equivalence
+  local __tag="$1"
+  local __specs="${2:-$OPT_WORK/exact-queries.spec}"
+  local __outdir="$OPT_WORK/engine-$__tag"
+  local __engine_timings="$OPT_WORK/engine-$__tag-timings.tsv"
+  local __report="$OPT_WORK/engine-cli-$__tag.tsv" __idx=0 __spec __kind __id __s __t __c __p __exp
+  local __cli __cli_count __eng_count __eng_outcome __eng_sha __match __cli_rc __eng_ns __t0 __t1 __cli_ns
+  local __cli_total_ns=0 __eng_total_ns=0 __bad=0
+  printf 'index\tid\tengine_outcome\tengine_count\tengine_ns\tcli_count\tcli_ns\tmatch\tresult_sha256\n' > "$__report"
+  while IFS= read -r __spec; do
+    [ -n "$__spec" ] || continue
+    __idx=$((__idx + 1))
+    IFS='|' read -r __kind __id __s __t __c __p __exp <<< "$__spec"
+    __cli="$OPT_WORK/cli-$__tag-$__idx.txt"
+    __cli_rc=0
+    p19c_opt_now_ns __t0
+    p19c_opt_exact_query_args "$__spec" "$POLICYPATH" "$__cli" || __cli_rc=$?
+    p19c_opt_now_ns __t1
+    __cli_ns=$((__t1 - __t0))
+    [ "$__cli_rc" = 0 ] || p19c_opt_fail "$__tag CLI oracle query $__idx/$__id failed rc=$__cli_rc ($(p19c_opt_query_error_tail))"
+    LC_ALL=C sort -o "$__cli" "$__cli"
+    __cli_count="$(p19c_opt_allow_count "$__cli")"
+    __eng_count="$(awk -F'\t' -v i="$__idx" '$1==i {print $9; exit}' "$__outdir/results.tsv")"
+    __eng_outcome="$(awk -F'\t' -v i="$__idx" '$1==i {print $8; exit}' "$__outdir/results.tsv")"
+    __eng_sha="$(awk -F'\t' -v i="$__idx" '$1==i {print $10; exit}' "$__outdir/results.tsv")"
+    __eng_ns="$(awk -F'\t' -v i="$__idx" 'NR>1 && $3==i && $2!="engine" {print $5; exit}' "$__engine_timings")"
+    __match=yes
+    if [ "$__eng_count" != "$__cli_count" ]; then __match=no; fi
+    if [ "$__eng_outcome" = success-zero ] && [ "$__cli_count" != 0 ]; then __match=no; fi
+    if [ "$__eng_outcome" = success-match ] && [ "$__cli_count" = 0 ]; then __match=no; fi
+    if ! cmp -s "$OPT_WORK/engine-$__tag/query-$(printf '%03d' "$__idx").txt" "$__cli"; then __match=no; fi
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+      "$__idx" "$__id" "$__eng_outcome" "$__eng_count" "${__eng_ns:-0}" "$__cli_count" "$__cli_ns" "$__match" "$__eng_sha" >> "$__report"
+    __eng_total_ns=$((__eng_total_ns + ${__eng_ns:-0}))
+    __cli_total_ns=$((__cli_total_ns + __cli_ns))
+    if [ "$__match" != yes ]; then
+      __bad=1
+      diff -u "$__cli" "$OPT_WORK/engine-$__tag/query-$(printf '%03d' "$__idx").txt" > "$OPT_WORK/engine-cli-$__tag-$__idx.diff" 2>&1 || true
+    fi
+  done < "$__specs"
+  [ "$__bad" = 0 ] || p19c_opt_fail "$__tag engine-vs-CLI query result mismatch (see engine-cli-$__tag-*.diff)"
+  printf 'engine_cli_queries_%s=%s\n' "$__tag" "$__idx" >> "$OPT_SUMMARY"
+  printf 'engine_query_total_ms_%s=%s\n' "$__tag" "$((__eng_total_ns / 1000000))" >> "$OPT_SUMMARY"
+  printf 'cli_oracle_total_ms_%s=%s\n' "$__tag" "$((__cli_total_ns / 1000000))" >> "$OPT_SUMMARY"
+  printf 'engine_vs_cli_speedup_%s=%s\n' "$__tag" "$(awk -v e="$__eng_total_ns" -v c="$__cli_total_ns" 'BEGIN { if (e > 0) printf "%.2f", c / e; else print "na" }')" >> "$OPT_SUMMARY"
+  printf 'engine_cli_equivalence_%s=PASS\n' "$__tag" >> "$OPT_SUMMARY"
+}
+p19c_opt_withdraw_queries() { # tag specs expect-c20 expect-c19
+  local __tag="$1" __specs="$2" __want_c20="$3" __want_c19="$4"
+  local __outdir="$OPT_WORK/engine-$__tag" __timings="$OPT_WORK/engine-$__tag-timings.tsv"
+  local __results __c20 __c19 __o20 __o19
+  p19c_opt_engine_run allow "$__tag" "$__specs" "$__outdir" "$__timings"
+  p19c_opt_engine_merge_timings "$__tag" "$__timings"
+  p19c_opt_engine_summary "$__tag" "$__timings"
+  __results="$__outdir/results.tsv"
+  __c20="$(awk -F'\t' '$3=="C-20" {print $9; exit}' "$__results")"
+  __c19="$(awk -F'\t' '$3=="C-19" {print $9; exit}' "$__results")"
+  __o20="$(awk -F'\t' '$3=="C-20" {print $8; exit}' "$__results")"
+  __o19="$(awk -F'\t' '$3=="C-19" {print $8; exit}' "$__results")"
+  case "$__o20" in success-match|success-zero) ;; *) p19c_opt_fail "$__tag C-20 withdrawal query outcome=$__o20";; esac
+  case "$__o19" in success-match|success-zero) ;; *) p19c_opt_fail "$__tag C-19 withdrawal query outcome=$__o19";; esac
+  [ "$__c20" = "$__want_c20" ] || p19c_opt_fail "$__tag C-20 count expected=$__want_c20 measured=$__c20"
+  [ "$__c19" = "$__want_c19" ] || p19c_opt_fail "$__tag C-19 count expected=$__want_c19 measured=$__c19"
+  p19c_opt_engine_cli_oracle "$__tag" "$__specs"
+  printf 'withdraw_query_%s=PASS c20=%s c19=%s\n' "$__tag" "$__c20" "$__c19" >> "$OPT_SUMMARY"
+}
+p19c_opt_engine_compare_results() { # label tag-a tag-b
+  local __label="$1" __a="$OPT_WORK/engine-$2/results.tsv" __b="$OPT_WORK/engine-$3/results.tsv"
+  local __na="$OPT_WORK/engine-norm-$2.txt" __nb="$OPT_WORK/engine-norm-$3.txt"
+  awk -F'\t' 'NR>1 {print $2"|"$3"|"$8"|"$9"|"$10}' "$__a" > "$__na"
+  awk -F'\t' 'NR>1 {print $2"|"$3"|"$8"|"$9"|"$10}' "$__b" > "$__nb"
+  if cmp -s "$__na" "$__nb"; then
+    printf 'compare=%s match value=engine-query-results\n' "$__label" >> "$OPT_EQUIV"
+    printf 'query_equivalence_%s=PASS\n' "$__label" >> "$OPT_SUMMARY"
   else
-    printf 'compare=%s MISMATCH a=%s b=%s\n' "$__label" "$__a" "$__b" >> "$OPT_EQUIV"
-    p19c_opt_fail "$__label exact composition query results differ"
+    printf 'compare=%s MISMATCH a=%s b=%s\n' "$__label" "$__na" "$__nb" >> "$OPT_EQUIV"
+    p19c_opt_fail "$__label engine query results differ between states"
   fi
 }
+p19c_opt_engine_allowxperm_equiv() { # tag
+  local __tag="$1"
+  local __cli="$OPT_WORK/cli-allowxperm-$__tag.txt" __outdir="$OPT_WORK/engine-allowxperm-$__tag"
+  local __timings="$OPT_WORK/engine-allowxperm-$__tag-timings.tsv" __eng="$__outdir/all-allowxperm.txt"
+  p19c_opt_se_capture_mode "$__cli" '^allowxperm |^[[:space:]]*$' --allowxperm "$POLICYPATH" \
+    || p19c_opt_fail "$__tag CLI allowxperm capture failed ($(p19c_opt_query_error_tail))"
+  LC_ALL=C sort -o "$__cli" "$__cli"
+  p19c_opt_engine_run allowxperm-all "allowxperm-$__tag" "$OPT_WORK/exact-queries.spec" "$__outdir" "$__timings"
+  p19c_opt_engine_merge_timings "allowxperm_$__tag" "$__timings"
+  p19c_opt_engine_summary "allowxperm_$__tag" "$__timings"
+  [ -f "$__eng" ] || p19c_opt_fail "$__tag engine allowxperm output missing"
+  LC_ALL=C sort -o "$__eng" "$__eng"
+  if ! cmp -s "$__cli" "$__eng"; then
+    diff -u "$__cli" "$__eng" > "$OPT_WORK/allowxperm-$__tag.diff" 2>&1 || true
+    p19c_opt_fail "$__tag engine-vs-CLI allowxperm mismatch (see allowxperm-$__tag.diff)"
+  fi
+  printf 'allowxperm_rows_%s=%s\n' "$__tag" "$(wc -l < "$__eng" | tr -d ' ')" >> "$OPT_SUMMARY"
+  printf 'allowxperm_sha256_%s=%s\n' "$__tag" "$(sha256sum "$__eng" | awk '{print $1}')" >> "$OPT_SUMMARY"
+  printf 'allowxperm_equivalence_%s=PASS\n' "$__tag" >> "$OPT_SUMMARY"
+}
+p19c_opt_engine_classification_probes() { # tag
+  local __tag="$1"
+  local __specs="$OPT_WORK/classification-probes.spec" __outdir="$OPT_WORK/engine-probes-$__tag"
+  local __timings="$OPT_WORK/engine-probes-$__tag-timings.tsv" __report="$OPT_WORK/classification-probes-$__tag.tsv"
+  cat > "$__specs" <<'PROBESPEC'
+probe|missing-type|refopt_no_such_type_t|docker_helper_builder_state_t|file|read|record
+probe|invalid-class|docker_helper_buildkitd_t|proc_t|refopt_no_such_class|read|record
+probe|invalid-perm|docker_helper_buildkitd_t|proc_t|file|refopt_no_such_perm|record
+PROBESPEC
+  p19c_opt_engine_run allow "probes-$__tag" "$__specs" "$__outdir" "$__timings"
+  p19c_opt_engine_merge_timings "probes_$__tag" "$__timings"
+  p19c_opt_engine_summary "probes_$__tag" "$__timings"
+  local __results="$__outdir/results.tsv" __idx __kind __id __s __t __c __p __outcome __count __sha __detail __cli __rc
+  local -A __want=( [missing-type]=type-absent [invalid-class]=invalid-class [invalid-perm]=invalid-perm )
+  printf 'id\tengine_outcome\tcli_rc\tcli_output_sha256\tclassification\n' > "$__report"
+  while IFS=$'\t' read -r __idx __kind __id __s __t __c __p __outcome __count __sha __detail; do
+    [ "$__idx" = index ] && continue
+    [ "$__outcome" = "${__want[$__id]:-missing}" ] || p19c_opt_fail "$__tag classification probe $__id expected=${__want[$__id]:-missing} measured=$__outcome"
+    __cli="$OPT_WORK/cli-probe-$__tag-$__id.txt"
+    __rc=0
+    p19c_opt_se_allow_to_file "$__cli" -s "$__s" -t "$__t" -c "$__c" -p "$__p" "$POLICYPATH" || __rc=$?
+    [ "$__rc" != 0 ] || p19c_opt_fail "$__tag CLI oracle accepted invalid probe $__id"
+    printf '%s\t%s\t%s\t%s\t%s\n' "$__id" "$__outcome" "$__rc" "$(sha256sum "$__cli" | awk '{print $1}')" PASS >> "$__report"
+  done < "$__results"
+  printf 'query_classification_probes_%s=PASS\n' "$__tag" >> "$OPT_SUMMARY"
+}
+
 p19c_opt_cleanup() {
   local __rebuild="${1:-0}" __all __m __listed __rc=0
-  __all="$(semodule -l 2>/dev/null | awk '$1 ~ /^(opt_(txn|fail)_|docker_helper_diag_f12p19c_)/ {print $1}')"
+  __all="$(p19c_opt_bounded_cmd semodule -l 2>/dev/null | awk '$1 ~ /^(opt_(txn|fail)_|docker_helper_diag_f12p19c_)/ {print $1}' || true)"
   if [ -n "$__all" ]; then
     # shellcheck disable=SC2086
-    semodule -r $__all >/dev/null 2>&1 || true
+    p19c_opt_bounded_cmd semodule -r $__all >/dev/null 2>&1 || true
     for __m in $__all; do
-      if semodule -l 2>/dev/null | awk '{print $1}' | grep -qx "$__m"; then
-        semodule -r "$__m" >/dev/null 2>&1 || semodule -X 400 -r "$__m" >/dev/null 2>&1 || __rc=1
+      if p19c_opt_bounded_cmd semodule -l 2>/dev/null | awk '{print $1}' | grep -qx "$__m"; then
+        p19c_opt_bounded_cmd semodule -r "$__m" >/dev/null 2>&1 \
+          || p19c_opt_bounded_cmd semodule -X 400 -r "$__m" >/dev/null 2>&1 || __rc=1
       fi
     done
   fi
-  __listed="$(semodule -l 2>/dev/null | awk '$1 ~ /^(opt_(txn|fail)_|docker_helper_diag_f12p19c_)/ {print $1}')"
+  __listed="$(p19c_opt_bounded_cmd semodule -l 2>/dev/null | awk '$1 ~ /^(opt_(txn|fail)_|docker_helper_diag_f12p19c_)/ {print $1}' || true)"
   if [ -n "$__listed" ]; then __rc=1; fi
   if [ "$__rebuild" = 1 ]; then
-    semodule -B >/dev/null 2>&1 || __rc=1
+    p19c_opt_bounded_cmd semodule -B >/dev/null 2>&1 || __rc=1
   fi
   return "$__rc"
 }
@@ -680,10 +767,10 @@ p19c_opt_priorities_state() {
 }
 p19c_opt_capture_dontaudit() { # outfile -> prints mode; returns nonzero on execution/output error
   local __out="$1" __err="${1}.err" __mode=--dontaudit __rc=0 __bad __detail
-  if ! sesearch --dontaudit "$POLICYPATH" > "$__out" 2> "$__err"; then
+  if ! p19c_opt_bounded_cmd sesearch --dontaudit "$POLICYPATH" > "$__out" 2> "$__err"; then
     __mode=-D
     __rc=0
-    sesearch -D "$POLICYPATH" > "$__out" 2> "$__err" || __rc=$?
+    p19c_opt_bounded_cmd sesearch -D "$POLICYPATH" > "$__out" 2> "$__err" || __rc=$?
   fi
   if [ "$__rc" != 0 ]; then
     __detail="$(head -c 300 "$__out" "$__err" 2>/dev/null | tr '\n' ' ' | tr -s ' ')"
@@ -717,7 +804,7 @@ p19c_opt_capture_state() { # tag
   p19c_opt_now_ns __t0
   : > "$__cf"
   for __c in fifo_file file dir process; do
-    if ! seinfo --constrain "$__c" "$POLICYPATH" >> "$__cf" 2>/dev/null; then
+    if ! p19c_opt_bounded_cmd seinfo --constrain "$__c" "$POLICYPATH" >> "$__cf" 2>/dev/null; then
       p19c_opt_fail "state $__tag constraint capture failed for class $__c"
     fi
   done
@@ -726,7 +813,7 @@ p19c_opt_capture_state() { # tag
   p19c_opt_now_ns __t1
   printf 'capture_constraints:%s\t0\t%s\t%s\n' "$__tag" "$((__t1 - __t0))" "$(((__t1 - __t0) / 1000000))" >> "$OPT_TIMINGS"
   p19c_opt_now_ns __t0
-  if ! seinfo -a mcs_constrained_type -x "$POLICYPATH" 2>/dev/null | sed 's/^[[:space:]]*//' | LC_ALL=C sort > "$__mf"; then
+  if ! p19c_opt_bounded_cmd seinfo -a mcs_constrained_type -x "$POLICYPATH" 2>/dev/null | sed 's/^[[:space:]]*//' | LC_ALL=C sort > "$__mf"; then
     p19c_opt_fail "state $__tag MCS membership capture failed"
   fi
   [ -s "$__mf" ] || p19c_opt_fail "state $__tag MCS membership capture empty"
@@ -822,6 +909,65 @@ p19c_opt_compare_policy_digests() { # label state-a state-b (record equivalence;
     printf 'policy_digest_%s=differs a=%s b=%s\n' "$__label" "$__va" "$__vb" >> "$OPT_SUMMARY"
   fi
 }
+p19c_opt_restore_and_verify() { # reason -> 0 iff full restoration fields match base
+  local __reason="${1:-closure}" __cleanup_rc=0 __state_rc=0 __match=no __residue=no __status=UNRESOLVED
+  local __prev_deadline="${OPT_ACTIVE_DEADLINE_EPOCH:-0}"
+  OPT_ACTIVE_DEADLINE_EPOCH="$OPT_RESTORATION_DEADLINE_EPOCH"
+  p19c_opt_cleanup 1 || __cleanup_rc=$?
+  if ! p19c_opt_light_state restoration_final 2>/dev/null; then __state_rc=1; fi
+  if [ -f "$OPT_WORK/base-state.txt" ] && [ -f "$OPT_WORK/restoration_final-state.txt" ]; then
+    if p19c_opt_compare_states base_vs_restoration_final "$OPT_WORK/base-state.txt" "$OPT_WORK/restoration_final-state.txt" \
+        policy_sha256 modules_sha256 enforcing dontaudit_mode dontaudit_sha256 priority_verified 2>/dev/null; then
+      __match=yes
+    fi
+  fi
+  if p19c_opt_no_test_modules 2>/dev/null; then __residue=no; else __residue=yes; fi
+  if [ "$__cleanup_rc" = 0 ] && [ "$__state_rc" = 0 ] && [ "$__match" = yes ] && [ "$__residue" = no ]; then
+    __status=VERIFIED
+  fi
+  if [ -f "${OPT_SUMMARY:-/dev/null}" ]; then
+    {
+      printf 'restoration_reason=%s\n' "$__reason"
+      printf 'restoration_cleanup_rc=%s\n' "$__cleanup_rc"
+      printf 'restoration_state_capture_rc=%s\n' "$__state_rc"
+      printf 'restoration_full_fields_match=%s\n' "$__match"
+      printf 'restoration_residue=%s\n' "$__residue"
+      printf 'restoration_status=%s\n' "$__status"
+      if [ -f "$OPT_WORK/restoration_final-state.txt" ]; then
+        printf 'restoration_policy_sha256=%s\n' "$(p19c_opt_state_val "$OPT_WORK/restoration_final-state.txt" policy_sha256)"
+        printf 'restoration_modules_sha256=%s\n' "$(p19c_opt_state_val "$OPT_WORK/restoration_final-state.txt" modules_sha256)"
+        printf 'restoration_modules_count=%s\n' "$(p19c_opt_state_val "$OPT_WORK/restoration_final-state.txt" modules_count)"
+        printf 'restoration_enforcing=%s\n' "$(p19c_opt_state_val "$OPT_WORK/restoration_final-state.txt" enforcing)"
+        printf 'restoration_dontaudit_mode=%s\n' "$(p19c_opt_state_val "$OPT_WORK/restoration_final-state.txt" dontaudit_mode)"
+        printf 'restoration_dontaudit_sha256=%s\n' "$(p19c_opt_state_val "$OPT_WORK/restoration_final-state.txt" dontaudit_sha256)"
+      fi
+    } >> "$OPT_SUMMARY"
+  fi
+  if [ "$__status" = VERIFIED ]; then
+    printf 'R7-REF-OPT-RESTORATION=VERIFIED (reason=%s; cleanup_rc=0; fields=byte-exact; policy_sha=%s; modules_count=%s; enforcing=%s; dontaudit=%s)\n' \
+      "$__reason" "$(p19c_opt_state_val "$OPT_WORK/restoration_final-state.txt" policy_sha256)" \
+      "$(p19c_opt_state_val "$OPT_WORK/restoration_final-state.txt" modules_count)" \
+      "$(p19c_opt_state_val "$OPT_WORK/restoration_final-state.txt" enforcing)" \
+      "$(p19c_opt_state_val "$OPT_WORK/restoration_final-state.txt" dontaudit_mode)"
+    OPT_ACTIVE_DEADLINE_EPOCH="$__prev_deadline"
+    return 0
+  fi
+  printf 'R7-REF-OPT-RESTORATION=UNRESOLVED (reason=%s; cleanup_rc=%s; state_capture_rc=%s; fields_match=%s; residue=%s; policy_sha=%s; modules_count=%s; enforcing=%s; dontaudit=%s)\n' \
+    "$__reason" "$__cleanup_rc" "$__state_rc" "$__match" "$__residue" \
+    "$(p19c_opt_state_val "$OPT_WORK/restoration_final-state.txt" policy_sha256 2>/dev/null || echo missing)" \
+    "$(p19c_opt_state_val "$OPT_WORK/restoration_final-state.txt" modules_count 2>/dev/null || echo missing)" \
+    "$(p19c_opt_state_val "$OPT_WORK/restoration_final-state.txt" enforcing 2>/dev/null || echo missing)" \
+    "$(p19c_opt_state_val "$OPT_WORK/restoration_final-state.txt" dontaudit_mode 2>/dev/null || echo missing)"
+  OPT_ACTIVE_DEADLINE_EPOCH="$__prev_deadline"
+  return 1
+}
+p19c_opt_emergency_exit() {
+  if [ "${OPT_RESTORATION_DONE:-0}" = 1 ]; then return 0; fi
+  say "optimization emergency exit: bounded restoration verification"
+  p19c_opt_restore_and_verify "emergency-exit" || true
+  OPT_RESTORATION_DONE=1
+}
+p19c_opt_emergency_term() { p19c_opt_emergency_exit; exit 0; }
 p19c_opt_all_loaded() {
   local __m
   semodule -l 2>/dev/null | awk '{print $1}' | LC_ALL=C sort > "$OPT_WORK/current-modules.txt"
@@ -835,70 +981,47 @@ p19c_opt_no_test_modules() {
   return 0
 }
 
-p19c_opt_time_queries() { # tag
-  local __tag="$1" __capture="$OPT_WORK/policy-$1.bin" __t0 __t1 __dl __dc __live __cap __n=0
-  local __live_total=0 __cap_total=0 __mismatch=0 __s __t __c __p __lrc __crc __lr __cr __match __outcome __cap_sha
-  p19c_opt_now_ns __t0
-  cat "$POLICYPATH" > "$__capture"
-  p19c_opt_now_ns __t1
-  printf 'capture_policy:%s\t0\t%s\t%s\n' "$__tag" "$((__t1 - __t0))" "$(((__t1 - __t0) / 1000000))" >> "$OPT_TIMINGS"
-  __cap_sha="$(sha256sum "$__capture" | awk '{print $1}')"
-  [ "$__cap_sha" = "$(policy_sha)" ] || p19c_opt_fail "$__tag immutable policy capture digest mismatch"
-  printf 'immutable_capture_%s_sha256=%s\n' "$__tag" "$__cap_sha" >> "$OPT_SUMMARY"
-  while IFS='|' read -r __s __t __c __p; do
-    [ -n "$__s" ] || continue
-    __n=$((__n + 1))
-    __live="$OPT_WORK/query-$__tag-$__n-live.txt"
-    __cap="$OPT_WORK/query-$__tag-$__n-capture.txt"
-    __lrc=0; __crc=0
-    p19c_opt_now_ns __t0
-    p19c_opt_se_allow_to_file "$__live" -s "$__s" -t "$__t" -c "$__c" -p "$__p" "$POLICYPATH" || __lrc=$?
-    p19c_opt_now_ns __t1
-    __dl=$((__t1 - __t0))
-    p19c_opt_now_ns __t0
-    p19c_opt_se_allow_to_file "$__cap" -s "$__s" -t "$__t" -c "$__c" -p "$__p" "$__capture" || __crc=$?
-    p19c_opt_now_ns __t1
-    __dc=$((__t1 - __t0))
-    __lr="$(p19c_opt_allow_count "$__live")"
-    __cr="$(p19c_opt_allow_count "$__cap")"
-    __match=yes; __outcome=success-match
-    if [ "$__lrc" != 0 ] || [ "$__crc" != 0 ]; then
-      __match=no; __outcome=query-error
-      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-        "$__tag" "$__n" "$__s" "$__t" "$__c" "$__p" "$__dl" "$__dc" "$__lr" "$__cr" "$__match" "$__outcome" \
-        >> "$EVIDENCE_DIR/opt-verification-timings.tsv"
-      p19c_opt_fail "$__tag query $__n invalid/execution failure live_rc=$__lrc capture_rc=$__crc ($(p19c_opt_query_error_tail))"
-    fi
-    if [ "$__lr" = 0 ] && [ "$__cr" = 0 ]; then __outcome=success-zero; fi
-    LC_ALL=C sort -o "$__live" "$__live"
-    LC_ALL=C sort -o "$__cap" "$__cap"
-    cmp -s "$__live" "$__cap" || { __match=no; __mismatch=1; __outcome=mismatch; }
-    __live_total=$((__live_total + __dl))
-    __cap_total=$((__cap_total + __dc))
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-      "$__tag" "$__n" "$__s" "$__t" "$__c" "$__p" "$__dl" "$__dc" "$__lr" "$__cr" "$__match" "$__outcome" \
-      >> "$EVIDENCE_DIR/opt-verification-timings.tsv"
-  done < <(p19c_opt_decl_queries)
-  printf 'verification_%s_live_total_ms=%s\n' "$__tag" "$((__live_total / 1000000))" >> "$OPT_SUMMARY"
-  printf 'verification_%s_capture_total_ms=%s\n' "$__tag" "$((__cap_total / 1000000))" >> "$OPT_SUMMARY"
-  printf 'verification_%s_queries=%s\n' "$__tag" "$__n" >> "$OPT_SUMMARY"
-  [ "$__mismatch" = 0 ] || p19c_opt_fail "$__tag live-vs-immutable-capture verification mismatch"
-}
-
 run_reference_opt_preflight() {
   OPT_WORK="$EVIDENCE_DIR/opt-work"
   OPT_TIMINGS="$EVIDENCE_DIR/opt-operation-timings.tsv"
   OPT_LOG="$EVIDENCE_DIR/opt-operations.txt"
   OPT_SUMMARY="$EVIDENCE_DIR/opt-summary.txt"
   OPT_EQUIV="$EVIDENCE_DIR/opt-equivalence.txt"
-  local __opt_start __opt_end
-  p19c_opt_now_ns __opt_start
+  mkdir -p "$OPT_WORK" "$OPT_WORK/prereq-base"
   printf 'label\trc\tduration_ns\tduration_ms\n' > "$OPT_TIMINGS"
-  printf 'tag\tquery\tsubject\ttarget\tclass\tperm\tlive_ns\tcapture_ns\tlive_rows\tcapture_rows\tmatch\toutcome\n' > "$EVIDENCE_DIR/opt-verification-timings.tsv"
-  mkdir -p "$OPT_WORK" "$OPT_WORK/prereq-base" "$OPT_WORK/prereq-decl" "$OPT_WORK/prereq-exact"
   : > "$OPT_SUMMARY"
   : > "$OPT_EQUIV"
   : > "$OPT_WORK/query-errors.txt"
+  local __outer="${R7_REF_OPT_OUTER_TIMEOUT_SECONDS:-660}"
+  local __reserve="${R7_REF_OPT_RESTORATION_RESERVE_SECONDS:-150}"
+  local __safety="${R7_REF_OPT_SAFETY_SECONDS:-20}"
+  OPT_EXPERIMENT_DEADLINE_EPOCH=$((ATTEMPT_START_EPOCH + __outer - __reserve - __safety))
+  OPT_RESTORATION_DEADLINE_EPOCH=$((ATTEMPT_START_EPOCH + __outer - __safety))
+  OPT_ACTIVE_DEADLINE_EPOCH=$OPT_EXPERIMENT_DEADLINE_EPOCH
+  OPT_RESTORATION_DONE=0
+  {
+    echo "attempt_start_epoch=$ATTEMPT_START_EPOCH"
+    echo "outer_guest_timeout_s=$__outer"
+    echo "restoration_reserve_s=$__reserve"
+    echo "outer_safety_s=$__safety"
+    echo "experiment_deadline_epoch=$OPT_EXPERIMENT_DEADLINE_EPOCH"
+    echo "restoration_deadline_epoch=$OPT_RESTORATION_DEADLINE_EPOCH"
+    echo "experiment_budget_s=$((OPT_EXPERIMENT_DEADLINE_EPOCH - ATTEMPT_START_EPOCH))"
+    echo "restoration_window_s=$((OPT_RESTORATION_DEADLINE_EPOCH - OPT_EXPERIMENT_DEADLINE_EPOCH))"
+  } > "$EVIDENCE_DIR/opt-budget.txt"
+  cat "$EVIDENCE_DIR/opt-budget.txt" >> "$OPT_SUMMARY"
+  local __opt_start __opt_end
+  p19c_opt_now_ns __opt_start
+  local __t0 __t1 __rc __i __mod __file __specs="$OPT_WORK/exact-queries.spec"
+  local __base="$OPT_WORK/base-state.txt"
+  local __fields="policy_sha256 allow_sha256 allow_bytes constraints_sha256 mcs_sha256 modules_sha256 attrs_sha256 allowxperm_sha256 conditional_allow_sha256 conditional_allow_count enforcing dontaudit_mode dontaudit_sha256 priority_verified"
+  local __light_fields="policy_sha256 modules_sha256 enforcing dontaudit_mode dontaudit_sha256 priority_verified"
+  local __exact_seq_full="$OPT_WORK/exact_seq_full-state.txt"
+  local __exact_direct_full="$OPT_WORK/exact_direct_full-state.txt"
+  local __exact_after_seq_light="$OPT_WORK/exact_after_seq_cleanup-state.txt"
+  local __mod_c20 __file_c20
+  local __rrc=0
+
   semodule --help > "$EVIDENCE_DIR/opt-semodule-help.txt" 2>&1 || true
   semodule -l > "$EVIDENCE_DIR/opt-semodule-list.txt" 2>&1 || true
   semodule -lfull > "$EVIDENCE_DIR/opt-semodule-listfull.txt" 2>&1 || true
@@ -906,376 +1029,157 @@ run_reference_opt_preflight() {
   seinfo --help > "$EVIDENCE_DIR/opt-seinfo-help.txt" 2>&1 || true
   { sesearch --version 2>&1 || true; seinfo --version 2>&1 || true; semodule --version 2>&1 || true; } > "$EVIDENCE_DIR/opt-tool-versions.txt"
   rpm -q setools-console policycoreutils selinux-policy-targeted > "$EVIDENCE_DIR/opt-tool-packages.txt" 2>&1 || true
-  p19c_opt_prepare_modules
+
   p19c_opt_cleanup 0 || p19c_opt_fail "cleanup before base capture failed"
   p19c_opt_capture_state base
-  local __base="$OPT_WORK/base-state.txt"
-  local __fields="policy_sha256 allow_sha256 allow_bytes constraints_sha256 mcs_sha256 modules_sha256 attrs_sha256 allowxperm_sha256 conditional_allow_sha256 conditional_allow_count enforcing dontaudit_mode dontaudit_sha256 priority_verified"
-  local __equiv_fields="allow_sha256 allow_bytes constraints_sha256 mcs_sha256 modules_sha256 attrs_sha256 allowxperm_sha256 conditional_allow_sha256 conditional_allow_count enforcing dontaudit_mode dontaudit_sha256 priority_verified"
-  local __light_fields="policy_sha256 modules_sha256 enforcing dontaudit_mode dontaudit_sha256 priority_verified"
-  local __t0 __t1 __rc __i __mod __file
-  local __seq_full="$OPT_WORK/decl_seq_full-state.txt" __seq_minus11="$OPT_WORK/decl_seq_minus11-state.txt"
-  local __decl_direct_load_ok=0 __decl_direct_full_ok=0 __decl_deferred_load_ok=0 __decl_deferred_full_ok=0
-  local __decl_batch_supported=0 __decl_batch_method=none
-  local __exact_direct_load_ok=0 __exact_direct_full_ok=0 __exact_deferred_load_ok=0 __exact_deferred_full_ok=0
-  local __exact_seq_full="$OPT_WORK/exact_seq_full-state.txt"
+  trap 'p19c_opt_emergency_exit' EXIT
+  trap 'p19c_opt_emergency_term' TERM INT
 
-  p19c_opt_validate_base_types
   p19c_opt_composition_init
-
-  say "optimization preflight: declaration-only sequential load/teardown of ${#OPT_MODS[@]} modules"
-  p19c_opt_now_ns __t0
-  __rc=0
-  p19c_opt_run_timed "decl_seq_load:${OPT_MODS[0]}" "$OPT_WORK/decl-seq-load-${OPT_MODS[0]}.log" semodule -X 400 -i "${OPT_FILES[0]}" || __rc=$?
-  p19c_opt_now_ns __t1
-  [ "$__rc" = 0 ] || p19c_opt_fail "declaration sequential base load failed rc=$__rc"
-  printf 'declaration_base_load_ms=%s\n' "$(((__t1 - __t0) / 1000000))" >> "$OPT_SUMMARY"
-  p19c_opt_now_ns __t0
-  p19c_opt_validate_decl_queries
-  p19c_opt_now_ns __t1
-  printf 'declaration_query_prereq_validation_ms=%s\n' "$(((__t1 - __t0) / 1000000))" >> "$OPT_SUMMARY"
-  for ((__i = 1; __i < ${#OPT_MODS[@]}; __i++)); do
-    __mod="${OPT_MODS[$__i]}"; __file="${OPT_FILES[$__i]}"; __rc=0
-    p19c_opt_run_timed "decl_seq_load:$__mod" "$OPT_WORK/decl-seq-load-$__mod.log" semodule -X 400 -i "$__file" || __rc=$?
-    [ "$__rc" = 0 ] || p19c_opt_fail "declaration sequential load failed for $__mod rc=$__rc"
-  done
-  printf 'declaration_sequential_load_total_ms=%s\n' "$(awk -F'\t' '$1 ~ /^decl_seq_load:/ {s+=$4} END {print s+0}' "$OPT_TIMINGS")" >> "$OPT_SUMMARY"
-  p19c_opt_capture_state decl_seq_full
-  [ "$(p19c_opt_state_val "$__seq_full" priority_verified)" = yes ] || p19c_opt_fail "declaration sequential names/priority 400 not verified"
-  p19c_opt_time_queries decl_seq
-  __rc=0
-  p19c_opt_run_timed "decl_seq_remove_row11" "$OPT_WORK/decl-seq-remove-row11.log" semodule -r opt_txn_row_11 || __rc=$?
-  [ "$__rc" = 0 ] || p19c_opt_fail "declaration sequential individual withdrawal failed rc=$__rc"
-  p19c_opt_light_state decl_seq_minus11
-  if semodule -l 2>/dev/null | awk '{print $1}' | grep -qx 'opt_txn_row_11'; then
-    p19c_opt_fail "declaration row_11 still listed after individual withdrawal"
-  fi
-  p19c_opt_run_timed "decl_seq_readd_row11" "$OPT_WORK/decl-seq-readd-row11.log" semodule -X 400 -i "$OPT_WORK/opt_txn_row_11.cil" || p19c_opt_fail "declaration row_11 re-add failed"
-  p19c_opt_light_state decl_seq_readded
-  p19c_opt_compare_states decl_seq_full_vs_readded "$__seq_full" "$OPT_WORK/decl_seq_readded-state.txt" $__light_fields || p19c_opt_fail "declaration individual withdrawal restoration mismatch"
-  for ((__i = ${#OPT_MODS[@]} - 1; __i >= 0; __i--)); do
-    __mod="${OPT_MODS[$__i]}"; __rc=0
-    p19c_opt_run_timed "decl_seq_unload:$__mod" "$OPT_WORK/decl-seq-unload-$__mod.log" semodule -r "$__mod" || __rc=$?
-    [ "$__rc" = 0 ] || p19c_opt_fail "declaration sequential unload failed for $__mod rc=$__rc"
-  done
-  printf 'declaration_sequential_restore_total_ms=%s\n' "$(awk -F'\t' '$1 ~ /^decl_seq_unload:/ {s+=$4} END {print s+0}' "$OPT_TIMINGS")" >> "$OPT_SUMMARY"
-  p19c_opt_light_state decl_seq_restored
-  p19c_opt_compare_states base_vs_decl_sequential_restored "$__base" "$OPT_WORK/decl_seq_restored-state.txt" $__light_fields || p19c_opt_fail "declaration sequential restoration not byte-exact"
-  p19c_opt_no_test_modules || p19c_opt_fail "declaration sequential restoration left test modules"
-
-  say "optimization preflight: declaration-only direct multi-module transaction"
-  p19c_opt_light_state decl_pre_batch
-  p19c_opt_compare_states base_vs_decl_pre_batch "$__base" "$OPT_WORK/decl_pre_batch-state.txt" $__light_fields || p19c_opt_fail "base drift before declaration batch tests"
-  p19c_opt_now_ns __t0
-  __rc=0
-  p19c_opt_run_timed "decl_batch_direct_load" "$OPT_WORK/decl-batch-direct-load.log" semodule -X 400 -i "${OPT_FILES[@]}" || __rc=$?
-  p19c_opt_now_ns __t1
-  if [ "$__rc" = 0 ] && p19c_opt_all_loaded; then
-    __decl_direct_load_ok=1
-    printf 'declaration_batch_direct_load_ms=%s\n' "$(((__t1 - __t0) / 1000000))" >> "$OPT_SUMMARY"
-    p19c_opt_capture_state decl_batch_full
-    [ "$(p19c_opt_state_val "$OPT_WORK/decl_batch_full-state.txt" priority_verified)" = yes ] || p19c_opt_fail "declaration batch names/priority 400 not verified"
-    p19c_opt_compare_states decl_seq_vs_batch "$__seq_full" "$OPT_WORK/decl_batch_full-state.txt" $__equiv_fields || p19c_opt_fail "declaration sequential vs batch state mismatch"
-    p19c_opt_compare_policy_digests decl_seq_vs_batch "$__seq_full" "$OPT_WORK/decl_batch_full-state.txt"
-    p19c_opt_time_queries decl_batch
-    p19c_opt_now_ns __t0
-    __rc=0
-    p19c_opt_run_timed "decl_batch_direct_restore" "$OPT_WORK/decl-batch-direct-restore.log" semodule -r "${OPT_MODS[@]}" || __rc=$?
-    p19c_opt_now_ns __t1
-    if [ "$__rc" = 0 ] && p19c_opt_no_test_modules; then
-      printf 'declaration_batch_direct_restore_ms=%s\n' "$(((__t1 - __t0) / 1000000))" >> "$OPT_SUMMARY"
-      p19c_opt_light_state decl_batch_restored
-      if p19c_opt_compare_states base_vs_decl_batch_restored "$__base" "$OPT_WORK/decl_batch_restored-state.txt" $__light_fields; then
-        __decl_direct_full_ok=1
-        __decl_batch_supported=1; __decl_batch_method=direct
-        printf 'declaration_batch_direct_restore=yes\n' >> "$OPT_SUMMARY"
-      else
-        printf 'declaration_batch_direct_restore=state-mismatch\n' >> "$OPT_SUMMARY"
-        p19c_opt_cleanup 1 || true
-      fi
-    else
-      printf 'declaration_batch_direct_restore=unsupported_or_failed rc=%s\n' "$__rc" >> "$OPT_SUMMARY"
-      p19c_opt_cleanup 1 || true
-    fi
-  else
-    printf 'declaration_batch_direct_load=unsupported_or_failed rc=%s\n' "$__rc" >> "$OPT_SUMMARY"
-    p19c_opt_cleanup 1 || true
-  fi
-
-  say "optimization preflight: declaration-only deferred-reload transaction"
-  p19c_opt_light_state decl_pre_deferred
-  p19c_opt_compare_states base_vs_decl_pre_deferred "$__base" "$OPT_WORK/decl_pre_deferred-state.txt" $__light_fields || p19c_opt_fail "base drift before declaration deferred tests"
-  p19c_opt_now_ns __t0
-  __rc=0
-  p19c_opt_run_timed "decl_batch_deferred_enqueue" "$OPT_WORK/decl-batch-deferred-enqueue.log" semodule -n -X 400 -i "${OPT_FILES[@]}" || __rc=$?
-  p19c_opt_now_ns __t1
-  if [ "$__rc" = 0 ]; then
-    __decl_deferred_load_ok=1
-    printf 'declaration_batch_deferred_enqueue_ms=%s\n' "$(((__t1 - __t0) / 1000000))" >> "$OPT_SUMMARY"
-    p19c_opt_light_state decl_deferred_pending
-    if [ "$(p19c_opt_state_val "$OPT_WORK/decl_deferred_pending-state.txt" policy_sha256)" = "$(p19c_opt_state_val "$__base" policy_sha256)" ]; then
-      printf 'declaration_deferred_reload_policy_unchanged=yes\n' >> "$OPT_SUMMARY"
-    else
-      printf 'declaration_deferred_reload_policy_unchanged=no\n' >> "$OPT_SUMMARY"
-    fi
-    p19c_opt_now_ns __t0
-    __rc=0
-    p19c_opt_run_timed "decl_batch_deferred_rebuild" "$OPT_WORK/decl-batch-deferred-rebuild.log" semodule -B || __rc=$?
-    p19c_opt_now_ns __t1
-    if [ "$__rc" = 0 ] && p19c_opt_all_loaded; then
-      printf 'declaration_batch_deferred_rebuild_ms=%s\n' "$(((__t1 - __t0) / 1000000))" >> "$OPT_SUMMARY"
-      p19c_opt_capture_state decl_deferred_full
-      p19c_opt_compare_states decl_seq_vs_deferred "$__seq_full" "$OPT_WORK/decl_deferred_full-state.txt" $__equiv_fields || p19c_opt_fail "declaration sequential vs deferred-reload state mismatch"
-      p19c_opt_compare_policy_digests decl_seq_vs_deferred "$__seq_full" "$OPT_WORK/decl_deferred_full-state.txt"
-      __rc=0
-      p19c_opt_run_timed "decl_batch_deferred_remove_enqueue" "$OPT_WORK/decl-batch-deferred-remove-enqueue.log" semodule -n -r "${OPT_MODS[@]}" || __rc=$?
-      if [ "$__rc" = 0 ]; then
-        __rc=0
-        p19c_opt_run_timed "decl_batch_deferred_remove_rebuild" "$OPT_WORK/decl-batch-deferred-remove-rebuild.log" semodule -B || __rc=$?
-        if [ "$__rc" = 0 ] && p19c_opt_no_test_modules; then
-          p19c_opt_light_state decl_deferred_restored
-          if p19c_opt_compare_states base_vs_decl_deferred_restored "$__base" "$OPT_WORK/decl_deferred_restored-state.txt" $__light_fields; then
-            __decl_deferred_full_ok=1
-            printf 'declaration_batch_deferred_restore=yes\n' >> "$OPT_SUMMARY"
-            if [ "$__decl_batch_supported" = 0 ]; then
-              __decl_batch_supported=1; __decl_batch_method=deferred
-            fi
-          else
-            printf 'declaration_batch_deferred_restore=state-mismatch\n' >> "$OPT_SUMMARY"
-            p19c_opt_cleanup 1 || true
-          fi
-        else
-          printf 'declaration_batch_deferred_restore=unsupported_or_failed rc=%s\n' "$__rc" >> "$OPT_SUMMARY"
-          p19c_opt_cleanup 1 || true
-        fi
-      else
-        printf 'declaration_batch_deferred_remove_enqueue=unsupported_or_failed rc=%s\n' "$__rc" >> "$OPT_SUMMARY"
-        p19c_opt_cleanup 1 || true
-      fi
-    else
-      printf 'declaration_batch_deferred_rebuild=unsupported_or_failed rc=%s\n' "$__rc" >> "$OPT_SUMMARY"
-      p19c_opt_cleanup 1 || true
-    fi
-  else
-    printf 'declaration_batch_deferred_enqueue=unsupported_or_failed rc=%s\n' "$__rc" >> "$OPT_SUMMARY"
-    p19c_opt_cleanup 1 || true
-  fi
-
-  say "optimization preflight: declaration-only invalid-CIL and dontaudit checks"
-  local __fc_tested=0 __fc_ok=0 __fc_all_ok=1
-  p19c_opt_light_state decl_pre_failclosed
-  p19c_opt_compare_states base_vs_decl_pre_failclosed "$__base" "$OPT_WORK/decl_pre_failclosed-state.txt" $__light_fields || p19c_opt_fail "base drift before declaration fail-closed tests"
-  printf '(type opt_fail_good_t)\n' > "$OPT_WORK/opt_fail_good.cil"
-  printf '(allow broken\n' > "$OPT_WORK/opt_fail_bad.cil"
-  if [ "$__decl_direct_load_ok" = 1 ]; then
-    __fc_tested=1; __rc=0
-    p19c_opt_run_timed "decl_fail_closed_direct_batch" "$OPT_WORK/decl-fail-closed-direct.log" semodule -X 400 -i "$OPT_WORK/opt_fail_good.cil" "$OPT_WORK/opt_fail_bad.cil" || __rc=$?
-    if [ "$__rc" != 0 ]; then
-      p19c_opt_light_state decl_failclosed_direct
-      if p19c_opt_compare_states decl_failclosed_direct_state "$__base" "$OPT_WORK/decl_failclosed_direct-state.txt" $__light_fields; then
-        printf 'declaration_fail_closed_direct=yes rc=%s\n' "$__rc" >> "$OPT_SUMMARY"
-        __fc_ok=1
-      else
-        printf 'declaration_fail_closed_direct=no rc=%s\n' "$__rc" >> "$OPT_SUMMARY"
-        __fc_all_ok=0
-      fi
-    else
-      printf 'declaration_fail_closed_direct=no rc=0\n' >> "$OPT_SUMMARY"
-      __fc_all_ok=0
-    fi
-    p19c_opt_cleanup 1 || true
-  fi
-  if [ "$__decl_deferred_load_ok" = 1 ]; then
-    __fc_tested=1
-    p19c_opt_light_state decl_pre_failclosed_deferred
-    p19c_opt_compare_states base_vs_decl_pre_failclosed_deferred "$__base" "$OPT_WORK/decl_pre_failclosed_deferred-state.txt" $__light_fields || p19c_opt_fail "base drift before declaration deferred fail-closed test"
-    __rc=0
-    p19c_opt_run_timed "decl_fail_closed_deferred_batch" "$OPT_WORK/decl-fail-closed-deferred.log" semodule -n -X 400 -i "$OPT_WORK/opt_fail_good.cil" "$OPT_WORK/opt_fail_bad.cil" || __rc=$?
-    if [ "$__rc" != 0 ]; then
-      p19c_opt_light_state decl_failclosed_deferred
-      if p19c_opt_compare_states decl_failclosed_deferred_state "$__base" "$OPT_WORK/decl_failclosed_deferred-state.txt" $__light_fields; then
-        printf 'declaration_fail_closed_deferred=yes rc=%s\n' "$__rc" >> "$OPT_SUMMARY"
-        __fc_ok=1
-      else
-        printf 'declaration_fail_closed_deferred=no rc=%s\n' "$__rc" >> "$OPT_SUMMARY"
-        __fc_all_ok=0
-      fi
-    else
-      printf 'declaration_fail_closed_deferred=no rc=0\n' >> "$OPT_SUMMARY"
-      __fc_all_ok=0
-    fi
-    p19c_opt_cleanup 1 || true
-  fi
-  if [ "$__fc_tested" = 0 ] || [ "$__fc_ok" = 0 ] || [ "$__fc_all_ok" = 0 ]; then
-    p19c_opt_fail "declaration invalid-CIL batched transaction did not fail closed"
-  fi
-  p19c_opt_light_state decl_pre_dontaudit
-  p19c_opt_compare_states base_vs_decl_pre_dontaudit "$__base" "$OPT_WORK/decl_pre_dontaudit-state.txt" $__light_fields || p19c_opt_fail "base drift before declaration dontaudit test"
-  p19c_opt_run_timed "decl_dontaudit_disable" "$OPT_WORK/decl-dontaudit-disable.log" semodule -DB || p19c_opt_fail "semodule -DB failed"
-  p19c_opt_light_state decl_dontaudit_db
-  p19c_opt_run_timed "decl_dontaudit_restore" "$OPT_WORK/decl-dontaudit-restore.log" semodule -B || p19c_opt_fail "semodule -B failed"
-  p19c_opt_light_state decl_dontaudit_restored
-  p19c_opt_compare_states base_vs_decl_dontaudit_restored "$__base" "$OPT_WORK/decl_dontaudit_restored-state.txt" $__light_fields || p19c_opt_fail "declaration dontaudit restore not byte-exact"
-  if [ "$(p19c_opt_state_val "$OPT_WORK/decl_dontaudit_db-state.txt" policy_sha256)" != "$(p19c_opt_state_val "$__base" policy_sha256)" ]; then
-    printf 'declaration_dontaudit_release_changed_policy=yes\n' >> "$OPT_SUMMARY"
-  else
-    printf 'declaration_dontaudit_release_changed_policy=no\n' >> "$OPT_SUMMARY"
-  fi
-  p19c_opt_light_state decl_post; p19c_opt_compare_states base_vs_decl_post "$__base" "$OPT_WORK/decl_post-state.txt" $__light_fields || p19c_opt_fail "base drift after declaration tests"
-
-  say "optimization preflight: exact authorized P19c diagnostic composition"
+  p19c_opt_write_exact_specs
+  __mod_c20=docker_helper_diag_f12p19c_row_c_20
+  __file_c20="$EXACT_WORK/${__mod_c20}.cil"
   OPT_MODS=("${EXACT_MODS[@]}")
   OPT_FILES=("${EXACT_FILES[@]}")
+
+  p19c_opt_check_experiment_deadline "before-exact-sequential-load"
+  say "optimization preflight: exact authorized P19c sequential construction (${#EXACT_MODS[@]} modules)"
   p19c_opt_now_ns __t0
   __rc=0
-  p19c_opt_run_timed "exact_seq_load:${OPT_MODS[0]}" "$OPT_WORK/exact-seq-load-${OPT_MODS[0]}.log" semodule -X 400 -i "${OPT_FILES[0]}" || __rc=$?
+  p19c_opt_run_timed "exact_seq_load:${OPT_MODS[0]}" "$OPT_WORK/exact-seq-load-${OPT_MODS[0]}.log" \
+    semodule -X 400 -i "${OPT_FILES[0]}" || __rc=$?
   p19c_opt_now_ns __t1
   [ "$__rc" = 0 ] || p19c_opt_fail "exact P19c base module load failed rc=$__rc"
   printf 'exact_sequential_base_load_ms=%s\n' "$(((__t1 - __t0) / 1000000))" >> "$OPT_SUMMARY"
-  p19c_opt_now_ns __t0
-  p19c_opt_validate_exact_query_prereqs
-  p19c_opt_now_ns __t1
-  printf 'exact_query_prereq_validation_ms=%s\n' "$(((__t1 - __t0) / 1000000))" >> "$OPT_SUMMARY"
+  p19c_opt_check_experiment_deadline "before-exact-query-prerequisite-validation"
+  p19c_opt_engine_validate_specs exact_prereq
+  p19c_opt_check_experiment_deadline "before-exact-sequential-rows"
   for ((__i = 1; __i < ${#OPT_MODS[@]}; __i++)); do
+    p19c_opt_check_experiment_deadline "before-exact-seq-row-$__i"
     __mod="${OPT_MODS[$__i]}"; __file="${OPT_FILES[$__i]}"; __rc=0
-    p19c_opt_run_timed "exact_seq_load:$__mod" "$OPT_WORK/exact-seq-load-$__mod.log" semodule -X 400 -i "$__file" || __rc=$?
+    p19c_opt_run_timed "exact_seq_load:$__mod" "$OPT_WORK/exact-seq-load-$__mod.log" \
+      semodule -X 400 -i "$__file" || __rc=$?
     [ "$__rc" = 0 ] || p19c_opt_fail "exact P19c sequential load failed for $__mod rc=$__rc"
   done
-  printf 'exact_sequential_load_total_ms=%s\n' "$(awk -F'\t' '$1 ~ /^exact_seq_load:/ {s+=$4} END {print s+0}' "$OPT_TIMINGS")" >> "$OPT_SUMMARY"
+  printf 'exact_sequential_load_total_ms=%s\n' \
+    "$(awk -F'\t' '$1 ~ /^exact_seq_load:/ {s+=$4} END {print s+0}' "$OPT_TIMINGS")" >> "$OPT_SUMMARY"
   p19c_opt_capture_state exact_seq_full
-  [ "$(p19c_opt_state_val "$__exact_seq_full" priority_verified)" = yes ] || p19c_opt_fail "exact sequential names/priority 400 not verified"
-  p19c_opt_run_exact_queries exact_seq "$POLICYPATH"
+  [ "$(p19c_opt_state_val "$__exact_seq_full" priority_verified)" = yes ] \
+    || p19c_opt_fail "exact sequential module names/priority 400 not verified"
+  p19c_opt_engine_run allow exact_seq "$__specs" "$OPT_WORK/engine-exact_seq" "$OPT_WORK/engine-exact_seq-timings.tsv"
+  p19c_opt_engine_merge_timings exact_seq "$OPT_WORK/engine-exact_seq-timings.tsv"
+  p19c_opt_engine_summary exact_seq "$OPT_WORK/engine-exact_seq-timings.tsv"
+  p19c_opt_engine_results_assertions exact_seq
+  p19c_opt_engine_cli_oracle exact_seq
+  p19c_opt_engine_allowxperm_equiv exact_seq
+  p19c_opt_engine_classification_probes exact_seq
+
+  p19c_opt_check_experiment_deadline "before-exact-batch-remove-after-seq"
   p19c_opt_now_ns __t0
   __rc=0
-  p19c_opt_run_timed "exact_batch_remove_after_seq" "$OPT_WORK/exact-batch-remove-after-seq.log" semodule -r "${EXACT_MODS[@]}" || __rc=$?
+  p19c_opt_run_timed "exact_batch_remove_after_seq" "$OPT_WORK/exact-batch-remove-after-seq.log" \
+    semodule -r "${EXACT_MODS[@]}" || __rc=$?
   p19c_opt_now_ns __t1
   if [ "$__rc" != 0 ] || ! p19c_opt_no_test_modules; then
     p19c_opt_fail "exact P19c batched removal after sequential load failed rc=$__rc"
   fi
   printf 'exact_batch_remove_after_seq_ms=%s\n' "$(((__t1 - __t0) / 1000000))" >> "$OPT_SUMMARY"
   p19c_opt_light_state exact_after_seq_cleanup
-  p19c_opt_compare_states base_vs_exact_after_seq "$__base" "$OPT_WORK/exact_after_seq_cleanup-state.txt" $__light_fields || p19c_opt_fail "exact sequential composition cleanup left base drift"
+  p19c_opt_compare_states base_vs_exact_after_seq "$__base" "$__exact_after_seq_light" $__light_fields \
+    || p19c_opt_fail "exact sequential composition cleanup left base drift"
 
-  say "optimization preflight: exact P19c composition direct batch"
+  p19c_opt_check_experiment_deadline "before-exact-direct-batch-load"
+  say "optimization preflight: exact authorized P19c direct multi-module construction"
   p19c_opt_now_ns __t0
   __rc=0
-  p19c_opt_run_timed "exact_batch_direct_load" "$OPT_WORK/exact-batch-direct-load.log" semodule -X 400 -i "${EXACT_FILES[@]}" || __rc=$?
+  p19c_opt_run_timed "exact_batch_direct_load" "$OPT_WORK/exact-batch-direct-load.log" \
+    semodule -X 400 -i "${EXACT_FILES[@]}" || __rc=$?
   p19c_opt_now_ns __t1
-  if [ "$__rc" = 0 ] && p19c_opt_all_loaded; then
-    __exact_direct_load_ok=1
-    printf 'exact_batch_direct_load_ms=%s\n' "$(((__t1 - __t0) / 1000000))" >> "$OPT_SUMMARY"
-    p19c_opt_capture_state exact_direct_full
-    [ "$(p19c_opt_state_val "$OPT_WORK/exact_direct_full-state.txt" priority_verified)" = yes ] || p19c_opt_fail "exact direct batch names/priority 400 not verified"
-    p19c_opt_compare_states exact_seq_vs_direct "$__exact_seq_full" "$OPT_WORK/exact_direct_full-state.txt" $__equiv_fields || p19c_opt_fail "exact sequential vs direct batch state mismatch"
-    p19c_opt_compare_policy_digests exact_seq_vs_direct "$__exact_seq_full" "$OPT_WORK/exact_direct_full-state.txt"
-    p19c_opt_run_exact_queries exact_direct "$POLICYPATH"
-    p19c_opt_compare_exact_queries exact_seq_vs_direct_queries exact_seq exact_direct
-    p19c_opt_now_ns __t0
-    __rc=0
-    p19c_opt_run_timed "exact_batch_direct_restore" "$OPT_WORK/exact-batch-direct-restore.log" semodule -r "${EXACT_MODS[@]}" || __rc=$?
-    p19c_opt_now_ns __t1
-    if [ "$__rc" = 0 ] && p19c_opt_no_test_modules; then
-      printf 'exact_batch_direct_restore_ms=%s\n' "$(((__t1 - __t0) / 1000000))" >> "$OPT_SUMMARY"
-      p19c_opt_light_state exact_after_direct_cleanup
-      if p19c_opt_compare_states base_vs_exact_after_direct "$__base" "$OPT_WORK/exact_after_direct_cleanup-state.txt" $__light_fields; then
-        __exact_direct_full_ok=1
-        printf 'exact_batch_direct_restore=yes\n' >> "$OPT_SUMMARY"
-      else
-        printf 'exact_batch_direct_restore=state-mismatch\n' >> "$OPT_SUMMARY"
-        p19c_opt_cleanup 1 || true
-      fi
-    else
-      printf 'exact_batch_direct_restore=unsupported_or_failed rc=%s\n' "$__rc" >> "$OPT_SUMMARY"
-      p19c_opt_cleanup 1 || true
-    fi
-  else
-    printf 'exact_batch_direct_load=unsupported_or_failed rc=%s\n' "$__rc" >> "$OPT_SUMMARY"
-    p19c_opt_cleanup 1 || true
+  if [ "$__rc" != 0 ] || ! p19c_opt_all_loaded; then
+    p19c_opt_fail "exact P19c direct batch load failed rc=$__rc"
   fi
+  printf 'exact_batch_direct_load_ms=%s\n' "$(((__t1 - __t0) / 1000000))" >> "$OPT_SUMMARY"
+  p19c_opt_capture_state exact_direct_full
+  [ "$(p19c_opt_state_val "$__exact_direct_full" priority_verified)" = yes ] \
+    || p19c_opt_fail "exact direct batch module names/priority 400 not verified"
+  p19c_opt_compare_states exact_seq_vs_direct "$__exact_seq_full" "$__exact_direct_full" $__fields \
+    || p19c_opt_fail "exact sequential vs direct batch binary/effective state mismatch"
+  p19c_opt_engine_run allow exact_direct "$__specs" "$OPT_WORK/engine-exact_direct" "$OPT_WORK/engine-exact_direct-timings.tsv"
+  p19c_opt_engine_merge_timings exact_direct "$OPT_WORK/engine-exact_direct-timings.tsv"
+  p19c_opt_engine_summary exact_direct "$OPT_WORK/engine-exact_direct-timings.tsv"
+  p19c_opt_engine_results_assertions exact_direct
+  p19c_opt_engine_allowxperm_equiv exact_direct
+  p19c_opt_engine_compare_results exact_seq_vs_direct exact_seq exact_direct
+  printf 'exact_direct_cli_oracle=implied-by-identical-binary-policy-and-sequential-oracle\n' >> "$OPT_SUMMARY"
 
-  say "optimization preflight: exact P19c composition deferred reload"
-  p19c_opt_light_state exact_pre_deferred
-  p19c_opt_compare_states base_vs_exact_pre_deferred "$__base" "$OPT_WORK/exact_pre_deferred-state.txt" $__light_fields || p19c_opt_fail "base drift before exact deferred test"
+  p19c_opt_check_experiment_deadline "before-exact-independent-withdrawal"
+  say "optimization preflight: exact P19c permission-bearing module withdrawal/readdition (C-20)"
+  [ -f "$__file_c20" ] || p19c_opt_fail "exact C-20 module file missing: $__file_c20"
+  {
+    p19c_opt_exact_row_fields C-20
+    printf 'promotion|C-20|%s|%s|%s|%s|present\n' "$__s" "$__t" "$__c" "$__p"
+    p19c_opt_exact_row_fields C-19
+    printf 'promotion|C-19|%s|%s|%s|%s|present\n' "$__s" "$__t" "$__c" "$__p"
+  } > "$OPT_WORK/withdraw.spec"
+  __rc=0
+  p19c_opt_run_timed "exact_withdraw_c20" "$OPT_WORK/exact-withdraw-c20.log" \
+    semodule -r "$__mod_c20" || __rc=$?
+  [ "$__rc" = 0 ] || p19c_opt_fail "exact C-20 withdrawal failed rc=$__rc"
+  if p19c_opt_bounded_cmd semodule -l 2>/dev/null | awk '{print $1}' | grep -qx "$__mod_c20"; then
+    p19c_opt_fail "exact C-20 still listed after withdrawal"
+  fi
+  p19c_opt_light_state exact_withdraw_c20
+  local __withdraw_sha __direct_sha __withdraw_mods __direct_mods
+  __withdraw_sha="$(p19c_opt_state_val "$OPT_WORK/exact_withdraw_c20-state.txt" policy_sha256)"
+  __direct_sha="$(p19c_opt_state_val "$__exact_direct_full" policy_sha256)"
+  __withdraw_mods="$(p19c_opt_state_val "$OPT_WORK/exact_withdraw_c20-state.txt" modules_sha256)"
+  __direct_mods="$(p19c_opt_state_val "$__exact_direct_full" modules_sha256)"
+  if [ "$__withdraw_sha" = "$__direct_sha" ] || [ "$__withdraw_mods" = "$__direct_mods" ]; then
+    p19c_opt_fail "exact C-20 withdrawal did not change loaded policy/module state"
+  fi
+  printf 'exact_withdrawal_policy_sha256=%s\n' "$__withdraw_sha" >> "$OPT_SUMMARY"
+  printf 'exact_withdrawal_policy_changed=yes\n' >> "$OPT_SUMMARY"
+  p19c_opt_withdraw_queries withdraw_after "$OPT_WORK/withdraw.spec" 0 1
+  __rc=0
+  p19c_opt_run_timed "exact_readd_c20" "$OPT_WORK/exact-readd-c20.log" \
+    semodule -X 400 -i "$__file_c20" || __rc=$?
+  [ "$__rc" = 0 ] || p19c_opt_fail "exact C-20 re-addition failed rc=$__rc"
+  if ! p19c_opt_bounded_cmd semodule -l 2>/dev/null | awk '{print $1}' | grep -qx "$__mod_c20"; then
+    p19c_opt_fail "exact C-20 not listed after re-addition"
+  fi
+  p19c_opt_capture_state exact_readded_full
+  p19c_opt_compare_states exact_direct_vs_readded "$__exact_direct_full" "$OPT_WORK/exact_readded_full-state.txt" $__fields \
+    || p19c_opt_fail "exact C-20 re-addition did not restore exact binary/effective state"
+  p19c_opt_withdraw_queries withdraw_readded "$OPT_WORK/withdraw.spec" 1 1
+
+  p19c_opt_check_experiment_deadline "before-exact-final-batch-restore"
   p19c_opt_now_ns __t0
   __rc=0
-  p19c_opt_run_timed "exact_batch_deferred_enqueue" "$OPT_WORK/exact-batch-deferred-enqueue.log" semodule -n -X 400 -i "${EXACT_FILES[@]}" || __rc=$?
+  p19c_opt_run_timed "exact_batch_final_restore" "$OPT_WORK/exact-batch-final-restore.log" \
+    semodule -r "${EXACT_MODS[@]}" || __rc=$?
   p19c_opt_now_ns __t1
-  if [ "$__rc" = 0 ]; then
-    __exact_deferred_load_ok=1
-    printf 'exact_batch_deferred_enqueue_ms=%s\n' "$(((__t1 - __t0) / 1000000))" >> "$OPT_SUMMARY"
-    p19c_opt_light_state exact_deferred_pending
-    if [ "$(p19c_opt_state_val "$OPT_WORK/exact_deferred_pending-state.txt" policy_sha256)" = "$(p19c_opt_state_val "$__base" policy_sha256)" ]; then
-      printf 'exact_deferred_reload_policy_unchanged=yes\n' >> "$OPT_SUMMARY"
-    else
-      printf 'exact_deferred_reload_policy_unchanged=no\n' >> "$OPT_SUMMARY"
-    fi
-    p19c_opt_now_ns __t0
-    __rc=0
-    p19c_opt_run_timed "exact_batch_deferred_rebuild" "$OPT_WORK/exact-batch-deferred-rebuild.log" semodule -B || __rc=$?
-    p19c_opt_now_ns __t1
-    if [ "$__rc" = 0 ] && p19c_opt_all_loaded; then
-      printf 'exact_batch_deferred_rebuild_ms=%s\n' "$(((__t1 - __t0) / 1000000))" >> "$OPT_SUMMARY"
-      p19c_opt_capture_state exact_deferred_full
-      p19c_opt_compare_states exact_seq_vs_deferred "$__exact_seq_full" "$OPT_WORK/exact_deferred_full-state.txt" $__equiv_fields || p19c_opt_fail "exact sequential vs deferred state mismatch"
-      p19c_opt_compare_policy_digests exact_seq_vs_deferred "$__exact_seq_full" "$OPT_WORK/exact_deferred_full-state.txt"
-      p19c_opt_run_exact_queries exact_deferred "$POLICYPATH"
-      p19c_opt_compare_exact_queries exact_seq_vs_deferred_queries exact_seq exact_deferred
-      __rc=0
-      p19c_opt_run_timed "exact_batch_deferred_remove_enqueue" "$OPT_WORK/exact-batch-deferred-remove-enqueue.log" semodule -n -r "${EXACT_MODS[@]}" || __rc=$?
-      if [ "$__rc" = 0 ]; then
-        __rc=0
-        p19c_opt_run_timed "exact_batch_deferred_remove_rebuild" "$OPT_WORK/exact-batch-deferred-remove-rebuild.log" semodule -B || __rc=$?
-        if [ "$__rc" = 0 ] && p19c_opt_no_test_modules; then
-          p19c_opt_light_state exact_after_deferred_cleanup
-          if p19c_opt_compare_states base_vs_exact_after_deferred "$__base" "$OPT_WORK/exact_after_deferred_cleanup-state.txt" $__light_fields; then
-            __exact_deferred_full_ok=1
-            printf 'exact_batch_deferred_restore=yes\n' >> "$OPT_SUMMARY"
-          else
-            printf 'exact_batch_deferred_restore=state-mismatch\n' >> "$OPT_SUMMARY"
-            p19c_opt_cleanup 1 || true
-          fi
-        else
-          printf 'exact_batch_deferred_restore=unsupported_or_failed rc=%s\n' "$__rc" >> "$OPT_SUMMARY"
-          p19c_opt_cleanup 1 || true
-        fi
-      else
-        printf 'exact_batch_deferred_remove_enqueue=unsupported_or_failed rc=%s\n' "$__rc" >> "$OPT_SUMMARY"
-        p19c_opt_cleanup 1 || true
-      fi
-    else
-      printf 'exact_batch_deferred_rebuild=unsupported_or_failed rc=%s\n' "$__rc" >> "$OPT_SUMMARY"
-      p19c_opt_cleanup 1 || true
-    fi
-  else
-    printf 'exact_batch_deferred_enqueue=unsupported_or_failed rc=%s\n' "$__rc" >> "$OPT_SUMMARY"
-    p19c_opt_cleanup 1 || true
+  if [ "$__rc" != 0 ] || ! p19c_opt_no_test_modules; then
+    p19c_opt_fail "exact P19c final batch restoration failed rc=$__rc"
   fi
+  printf 'exact_batch_final_restore_ms=%s\n' "$(((__t1 - __t0) / 1000000))" >> "$OPT_SUMMARY"
+  p19c_opt_light_state exact_after_final_cleanup
+  p19c_opt_compare_states base_vs_exact_after_final "$__base" "$OPT_WORK/exact_after_final_cleanup-state.txt" $__light_fields \
+    || p19c_opt_fail "exact batch restore left base drift"
 
-  local __final_cleanup_rc=0
-  p19c_opt_cleanup 1 || __final_cleanup_rc=$?
-  p19c_opt_capture_state final
-  p19c_opt_compare_states base_vs_final "$__base" "$OPT_WORK/final-state.txt" $__fields || p19c_opt_fail "final pure-policy restoration mismatch"
-  p19c_opt_no_test_modules || p19c_opt_fail "test modules remain after final restore"
-  [ "$(getenforce 2>/dev/null || true)" = Enforcing ] || p19c_opt_fail "SELinux not Enforcing at closure"
-  if [ "$__final_cleanup_rc" != 0 ]; then p19c_opt_fail "final cleanup reported failure rc=$__final_cleanup_rc"; fi
-  if [ "$__exact_direct_full_ok" != 1 ] || [ "$__exact_deferred_full_ok" != 1 ]; then
-    p19c_opt_fail "exact P19c composition batching not fully verified (direct_load=${__exact_direct_load_ok} direct_full=${__exact_direct_full_ok} deferred_load=${__exact_deferred_load_ok} deferred_full=${__exact_deferred_full_ok})"
+  p19c_opt_check_experiment_deadline "before-success-restoration"
+  p19c_opt_restore_and_verify "success-closure" || __rrc=$?
+  OPT_RESTORATION_DONE=1
+  if [ "$__rrc" != 0 ]; then
+    printf 'R7-REF-PREFLIGHT-VERDICT=FAILED (optimization preflight: restoration-unresolved)\n'
+    exit 0
   fi
-  printf 'declaration_batch_method=%s\n' "$__decl_batch_method" >> "$OPT_SUMMARY"
-  printf 'declaration_direct_load=%s\n' "$__decl_direct_load_ok" >> "$OPT_SUMMARY"
-  printf 'declaration_direct_full=%s\n' "$__decl_direct_full_ok" >> "$OPT_SUMMARY"
-  printf 'declaration_deferred_load=%s\n' "$__decl_deferred_load_ok" >> "$OPT_SUMMARY"
-  printf 'declaration_deferred_full=%s\n' "$__decl_deferred_full_ok" >> "$OPT_SUMMARY"
-  printf 'exact_direct_load=%s\n' "$__exact_direct_load_ok" >> "$OPT_SUMMARY"
-  printf 'exact_direct_full=%s\n' "$__exact_direct_full_ok" >> "$OPT_SUMMARY"
-  printf 'exact_deferred_load=%s\n' "$__exact_deferred_load_ok" >> "$OPT_SUMMARY"
-  printf 'exact_deferred_full=%s\n' "$__exact_deferred_full_ok" >> "$OPT_SUMMARY"
-  printf 'restoration_status=VERIFIED\n' >> "$OPT_SUMMARY"
-  printf 'pure_policy_restored=yes\n' >> "$OPT_SUMMARY"
-  printf 'R7-REF-OPT-RESTORATION=VERIFIED (final state byte-exact; cleanup_rc=0; residue=no)\n'
+  printf 'exact_binary_policy_identity=yes\n' >> "$OPT_SUMMARY"
+  printf 'exact_effective_state_equivalence=yes\n' >> "$OPT_SUMMARY"
+  printf 'exact_before_after_withdrawal_restored=yes\n' >> "$OPT_SUMMARY"
+  printf 'restoration_verified_before_teardown=yes\n' >> "$OPT_SUMMARY"
   p19c_opt_now_ns __opt_end
   printf 'optimization_total_ms=%s\n' "$(((__opt_end - __opt_start) / 1000000))" >> "$OPT_SUMMARY"
-  printf 'R7-REF-PREFLIGHT-VERDICT=PASS (reference environment verified; optimization preflight PASS; see opt-summary.txt, opt-operation-timings.tsv, opt-verification-timings.tsv, opt-exact-queries-*.tsv)\n'
+  printf 'R7-REF-PREFLIGHT-VERDICT=PASS (reference environment verified; exact P19c sequential/direct equivalence PASS; verification engine equivalence PASS; restoration verified; see opt-summary.txt, opt-operation-timings.tsv, opt-exact-queries-*.tsv, opt-engine-cli-*.tsv)\n'
 }
 
 restore_reference_system

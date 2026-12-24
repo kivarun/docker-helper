@@ -740,6 +740,8 @@ if [ "$R7_MODE" = "refopt" ]; then
   # emission mode to avoid duplicating the 21-row inventory and base CIL.
   vm_scp "$SCRIPT_DIR/release-2.4-f12p19c-guest.sh" \
     opc@127.0.0.1:/tmp/r7-diag/release-2.4-f12p19c-guest.sh
+  vm_scp "$SCRIPT_DIR/release-2.4-refopt-query-engine.py" \
+    opc@127.0.0.1:/tmp/r7-diag/release-2.4-refopt-query-engine.py
 fi
 if [ "$R7_MODE" = "f12p4" ] || [ "$R7_MODE" = "f12p5" ] || [ "$R7_MODE" = "f12p6" ] || [ "$R7_MODE" = "f12p6a" ] || [ "$R7_MODE" = "f12p7" ] || [ "$R7_MODE" = "f12p8" ] || [ "$R7_MODE" = "f12p9" ] || [ "$R7_MODE" = "f12p10" ] || [ "$R7_MODE" = "f12p12" ] || [ "$R7_MODE" = "f12p14" ] || [ "$R7_MODE" = "f12p14r3" ]; then
   # The same guest-compiled binary-policy reader rides along for the
@@ -907,6 +909,7 @@ export R7_MNB32=$( [ "$R7_MODE" = mnb32 ] && echo 1 || echo 0 )
 export R7_MNB33=$( [ "$R7_MODE" = mnb33 ] && echo 1 || echo 0 )
 export R7_MNB36=$( [ "$R7_MODE" = mnb36 ] && echo 1 || echo 0 )
 export R7_REF_OPT_PREFLIGHT=$( [ "$R7_MODE" = refopt ] && echo 1 || echo 0 )
+export R7_REF_OPT_OUTER_TIMEOUT_SECONDS="$R7_ATTEMPT_TIMEOUT_SECONDS"
 # MNB39 pins: the guest-compiled probe source path and the pin-level
 # loaded-policy sha BEFORE any diagnostic module (the unload gate's
 # restore identity). The base is recomputed in the guest from the
@@ -967,6 +970,9 @@ if [ ! -r /tmp/r7-diag/release-2.4-r7-diag-guest.sh ]; then
 fi
 if [ "$R7_MODE" = refopt ] && [ ! -r /tmp/r7-diag/release-2.4-f12p19c-guest.sh ] && [ -r /var/lib/docker-helper-refpreflight-state/p19c-composition-owner.sh ]; then
   cp /var/lib/docker-helper-refpreflight-state/p19c-composition-owner.sh /tmp/r7-diag/release-2.4-f12p19c-guest.sh
+fi
+if [ "$R7_MODE" = refopt ] && [ ! -r /tmp/r7-diag/release-2.4-refopt-query-engine.py ] && [ -r /var/lib/docker-helper-refpreflight-state/refopt-query-engine.py ]; then
+  cp /var/lib/docker-helper-refpreflight-state/refopt-query-engine.py /tmp/r7-diag/release-2.4-refopt-query-engine.py
 fi
 printf '%s\n' "\$\$" > /tmp/r7-diag/guest-invocation.pid
 exec bash /tmp/r7-diag/release-2.4-r7-diag-guest.sh

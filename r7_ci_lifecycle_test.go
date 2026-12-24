@@ -548,19 +548,36 @@ func TestR7RefPreflightWiring(t *testing.T) {
 		"R7_REF_OPT_PREFLIGHT",
 		"run_reference_opt_preflight",
 		"opt-operation-timings.tsv",
-		"opt-verification-timings.tsv",
 		"opt-equivalence.txt",
-		"semodule -n -X 400",
-		"p19c_opt_validate_base_types",
-		"p19c_opt_validate_decl_queries",
-		"p19c_opt_validate_exact_query_prereqs",
 		"p19c_opt_composition_init",
-		"p19c_opt_run_exact_queries",
-		"p19c_opt_compare_exact_queries",
+		"p19c_opt_check_experiment_deadline",
+		"p19c_opt_engine_results_assertions",
+		"p19c_opt_engine_compare_results",
+		"p19c_opt_restore_and_verify",
+		"p19c_opt_emergency_exit",
+		"exact_seq_vs_direct",
+		"exact_direct_vs_readded",
+		"opt-budget.txt",
 		"R7-REF-OPT-RESTORATION",
+		"R7-REF-OPT-RESTORATION=UNRESOLVED",
 		"original_failure=",
 		"restoration_status=",
 		"opt-exact-queries-",
+		"opt-budget.txt",
+		"p19c_opt_engine_run",
+		"p19c_opt_engine_validate_specs",
+		"p19c_opt_engine_cli_oracle",
+		"p19c_opt_engine_allowxperm_equiv",
+		"p19c_opt_engine_classification_probes",
+		"p19c_opt_withdraw_queries",
+		"exact_batch_direct_load",
+		"exact_binary_policy_identity=yes",
+		"restoration_window_s=",
+		"R7_REF_OPT_RESTORATION_RESERVE_SECONDS:-150",
+		"R7_REF_OPT_SAFETY_SECONDS:-20",
+		"setools-policy-metadata",
+		"engine_cli_equivalence_",
+		"exact_direct_vs_readded",
 	} {
 		if !strings.Contains(guest, want) {
 			t.Fatalf("refpreflight guest lacks %q", want)
@@ -568,6 +585,18 @@ func TestR7RefPreflightWiring(t *testing.T) {
 	}
 	if strings.Contains(guest, "p19c_phase_c") || strings.Contains(guest, "docker-helper build ") {
 		t.Fatal("refpreflight guest must not contain the full P19c experiment")
+	}
+	for _, bad := range []string{
+		"p19c_opt_prepare_modules",
+		"p19c_opt_decl_queries",
+		"p19c_opt_validate_decl_queries",
+		"decl_seq_load",
+		"opt_txn_base",
+		"semodule -n -X 400",
+	} {
+		if strings.Contains(guest, bad) {
+			t.Fatalf("refpreflight guest repeats completed declaration-only experiment %q", bad)
+		}
 	}
 	p19cRaw, err := os.ReadFile("scripts/release-2.4-f12p19c-guest.sh")
 	if err != nil {
@@ -606,6 +635,9 @@ func TestR7RefPreflightWiring(t *testing.T) {
 		`export R7_REF_OPT_PREFLIGHT=`,
 		`release-2.4-f12p19c-guest.sh`,
 		`p19c-composition-owner.sh`,
+		`release-2.4-refopt-query-engine.py`,
+		`refopt-query-engine.py`,
+		`R7_REF_OPT_OUTER_TIMEOUT_SECONDS`,
 		`R7-REF-PREFLIGHT-VERDICT=`,
 	} {
 		if !strings.Contains(orch, want) {
