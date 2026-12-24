@@ -46,6 +46,9 @@ if [ "$P19C_SELFTEST" = 1 ]; then
   EVIDENCE_DIR="${R7_EVIDENCE_DIR:-$(mktemp -d /tmp/f12p19c-selftest-evidence.XXXXXX)}"
   STATE_DIR="${F12P19C_STATE_DIR:-$(mktemp -d /tmp/f12p19c-selftest-state.XXXXXX)}"
 fi
+P19C_REF_REPO_ID='refsnap20261219'
+P19C_REF_RESTORE_STATE="$STATE_DIR/ref-kernel-restore-attempted"
+P19C_REF_EVIDENCE_STATE="$STATE_DIR/ref-evidence"
 POLICYPATH=/sys/fs/selinux/policy
 CONSTRAINT_MODULE=docker-helper-fifo-rw-constraint
 CONSTRAINT_CIL=/usr/share/selinux/docker-helper-fifo-rw-constraint.cil
@@ -1510,7 +1513,7 @@ p18_poller_selftest() {
   fi
 }
 
-# ---- strict identity (no restoration, no roll) ----
+# ---- pre-diagnostic reference restoration (pinned snapshot only) and strict final identity gate ----
 REF_MANIFEST="${F12_REF_MANIFEST:-/tmp/r7-diag/reference-env.manifest}"
 IDENTITY_KEYS='policy.sha256 kernel.release os.id pkg.selinux-policy pkg.selinux-policy-targeted pkg.rootlesskit pkg.slirp4netns modules.product modules.nonproduct candidate.rpm.sha256 pp.sha256 wrapper.sha256 pinned-runtime.sha256'
 MANIFEST_KEYS='reference.snapshot reference.repo.url reference.repo.repomd.sha256 reference.policy.sha256 reference.kernel.release reference.os.id reference.modules.product reference.modules.nonproduct reference.pkg.selinux-policy reference.pkg.selinux-policy-targeted reference.pkg.rootlesskit reference.pkg.slirp4netns reference.packages reference.candidate.rpm.sha256 reference.pp.sha256 reference.wrapper.sha256 reference.pinned-runtime.sha256'
@@ -1547,6 +1550,168 @@ identity_diff() {
   done
   printf '%s' "$out"
 }
+p19c_ref_copy_back_evidence() {
+  if [ -d "$P19C_REF_EVIDENCE_STATE" ] && [ -z "$(ls -A "$EVIDENCE_DIR" 2>/dev/null || true)" ]; then
+    mkdir -p "$EVIDENCE_DIR"
+    cp -a "$P19C_REF_EVIDENCE_STATE"/. "$EVIDENCE_DIR"/
+  fi
+  if [ ! -f "$REF_MANIFEST" ] && [ -f "$STATE_DIR/reference-env.manifest" ]; then
+    REF_MANIFEST="$STATE_DIR/reference-env.manifest"
+  fi
+}
+p19c_ref_core_identity() {
+  {
+    printf 'kernel.release=%s\n' "$(uname -r)"
+    printf 'os.id=%s\n' "$(grep -aE '^ID=' /etc/os-release 2>/dev/null | head -1 | cut -d= -f2- | tr -d '"')"
+    printf 'pkg.selinux-policy=%s\n' "$(pkg_evr selinux-policy)"
+    printf 'pkg.selinux-policy-targeted=%s\n' "$(pkg_evr selinux-policy-targeted)"
+    printf 'pkg.rootlesskit=%s\n' "$(pkg_evr rootlesskit)"
+    printf 'pkg.slirp4netns=%s\n' "$(pkg_evr slirp4netns)"
+  } > "$1"
+}
+p19c_ref_core_diff() {
+  local k ref live out="" f="$1"
+  for k in kernel.release os.id pkg.selinux-policy pkg.selinux-policy-targeted pkg.rootlesskit pkg.slirp4netns; do
+    ref="$(manifest_get "reference.$k")"
+    live="$(grep -aE "^$k=" "$f" 2>/dev/null | head -1 | cut -d= -f2-)"
+    [ "$ref" = "$live" ] || out="$out $k(ref=$ref live=$live)"
+  done
+  printf '%s' "$out"
+}
+p19c_ref_repo_verify() {
+  local url expected measured
+  url="$(manifest_get reference.repo.url)"
+  expected="$(manifest_get reference.repo.repomd.sha256)"
+  curl -fsSL --max-time 60 "$url/repodata/repomd.xml" -o "$EVIDENCE_DIR/ref-repomd.xml" \
+    || conflict "pinned snapshot repository unreachable: $url"
+  measured="$(sha256sum "$EVIDENCE_DIR/ref-repomd.xml" | awk '{print $1}')"
+  {
+    echo "repo=$url"
+    echo "repomd.sha256.expected=$expected"
+    echo "repomd.sha256.measured=$measured"
+  } > "$EVIDENCE_DIR/ref-repo-provenance.txt"
+  [ "$measured" = "$expected" ] || conflict "pinned snapshot repomd digest mismatch"
+  say "reference snapshot provenance verified: $url"
+}
+p19c_ref_repo_add() {
+  zypper --non-interactive lr 2>/dev/null | grep -q "$P19C_REF_REPO_ID" || \
+    zypper --non-interactive --gpg-auto-import-keys ar --refresh "$(manifest_get reference.repo.url)" "$P19C_REF_REPO_ID" \
+      > "$EVIDENCE_DIR/ref-repo-add.log" 2>&1 || conflict "could not add pinned snapshot repository"
+  zypper --non-interactive --gpg-auto-import-keys refresh "$P19C_REF_REPO_ID" \
+    > "$EVIDENCE_DIR/ref-repo-refresh.log" 2>&1 || conflict "could not refresh pinned snapshot repository"
+}
+p19c_ref_persist_and_reboot() {
+  local ref_kernel="$1"
+  cp "$0" "$STATE_DIR/persisted-guest.sh"
+  cp "$REF_MANIFEST" "$STATE_DIR/reference-env.manifest"
+  mkdir -p "$P19C_REF_EVIDENCE_STATE"
+  cp -a "$EVIDENCE_DIR"/. "$P19C_REF_EVIDENCE_STATE"/
+  printf 'attempted\n' > "$P19C_REF_RESTORE_STATE"
+  printf '%s\n' "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)" > "$STATE_DIR/ref-boot-id-before"
+  say 'R7-REF-RESTORE-REBOOT=requested'
+  sync
+  say "rebooting into reference kernel $ref_kernel"
+  systemctl reboot || true
+  for _ in $(seq 1 120); do sleep 1; done
+  conflict "reference reboot did not occur within the bounded wait"
+}
+p19c_ref_verify_pre_diagnostic() {
+  local ref_kernel diff boot_before boot_after missing
+  p19c_ref_copy_back_evidence
+  ref_kernel="$(manifest_get reference.kernel.release)"
+  [ -f "$REF_MANIFEST" ] || conflict "reference manifest missing at $REF_MANIFEST"
+  missing="$(manifest_require_keys $MANIFEST_KEYS)"
+  [ -z "$missing" ] || conflict "reference manifest incomplete:$missing"
+  p19c_ref_core_identity "$EVIDENCE_DIR/ref-core-live.txt"
+  diff="$(p19c_ref_core_diff "$EVIDENCE_DIR/ref-core-live.txt")"
+  [ -z "$diff" ] || conflict "reference pre-diagnostic identity mismatch:$diff"
+  [ "$(uname -r)" = "$ref_kernel" ] || conflict "reference kernel mismatch: expected=$ref_kernel live=$(uname -r)"
+  getenforce 2>/dev/null | grep -qx Enforcing || conflict "reference preflight requires Enforcing SELinux"
+  if [ -f "$STATE_DIR/ref-boot-id-before" ]; then
+    boot_before="$(cat "$STATE_DIR/ref-boot-id-before" 2>/dev/null || true)"
+    boot_after="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)"
+    [ -n "$boot_before" ] && [ -n "$boot_after" ] && [ "$boot_before" != "$boot_after" ] \
+      || conflict "reference restoration reboot not proven: boot_id before=$boot_before after=$boot_after"
+    printf 'boot_id_before=%s\nboot_id_after=%s\n' "$boot_before" "$boot_after" > "$EVIDENCE_DIR/ref-reboot-proof.txt"
+  fi
+  if zypper --non-interactive lr 2>/dev/null | grep -q "$P19C_REF_REPO_ID"; then
+    zypper --non-interactive rr "$P19C_REF_REPO_ID" > "$EVIDENCE_DIR/ref-repo-remove.log" 2>&1 || true
+  fi
+  {
+    cat "$EVIDENCE_DIR/ref-core-live.txt"
+    echo "enforcing=$(getenforce 2>/dev/null || true)"
+    echo "repo_removed_at_closure=$(zypper --non-interactive lr 2>/dev/null | grep -q "$P19C_REF_REPO_ID" && echo no || echo yes)"
+  } > "$EVIDENCE_DIR/refpreflight-summary.txt"
+  ev p0.refpreflight-kernel "$(uname -r)"
+  ev p0.refpreflight-enforcing "$(getenforce 2>/dev/null || true)"
+  ev p0.refpreflight-summary "$EVIDENCE_DIR/refpreflight-summary.txt"
+  if [ -f "$P19C_REF_RESTORE_STATE" ]; then
+    say 'R7-REF-RESTORE-REBOOT=completed'
+  fi
+  say "reference pre-diagnostic environment verified: kernel=$ref_kernel enforcing=Enforcing (full identity gate follows in P0)"
+}
+p19c_ref_restore_environment() {
+  p19c_ref_copy_back_evidence
+  [ -f "$REF_MANIFEST" ] || conflict "reference manifest missing at $REF_MANIFEST"
+  local ref_kernel diff specs kernel_specs="" kernel_changed=0
+  ref_kernel="$(manifest_get reference.kernel.release)"
+  p19c_ref_core_identity "$EVIDENCE_DIR/ref-core-before.txt"
+  diff="$(p19c_ref_core_diff "$EVIDENCE_DIR/ref-core-before.txt")"
+  say "reference preflight before diagnostic: kernel=$(uname -r) expected=$ref_kernel diff=${diff:-match}"
+  if [ -z "$diff" ] && getenforce 2>/dev/null | grep -qx Enforcing; then
+    printf 'already_reference_environment=yes\n' > "$EVIDENCE_DIR/ref-restore.txt"
+    p19c_ref_verify_pre_diagnostic
+    return 0
+  fi
+  if [ -f "$P19C_REF_RESTORE_STATE" ] && [ "$(uname -r)" != "$ref_kernel" ]; then
+    conflict "reference kernel $ref_kernel not active after restoration attempt (live $(uname -r))"
+  fi
+  p19c_ref_repo_verify
+  p19c_ref_repo_add
+  specs="$(manifest_get reference.packages)"
+  if [ "$(uname -r)" != "$ref_kernel" ]; then
+    kernel_changed=1
+    if rpm -q kernel-default >/dev/null 2>&1; then
+      kernel_specs="kernel-default=7.3.9-1.1"
+    elif rpm -q kernel-default-base >/dev/null 2>&1; then
+      kernel_specs="kernel-default-base=7.3.9-1.1.37.6"
+    else
+      conflict "no installed kernel-default flavor selected for reference restore"
+    fi
+    specs="$specs $kernel_specs"
+  fi
+  rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n' 'kernel-default*' | sort > "$EVIDENCE_DIR/ref-kernel-packages-before.txt" || true
+  say "restoring reference packages from pinned snapshot (kernel_changed=$kernel_changed)"
+  zypper --non-interactive --gpg-auto-import-keys install -y \
+    --oldpackage --allow-downgrade --allow-vendor-change --repo "$P19C_REF_REPO_ID" $specs \
+    > "$EVIDENCE_DIR/ref-restore-install.log" 2>&1 || {
+      tail -30 "$EVIDENCE_DIR/ref-restore-install.log" >&2
+      conflict "pinned snapshot reference restoration install failed"
+    }
+  if [ "$kernel_changed" = 1 ]; then
+    rpm -qa --qf '%{NAME} %{VERSION} %{RELEASE} %{ARCH}\n' 'kernel-default*' | while read -r name ver rel arch; do
+      [ "$ver" = "7.3.9" ] && continue
+      echo "+ zypper rm $name-$ver-$rel.$arch" >> "$EVIDENCE_DIR/ref-remove-old-kernels.log"
+      zypper --non-interactive rm -y "$name-$ver-$rel.$arch" >> "$EVIDENCE_DIR/ref-remove-old-kernels.log" 2>&1 || true
+    done
+    rpm -qa --qf '%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}\n' 'kernel-default*' | sort > "$EVIDENCE_DIR/ref-kernel-packages-after.txt" || true
+    update-bootloader --config > "$EVIDENCE_DIR/ref-update-bootloader.log" 2>&1 || true
+    grub2-mkconfig -o /boot/grub2/grub.cfg > "$EVIDENCE_DIR/ref-grub2-mkconfig.log" 2>&1 || true
+    [ -f /boot/grub2/grub.cfg ] || conflict "reference restore: /boot/grub2/grub.cfg missing"
+    grep -aoE '/boot/vmlinuz-[0-9][^ ]*' /boot/grub2/grub.cfg | sort -u > "$EVIDENCE_DIR/ref-grub-config-kernels.txt" || true
+    grep -aq "vmlinuz-$ref_kernel" "$EVIDENCE_DIR/ref-grub-config-kernels.txt" \
+      || conflict "reference restore: GRUB2 config lacks $ref_kernel"
+    if [ "$(grep -ac . "$EVIDENCE_DIR/ref-grub-config-kernels.txt" || true)" != 1 ]; then
+      conflict "reference restore: GRUB2 config has multiple kernel entries: $(tr '\n' ' ' < "$EVIDENCE_DIR/ref-grub-config-kernels.txt")"
+    fi
+    printf 'restore_attempted=yes\nkernel_changed=yes\n' > "$EVIDENCE_DIR/ref-restore.txt"
+    p19c_ref_persist_and_reboot "$ref_kernel"
+    return 0
+  fi
+  semodule -B > "$EVIDENCE_DIR/ref-semodule-B.log" 2>&1 || true
+  p19c_ref_verify_pre_diagnostic
+}
+
 p19c_verify_wrapper_identity() {
   local label="$1" wrap_sha bin_sha ref_sha
   wrap_sha="$(sha256sum "$WRAP" 2>/dev/null | awk '{print $1}')"
@@ -4095,6 +4260,9 @@ p19c_restore_dontaudit() {
 }
 p19c_force_cleanup() {
   set +e
+  if command -v zypper >/dev/null 2>&1 && zypper --non-interactive lr 2>/dev/null | grep -q "$P19C_REF_REPO_ID"; then
+    zypper --non-interactive rr "$P19C_REF_REPO_ID" >/dev/null 2>&1 || true
+  fi
   p18_stop_pollers 2>/dev/null || true
   p18_http_stop_all 2>/dev/null || true
   semodule -B >/dev/null 2>&1 || true
@@ -5184,6 +5352,7 @@ if [ "$P19C_SELFTEST" = 1 ]; then
 fi
 p19c_write_files
 trap 'p19c_cleanup_trap' EXIT
+p19c_ref_restore_environment
 heal_marks
 for PHASE_FN in phase_p0 p19c_phase_a p19c_phase_b p19c_phase_c p19c_phase_w p19c_phase_v p19c_phase_z; do
   r7_boundary phase-start "phase=$PHASE_FN"

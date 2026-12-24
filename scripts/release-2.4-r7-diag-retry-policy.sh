@@ -106,6 +106,14 @@ r7_diag_retry_decision() { # $1=verdict-line $2=attempt $3=attempts [$4=guest-co
       printf 'terminate-cleanup-failure\n'
       return
       ;;
+    expected-ref-restore-reboot)
+      if [ "$attempt" -ge "$attempts" ]; then
+        printf 'fail-no-verdict\n'
+      else
+        printf 'retry-infra\n'
+      fi
+      return
+      ;;
     guest-transport-failure|evidence-transport-failure)
       if [ "$attempt" -ge "$attempts" ]; then
         printf 'fail-transport\n'

@@ -565,16 +565,21 @@ source "$SCRIPT_DIR/release-2.4-r7-diag-retry-policy.sh"
 source "$SCRIPT_DIR/release-2.4-r7-diag-bounded.sh"
 # CI deadline hierarchy (the workflow selinux-vm-diag limit is 7200s):
 #   workflow 7200 = post/pre reserve 300 + provisioning reserve 300
-#                   + guest attempt 4200 + retry budget 1800
+#                   + reference restore/reboot 600 + guest attempt 4200
+#                   + retry budget 1200
 #                   + evidence 300 + guest cleanup 60 + VM cleanup 60
 #                   + deadline safety 120 + 60 slack.
 # The guest attempt is additionally capped by the live remaining deadline;
 # every attempt reserves evidence + both cleanup budgets + safety first.
+# A reference-restoration reboot is expected and is not charged to the
+# retry budget: its continuation reserves the retry budget and allocates
+# the remaining experiment budget after restoration/reboot.
 R7_WORKFLOW_TIMEOUT_SECONDS="${R7_WORKFLOW_TIMEOUT_SECONDS:-7200}"
 R7_WORKFLOW_POST_RESERVE_SECONDS="${R7_WORKFLOW_POST_RESERVE_SECONDS:-300}"
 R7_PROVISIONING_RESERVE_SECONDS="${R7_PROVISIONING_RESERVE_SECONDS:-300}"
+R7_REF_RESTORE_TIMEOUT_SECONDS="${R7_REF_RESTORE_TIMEOUT_SECONDS:-600}"
 R7_GUEST_TIMEOUT_SECONDS="${R7_GUEST_TIMEOUT_SECONDS:-4200}"
-R7_RETRY_BUDGET_SECONDS="${R7_RETRY_BUDGET_SECONDS:-1800}"
+R7_RETRY_BUDGET_SECONDS="${R7_RETRY_BUDGET_SECONDS:-1200}"
 R7_MIN_GUEST_TIMEOUT_SECONDS="${R7_MIN_GUEST_TIMEOUT_SECONDS:-300}"
 R7_SSH_WAIT_RESERVE_SECONDS="${R7_SSH_WAIT_RESERVE_SECONDS:-600}"
 R7_DEADLINE_SAFETY_SECONDS="${R7_DEADLINE_SAFETY_SECONDS:-120}"
@@ -584,6 +589,8 @@ R7_BOUNDED_KILL_AFTER_SECONDS="${R7_BOUNDED_KILL_AFTER_SECONDS:-5}"
 R7_TRANSPORT_QUIESCE_SECONDS="${R7_TRANSPORT_QUIESCE_SECONDS:-120}"
 R7_TRANSPORT_VERIFY_TIMEOUT_SECONDS="${R7_TRANSPORT_VERIFY_TIMEOUT_SECONDS:-30}"
 R7_RETRY_SPENT_MS=0
+R7_REF_RESTORE_REBOOT_PENDING=0
+R7_ATTEMPT_REF_RESTORE_CONTINUATION=0
 r7_bounded_now_ms R7_WORKFLOW_START_MS
 R7_WORKFLOW_DEADLINE_MS=$((R7_WORKFLOW_START_MS + (R7_WORKFLOW_TIMEOUT_SECONDS - R7_WORKFLOW_POST_RESERVE_SECONDS) * 1000))
 r7_diag_prepare_attempt_timeout() { # uses current $attempt; sets R7_ATTEMPT_TIMEOUT_SECONDS
@@ -592,7 +599,11 @@ r7_diag_prepare_attempt_timeout() { # uses current $attempt; sets R7_ATTEMPT_TIM
   __remaining_s=$(( (R7_WORKFLOW_DEADLINE_MS - __now) / 1000 ))
   __reserve_s=$(( R7_EVIDENCE_TIMEOUT_SECONDS + R7_CLEANUP_TIMEOUT_SECONDS * 2 + R7_DEADLINE_SAFETY_SECONDS ))
   __cap="$R7_GUEST_TIMEOUT_SECONDS"
-  if [ "${attempt:-1}" -gt 1 ]; then
+  if [ "${R7_REF_RESTORE_REBOOT_PENDING:-0}" = 1 ]; then
+    # expected restoration/reboot: allocate the remaining experiment budget
+    # after reserving evidence, cleanup and the unexpected-retry budget.
+    __reserve_s=$((__reserve_s + R7_RETRY_BUDGET_SECONDS))
+  elif [ "${attempt:-1}" -gt 1 ]; then
     __retry_left_s=$(( R7_RETRY_BUDGET_SECONDS - (R7_RETRY_SPENT_MS + 999) / 1000 ))
     [ "$__retry_left_s" -lt "$__cap" ] && __cap="$__retry_left_s"
   fi
@@ -851,7 +862,12 @@ for attempt in $(seq 1 "$ATTEMPTS"); do
     VERDICT=""
     break
   fi
-  log "attempt $attempt configured deadline: guest=${R7_ATTEMPT_TIMEOUT_SECONDS}s evidence=${R7_EVIDENCE_TIMEOUT_SECONDS}s cleanup=${R7_CLEANUP_TIMEOUT_SECONDS}s"
+  log "attempt $attempt configured deadline: guest=${R7_ATTEMPT_TIMEOUT_SECONDS}s evidence=${R7_EVIDENCE_TIMEOUT_SECONDS}s cleanup=${R7_CLEANUP_TIMEOUT_SECONDS}s (ref_restore_continuation=${R7_REF_RESTORE_REBOOT_PENDING:-0})"
+  R7_ATTEMPT_REF_RESTORE_CONTINUATION=0
+  if [ "${R7_REF_RESTORE_REBOOT_PENDING:-0}" = 1 ]; then
+    R7_ATTEMPT_REF_RESTORE_CONTINUATION=1
+    R7_REF_RESTORE_REBOOT_PENDING=0
+  fi
   cat > "$RUNNER_TEMP/r7-diag-guest-input.sh" <<RMT
 export R7_BACKEND=selinux R7_INSTALL=rpm
 export R7_ARTIFACT=/opt/uat-import/docker-helper.rpm
@@ -920,9 +936,14 @@ export F12P19C_BASELINE_RPM_SHA256="${F12P19C_BASELINE_RPM_SHA256:-}"
 export F12_REF_MANIFEST='/tmp/r7-diag/reference-env.manifest'
 export F12_REFERENCE_ENV=$( { [ "$R7_MODE" = f12p14 ] || [ "$R7_MODE" = f12p14a ] || [ "$R7_MODE" = f12p14r3 ] || [ "$R7_MODE" = f12p15 ] || [ "$R7_MODE" = f12p17 ] || [ "$R7_MODE" = f12p17b ] || [ "$R7_MODE" = f12p18 ] || [ "$R7_MODE" = f12p19a ] || [ "$R7_MODE" = f12p19c ] || [ "$R7_MODE" = refpreflight ]; } && echo 1 || echo 0 )
 mkdir -p /tmp/r7-diag
-if [ ! -r /tmp/r7-diag/release-2.4-r7-diag-guest.sh ] && [ -r /var/lib/docker-helper-refpreflight-state/preflight-guest.sh ]; then
-  cp /var/lib/docker-helper-refpreflight-state/preflight-guest.sh /tmp/r7-diag/release-2.4-r7-diag-guest.sh
-  cp /var/lib/docker-helper-refpreflight-state/reference-env.manifest /tmp/r7-diag/reference-env.manifest 2>/dev/null || true
+if [ ! -r /tmp/r7-diag/release-2.4-r7-diag-guest.sh ]; then
+  if [ -r /var/lib/docker-helper-f12p19c-state/persisted-guest.sh ]; then
+    cp /var/lib/docker-helper-f12p19c-state/persisted-guest.sh /tmp/r7-diag/release-2.4-r7-diag-guest.sh
+    cp /var/lib/docker-helper-f12p19c-state/reference-env.manifest /tmp/r7-diag/reference-env.manifest 2>/dev/null || true
+  elif [ -r /var/lib/docker-helper-refpreflight-state/preflight-guest.sh ]; then
+    cp /var/lib/docker-helper-refpreflight-state/preflight-guest.sh /tmp/r7-diag/release-2.4-r7-diag-guest.sh
+    cp /var/lib/docker-helper-refpreflight-state/reference-env.manifest /tmp/r7-diag/reference-env.manifest 2>/dev/null || true
+  fi
 fi
 printf '%s\n' "\$\$" > /tmp/r7-diag/guest-invocation.pid
 exec bash /tmp/r7-diag/release-2.4-r7-diag-guest.sh
@@ -976,6 +997,11 @@ RMT
   if [ -f "$RUNNER_TEMP/ev-tar-attempt$attempt.status" ]; then
     cp "$RUNNER_TEMP/ev-tar-attempt$attempt.status" "$EVIDENCE_DIR/evidence-tar-attempt$attempt.status.txt" 2>/dev/null || true
   fi
+  RESTORE_REBOOT_EXPECTED=0
+  if grep -aq 'R7-REF-RESTORE-REBOOT=requested' "$RUNNER_TEMP/r7-diag-guest.log" 2>/dev/null && \
+     ! grep -aq 'R7-REF-RESTORE-REBOOT=completed' "$RUNNER_TEMP/r7-diag-guest.log" 2>/dev/null; then
+    RESTORE_REBOOT_EXPECTED=1
+  fi
   LIFECYCLE_OUTCOME=ok
   if [ "$GUEST_OUTCOME" = timeout ]; then
     LIFECYCLE_OUTCOME=guest-timeout
@@ -990,15 +1016,20 @@ RMT
     elif [ "$EVIDENCE_OUTCOME" = failure ]; then LIFECYCLE_OUTCOME=evidence-failure
     fi
   fi
-  if [ "$attempt" -gt 1 ]; then
+  if [ "$attempt" -gt 1 ] && [ "${R7_ATTEMPT_REF_RESTORE_CONTINUATION:-0}" != 1 ]; then
     R7_RETRY_SPENT_MS=$((R7_RETRY_SPENT_MS + GUEST_DURATION_MS))
   fi
-  printf 'guest_outcome=%s guest_rc=%s guest_duration_ms=%s attempt_timeout_seconds=%s retry_spent_ms=%s evidence_outcome=%s lifecycle_outcome=%s\n' \
-    "$GUEST_OUTCOME" "$GUEST_RC" "$GUEST_DURATION_MS" "$R7_ATTEMPT_TIMEOUT_SECONDS" "$R7_RETRY_SPENT_MS" "$EVIDENCE_OUTCOME" "$LIFECYCLE_OUTCOME" \
+  printf 'guest_outcome=%s guest_rc=%s guest_duration_ms=%s attempt_timeout_seconds=%s ref_restore_continuation=%s retry_spent_ms=%s evidence_outcome=%s lifecycle_outcome=%s expected_restore_reboot=%s\n' \
+    "$GUEST_OUTCOME" "$GUEST_RC" "$GUEST_DURATION_MS" "$R7_ATTEMPT_TIMEOUT_SECONDS" "${R7_ATTEMPT_REF_RESTORE_CONTINUATION:-0}" "$R7_RETRY_SPENT_MS" "$EVIDENCE_OUTCOME" "$LIFECYCLE_OUTCOME" "${RESTORE_REBOOT_EXPECTED:-0}" \
     > "$EVIDENCE_DIR/lifecycle-attempt$attempt.txt"
-  log "attempt $attempt lifecycle outcome: guest=$GUEST_OUTCOME rc=$GUEST_RC duration_ms=$GUEST_DURATION_MS attempt_timeout_s=$R7_ATTEMPT_TIMEOUT_SECONDS evidence=$EVIDENCE_OUTCOME"
+  log "attempt $attempt lifecycle outcome: guest=$GUEST_OUTCOME rc=$GUEST_RC duration_ms=$GUEST_DURATION_MS attempt_timeout_s=$R7_ATTEMPT_TIMEOUT_SECONDS ref_restore_continuation=${R7_ATTEMPT_REF_RESTORE_CONTINUATION:-0} evidence=$EVIDENCE_OUTCOME"
   if [ "$LIFECYCLE_OUTCOME" != ok ]; then
-    DECISION="$(r7_diag_retry_decision "" "$attempt" "$ATTEMPTS" "$RUNNER_TEMP/r7-diag-guest.log" "$LIFECYCLE_OUTCOME")"
+    LIFECYCLE_POLICY_INPUT="$LIFECYCLE_OUTCOME"
+    if [ "$LIFECYCLE_OUTCOME" = guest-transport-failure ] && [ "${RESTORE_REBOOT_EXPECTED:-0}" = 1 ]; then
+      LIFECYCLE_POLICY_INPUT=expected-ref-restore-reboot
+      log "attempt $attempt expected reference-environment restoration reboot detected; classifying as expected reboot"
+    fi
+    DECISION="$(r7_diag_retry_decision "" "$attempt" "$ATTEMPTS" "$RUNNER_TEMP/r7-diag-guest.log" "$LIFECYCLE_POLICY_INPUT")"
     case "$DECISION" in
       retry-infra)
         if [ "$LIFECYCLE_OUTCOME" = guest-transport-failure ] || [ "$LIFECYCLE_OUTCOME" = evidence-transport-failure ]; then
@@ -1011,6 +1042,10 @@ RMT
             break
           fi
           log "previous guest invocation verified inactive before transport retry (attempt $attempt of $ATTEMPTS)"
+        fi
+        if [ "$LIFECYCLE_POLICY_INPUT" = expected-ref-restore-reboot ]; then
+          R7_REF_RESTORE_REBOOT_PENDING=1
+          log "attempt $attempt expected reference-restoration reboot verified inactive; allocating remaining experiment budget after restoration/reboot"
         fi
         log "attempt $attempt lifecycle transport failure ($LIFECYCLE_OUTCOME); retrying within the attempt budget (attempt $attempt of $ATTEMPTS)"
         continue

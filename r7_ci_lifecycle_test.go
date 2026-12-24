@@ -127,6 +127,8 @@ func TestR7DiagRetryPolicyLifecycleOutcomes(t *testing.T) {
 		{"evidence-failure-terminates", "", 1, 8, "evidence-failure", "terminate-evidence-failure"},
 		{"cleanup-timeout-terminates", "R7-F12P19C-VERDICT=PASS", 1, 8, "cleanup-timeout", "terminate-cleanup-timeout"},
 		{"cleanup-failure-terminates", "", 1, 8, "cleanup-failure", "terminate-cleanup-failure"},
+		{"expected-restore-reboot-retries-infra", "", 1, 8, "expected-ref-restore-reboot", "retry-infra"},
+		{"expected-restore-reboot-exhausts-budget", "", 8, 8, "expected-ref-restore-reboot", "fail-no-verdict"},
 		{"guest-transport-retries-infra", "", 1, 8, "guest-transport-failure", "retry-infra"},
 		{"guest-transport-exhausts-budget", "", 8, 8, "guest-transport-failure", "fail-transport"},
 		{"evidence-transport-retries-infra", "", 1, 8, "evidence-transport-failure", "retry-infra"},
@@ -453,6 +455,7 @@ func TestR7DiagDeadlineHierarchy(t *testing.T) {
 		{"retry-budget-caps-guest", 3000, 540, 900, 300, "900"},
 		{"insufficient-budget-fails-closed", 800, 540, 4200, 300, "FAIL"},
 		{"retry-cap-below-minimum-fails-closed", 3000, 540, 200, 300, "FAIL"},
+		{"restore-continuation-reserves-retry-and-keeps-experiment-cap", 6300, 1740, 4200, 300, "4200"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			script := fmt.Sprintf(`source scripts/release-2.4-r7-diag-bounded.sh
@@ -474,6 +477,7 @@ if out="$(r7_bounded_attempt_timeout %d %d %d %d)"; then printf '%%s\n' "$out"; 
 		"R7_WORKFLOW_TIMEOUT_SECONDS",
 		"R7_WORKFLOW_POST_RESERVE_SECONDS",
 		"R7_PROVISIONING_RESERVE_SECONDS",
+		"R7_REF_RESTORE_TIMEOUT_SECONDS",
 		"R7_GUEST_TIMEOUT_SECONDS",
 		"R7_RETRY_BUDGET_SECONDS",
 		"R7_EVIDENCE_TIMEOUT_SECONDS",
@@ -493,6 +497,7 @@ if out="$(r7_bounded_attempt_timeout %d %d %d %d)"; then printf '%%s\n' "$out"; 
 	}
 	total := defaults["R7_WORKFLOW_POST_RESERVE_SECONDS"] +
 		defaults["R7_PROVISIONING_RESERVE_SECONDS"] +
+		defaults["R7_REF_RESTORE_TIMEOUT_SECONDS"] +
 		defaults["R7_GUEST_TIMEOUT_SECONDS"] +
 		defaults["R7_RETRY_BUDGET_SECONDS"] +
 		defaults["R7_EVIDENCE_TIMEOUT_SECONDS"] +
@@ -505,7 +510,7 @@ if out="$(r7_bounded_attempt_timeout %d %d %d %d)"; then printf '%%s\n' "$out"; 
 		t.Fatalf("guest deadline %d must be below workflow deadline %d",
 			defaults["R7_GUEST_TIMEOUT_SECONDS"], defaults["R7_WORKFLOW_TIMEOUT_SECONDS"])
 	}
-	if !strings.Contains(orch, `log "attempt $attempt configured deadline: guest=${R7_ATTEMPT_TIMEOUT_SECONDS}s evidence=${R7_EVIDENCE_TIMEOUT_SECONDS}s cleanup=${R7_CLEANUP_TIMEOUT_SECONDS}s"`) {
+	if !strings.Contains(orch, `log "attempt $attempt configured deadline: guest=${R7_ATTEMPT_TIMEOUT_SECONDS}s evidence=${R7_EVIDENCE_TIMEOUT_SECONDS}s cleanup=${R7_CLEANUP_TIMEOUT_SECONDS}s (ref_restore_continuation=${R7_REF_RESTORE_REBOOT_PENDING:-0})"`) {
 		t.Fatal("orchestrator does not record the configured attempt deadline")
 	}
 	wfRaw, err := os.ReadFile(".github/workflows/release-2.4-r7-diag.yml")
@@ -542,6 +547,24 @@ func TestR7RefPreflightWiring(t *testing.T) {
 	}
 	if strings.Contains(guest, "p19c_phase_c") || strings.Contains(guest, "docker-helper build ") {
 		t.Fatal("refpreflight guest must not contain the full P19c experiment")
+	}
+	p19cRaw, err := os.ReadFile("scripts/release-2.4-f12p19c-guest.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p19c := string(p19cRaw)
+	for _, want := range []string{
+		"p19c_ref_restore_environment()",
+		"p19c_ref_verify_pre_diagnostic()",
+		"p19c_ref_persist_and_reboot()",
+		"R7-REF-RESTORE-REBOOT=requested",
+		"R7-REF-RESTORE-REBOOT=completed",
+		"p19c_ref_restore_environment\nheal_marks",
+		"persisted-guest.sh",
+	} {
+		if !strings.Contains(p19c, want) {
+			t.Fatalf("P19c guest lacks reference restoration wiring %q", want)
+		}
 	}
 	orchRaw, err := os.ReadFile("scripts/release-2.4-r7-diag-tw-selinux-vm.sh")
 	if err != nil {
@@ -636,6 +659,13 @@ func TestR7DiagLifecycleWiring(t *testing.T) {
 		"exec bash /tmp/r7-diag/release-2.4-r7-diag-guest.sh",
 		`r7_wait_previous_guest_inactive "$attempt"`,
 		"previous guest invocation verified inactive",
+		"R7_REF_RESTORE_REBOOT_PENDING",
+		"R7_ATTEMPT_REF_RESTORE_CONTINUATION",
+		"expected-ref-restore-reboot",
+		"R7-REF-RESTORE-REBOOT=requested",
+		"R7-REF-RESTORE-REBOOT=completed",
+		"ref_restore_continuation",
+		"persisted-guest.sh",
 	} {
 		if !strings.Contains(orchestrator, want) {
 			t.Fatalf("orchestrator lacks lifecycle wiring %q", want)
