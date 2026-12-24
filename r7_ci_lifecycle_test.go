@@ -503,8 +503,8 @@ if out="$(r7_bounded_attempt_timeout %d %d %d %d)"; then printf '%%s\n' "$out"; 
 		defaults["R7_EVIDENCE_TIMEOUT_SECONDS"] +
 		2*defaults["R7_CLEANUP_TIMEOUT_SECONDS"] +
 		defaults["R7_DEADLINE_SAFETY_SECONDS"]
-	if total > defaults["R7_WORKFLOW_TIMEOUT_SECONDS"] {
-		t.Fatalf("deadline hierarchy exceeds workflow budget: total=%d workflow=%d", total, defaults["R7_WORKFLOW_TIMEOUT_SECONDS"])
+	if total != defaults["R7_WORKFLOW_TIMEOUT_SECONDS"] {
+		t.Fatalf("deadline hierarchy must equal workflow budget: total=%d workflow=%d", total, defaults["R7_WORKFLOW_TIMEOUT_SECONDS"])
 	}
 	if defaults["R7_GUEST_TIMEOUT_SECONDS"] >= defaults["R7_WORKFLOW_TIMEOUT_SECONDS"] {
 		t.Fatalf("guest deadline %d must be below workflow deadline %d",
@@ -564,10 +564,16 @@ func TestR7RefPreflightWiring(t *testing.T) {
 		"R7-REF-RESTORE-REBOOT=completed",
 		"p19c_ref_restore_environment\nheal_marks",
 		"persisted-guest.sh",
+		"p19c-dontaudit-released",
 	} {
 		if !strings.Contains(p19c, want) {
 			t.Fatalf("P19c guest lacks reference restoration wiring %q", want)
 		}
+	}
+	if strings.Contains(p19c, `  unload_all_diag
+  sleep 1
+  base=`) {
+		t.Fatal("P19c normalize still has the measured fixed sleep")
 	}
 	orchRaw, err := os.ReadFile("scripts/release-2.4-r7-diag-tw-selinux-vm.sh")
 	if err != nil {

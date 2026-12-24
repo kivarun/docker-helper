@@ -568,9 +568,12 @@ source "$SCRIPT_DIR/release-2.4-r7-diag-bounded.sh"
 #                   + reference restore/reboot 90 + experiment attempt 660
 #                   + retry budget 60
 #                   + evidence 60 + guest cleanup 30 + VM cleanup 30
-#                   + deadline safety 30 + 30 slack.
+#                   + deadline safety 30 = 1200 (no extra slack).
 # The guest attempt is additionally capped by the live remaining deadline;
 # every attempt reserves evidence + both cleanup budgets + safety first.
+# Provisioning and restoration consume actual elapsed script time; any
+# overrun against their reserves shrinks the experiment cap through the
+# live remaining deadline rather than extending the workflow.
 # A reference-restoration reboot is expected and is not charged to the
 # retry budget: its continuation reserves the retry budget and allocates
 # the remaining experiment budget after restoration/reboot.

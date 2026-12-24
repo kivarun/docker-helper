@@ -49,6 +49,7 @@ fi
 P19C_REF_REPO_ID='refsnap20261219'
 P19C_REF_RESTORE_STATE="$STATE_DIR/ref-kernel-restore-attempted"
 P19C_REF_EVIDENCE_STATE="$STATE_DIR/ref-evidence"
+P19C_DONTAUDIT_FLAG="$STATE_DIR/p19c-dontaudit-released"
 POLICYPATH=/sys/fs/selinux/policy
 CONSTRAINT_MODULE=docker-helper-fifo-rw-constraint
 CONSTRAINT_CIL=/usr/share/selinux/docker-helper-fifo-rw-constraint.cil
@@ -4252,11 +4253,17 @@ p19c_release_dontaudit() {
     || { tail -4 "$EVIDENCE_DIR/$tag-semodule-DB.log"; fail "$tag: semodule -DB failed"; }
   [ "$(getenforce 2>/dev/null || true)" = Enforcing ] \
     || fail "$tag: semodule -DB did not preserve Enforcing"
+  printf 'released\n' > "$P19C_DONTAUDIT_FLAG"
 }
 p19c_restore_dontaudit() {
   local tag="$1"
-  semodule -B > "$EVIDENCE_DIR/$tag-semodule-B.log" 2>&1 \
-    || { tail -4 "$EVIDENCE_DIR/$tag-semodule-B.log"; fail "$tag: semodule -B failed"; }
+  if [ -f "$P19C_DONTAUDIT_FLAG" ]; then
+    semodule -B > "$EVIDENCE_DIR/$tag-semodule-B.log" 2>&1 \
+      || { tail -4 "$EVIDENCE_DIR/$tag-semodule-B.log"; fail "$tag: semodule -B failed"; }
+    rm -f "$P19C_DONTAUDIT_FLAG"
+  else
+    printf 'skipped=no-dontaudit-release-pending\n' > "$EVIDENCE_DIR/$tag-semodule-B.log"
+  fi
   [ "$(getenforce 2>/dev/null || true)" = Enforcing ] \
     || fail "$tag: semodule -B did not preserve Enforcing"
 }
@@ -4268,6 +4275,7 @@ p19c_force_cleanup() {
   p18_stop_pollers 2>/dev/null || true
   p18_http_stop_all 2>/dev/null || true
   semodule -B >/dev/null 2>&1 || true
+  rm -f "$P19C_DONTAUDIT_FLAG"
   p19c_unload_p19c
   unload_all_diag 2>/dev/null || true
   if ! semodule -l 2>/dev/null | grep -aq "^$CONSTRAINT_MODULE"; then
@@ -4290,7 +4298,6 @@ p19c_normalize() { # tag
   p19c_restore_dontaudit "$tag"
   p19c_unload_p19c
   unload_all_diag
-  sleep 1
   base="$(cat "$STATE_DIR/policy-sha-base" 2>/dev/null || true)"
   sha="$(policy_sha)"
   [ -n "$base" ] || fail "$tag: p0 base policy sha missing"
