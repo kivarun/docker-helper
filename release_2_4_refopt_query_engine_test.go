@@ -219,3 +219,31 @@ class SELinuxPolicy:
 		t.Fatalf("allowxperm output: %q err=%v", xb, err)
 	}
 }
+
+func TestRefoptModuleListHelperSelftest(t *testing.T) {
+	dir := t.TempDir()
+	cmd := exec.Command("bash", "scripts/release-2.4-refpreflight-guest.sh")
+	cmd.Env = append(os.Environ(),
+		"R7_REF_OPT_MODULE_LIST_SELFTEST=1",
+		"R7_EVIDENCE_DIR="+filepath.Join(dir, "ev"),
+		"REF_PREFLIGHT_STATE_DIR="+filepath.Join(dir, "state"),
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("module-list helper selftest failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "REFOPT-MODULE-LIST-SELFTEST=PASS") {
+		t.Fatalf("module-list helper selftest marker missing:\n%s", out)
+	}
+	raw, err := os.ReadFile("scripts/release-2.4-refpreflight-guest.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := string(raw)
+	if !strings.Contains(script, "p19c_opt_module_listed()") {
+		t.Fatal("module-list verification helper missing")
+	}
+	if strings.Contains(script, `semodule -l 2>/dev/null | awk '{print $1}' | grep -qx`) {
+		t.Fatal("module-list verification still uses the SIGPIPE-prone pipeline")
+	}
+}

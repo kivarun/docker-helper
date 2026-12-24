@@ -555,29 +555,28 @@ func TestR7RefPreflightWiring(t *testing.T) {
 		"p19c_opt_engine_compare_results",
 		"p19c_opt_restore_and_verify",
 		"p19c_opt_emergency_exit",
-		"exact_seq_vs_direct",
-		"exact_direct_vs_readded",
+		"closure_exact_batch_load",
+		"accepted_exact_composition_identity=PASS",
+		"closure_withdraw_c20",
+		"accepted_withdrawal_policy",
+		"closure_readd_c20",
+		"closure_exact_direct_vs_readded",
+		"closure_full_composition_restoration=PASS",
+		"closure_final_batch_remove",
+		"closure_base_vs_final_full",
+		"closure_pure_policy_restoration=PASS",
+		"p19c_opt_cli_withdraw_assert",
 		"opt-budget.txt",
 		"R7-REF-OPT-RESTORATION",
 		"R7-REF-OPT-RESTORATION=UNRESOLVED",
 		"original_failure=",
 		"restoration_status=",
-		"opt-exact-queries-",
-		"opt-budget.txt",
-		"p19c_opt_engine_run",
-		"p19c_opt_engine_validate_specs",
-		"p19c_opt_engine_cli_oracle",
-		"p19c_opt_engine_allowxperm_equiv",
-		"p19c_opt_engine_classification_probes",
-		"p19c_opt_withdraw_queries",
-		"exact_batch_direct_load",
-		"exact_binary_policy_identity=yes",
+		"p19c_opt_module_listed",
+		"REFOPT-MODULE-LIST-SELFTEST=PASS",
 		"restoration_window_s=",
 		"R7_REF_OPT_RESTORATION_RESERVE_SECONDS:-150",
 		"R7_REF_OPT_SAFETY_SECONDS:-20",
 		"setools-policy-metadata",
-		"engine_cli_equivalence_",
-		"exact_direct_vs_readded",
 	} {
 		if !strings.Contains(guest, want) {
 			t.Fatalf("refpreflight guest lacks %q", want)
@@ -585,6 +584,22 @@ func TestR7RefPreflightWiring(t *testing.T) {
 	}
 	if strings.Contains(guest, "p19c_phase_c") || strings.Contains(guest, "docker-helper build ") {
 		t.Fatal("refpreflight guest must not contain the full P19c experiment")
+	}
+	closureStart := strings.Index(guest, "run_reference_opt_preflight() {")
+	closureEnd := strings.Index(guest[closureStart:], "\np19c_opt_module_list_selftest() {")
+	if closureStart < 0 || closureEnd < 0 {
+		t.Fatal("could not isolate focused withdrawal-closure flow")
+	}
+	closureFlow := guest[closureStart : closureStart+closureEnd]
+	for _, forbidden := range []string{
+		"p19c_opt_engine_",
+		"exact_seq_load",
+		"p19c_opt_withdraw_queries",
+		"sequential construction",
+	} {
+		if strings.Contains(closureFlow, forbidden) {
+			t.Fatalf("focused withdrawal-closure flow repeats accepted benchmark/engine step %q", forbidden)
+		}
 	}
 	for _, bad := range []string{
 		"p19c_opt_prepare_modules",
