@@ -295,10 +295,16 @@ vm_boot() {
 }
 
 vm_wait_ssh() {
-  vm_log "== STAGE 1: wait for SSH (unattended first boot, max 360s) =="
+  local ssh_timeout="${VM_WAIT_SSH_TIMEOUT_SECONDS:-360}"
+  local cloud_timeout="${VM_WAIT_SSH_CLOUDINIT_SECONDS:-180}"
+  local ssh_tries=$(( (ssh_timeout + 4) / 5 ))
+  local cloud_tries=$(( (cloud_timeout + 4) / 5 ))
+  [ "$ssh_tries" -ge 1 ] || ssh_tries=1
+  [ "$cloud_tries" -ge 1 ] || cloud_tries=1
+  vm_log "== STAGE 1: wait for SSH (unattended first boot, max ${ssh_timeout}s) =="
   local ready=0 i t0 t1
   t0="$(date +%s)"
-  for i in $(seq 1 72); do
+  for i in $(seq 1 "$ssh_tries"); do
     if vm_ssh true 2>/dev/null; then
       ready=1
       break
@@ -311,7 +317,7 @@ vm_wait_ssh() {
   vm_log "SSH ready after ${VM_BOOT_TIME}s"
 
   local marker=0
-  for i in $(seq 1 36); do
+  for i in $(seq 1 "$cloud_tries"); do
     if vm_ssh "test -f $VM_MARKER" 2>/dev/null; then
       marker=1
       break
@@ -321,7 +327,7 @@ vm_wait_ssh() {
   if [ "$marker" = 1 ]; then
     vm_log "cloud-init completed (marker present)"
   else
-    vm_log "WARN: cloud-init marker not seen in 180s (continuing anyway)"
+    vm_log "WARN: cloud-init marker not seen in ${cloud_timeout}s (continuing anyway)"
   fi
 }
 

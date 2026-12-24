@@ -1784,11 +1784,12 @@ ensure_session() {
   rm -f "$RESP"
   export DOCKER_HELPER_SESSION_TOKEN="$SESS_TOKEN"
   ev session-created "yes (per-attempt; recorded token-free)"
+  local pull_timeout="${R7_F12P19C_PULL_TIMEOUT_SECONDS:-90}"
   for SP in 1 2 3; do
-    if docker-helper pull alpine:3.24 > "$EVIDENCE_DIR/session-pull.log" 2>&1; then SP=0; break; fi
-    [ "$SP" = 3 ] || sleep $((SP * 10))
+    if timeout --signal=TERM --kill-after=5 "${pull_timeout}s" docker-helper pull alpine:3.24 > "$EVIDENCE_DIR/session-pull.log" 2>&1; then SP=0; break; fi
+    [ "$SP" = 3 ] || sleep $((SP * 5))
   done
-  if [ "$SP" != 0 ] && ! docker-helper pull alpine:3.24 > "$EVIDENCE_DIR/session-pull.log" 2>&1; then
+  if [ "$SP" != 0 ] && ! timeout --signal=TERM --kill-after=5 "${pull_timeout}s" docker-helper pull alpine:3.24 > "$EVIDENCE_DIR/session-pull.log" 2>&1; then
     tail -6 "$EVIDENCE_DIR/session-pull.log"
     echo 'R7-F12-REGISTRY-UNREACHABLE: the image prewarm pull failed after bounded retries'
     fail "image prewarm pull failed"
@@ -1966,7 +1967,8 @@ build_arm() {
     local RT
     for RT in 1 2; do
       sleep $((RT * 15)) || true
-      OUT="$(docker-helper build "$ctx" --dockerfile Dockerfile --image "$IMAGE_TAG" 2>&1)"
+      OUT="$(timeout --signal=TERM --kill-after=10 "${build_timeout}s" \
+        docker-helper build "$ctx" --dockerfile Dockerfile --image "$IMAGE_TAG" 2>&1)"
       RC=$?
       printf 'rc=%d\n' "$RC" > "$EVIDENCE_DIR/$ARM.rc"
       printf '== registry-transient retry %d ==\n%s\n' "$RT" "$OUT" >> "$EVIDENCE_DIR/$ARM.raw"
@@ -4316,8 +4318,10 @@ p19c_build_arm() {
   printf '%s\n' "$IMAGE_TAG" > "$EVIDENCE_DIR/$ARM.image"
   chown -R "$PRINCIPAL:$PRINCIPAL" "$WS"
   p19c_config_poller_start "$EVIDENCE_DIR/$ARM-config-sampler.txt"
+  local build_timeout="${R7_F12P19C_BUILD_TIMEOUT_SECONDS:-180}"
   set +e
-  OUT="$(docker-helper build "$ctx" --dockerfile Dockerfile --image "$IMAGE_TAG" 2>&1)"
+  OUT="$(timeout --signal=TERM --kill-after=10 "${build_timeout}s" \
+    docker-helper build "$ctx" --dockerfile Dockerfile --image "$IMAGE_TAG" 2>&1)"
   RC=$?
   if [ "$RC" != 0 ] && printf '%s\n' "$OUT" | grep -aq 'failed to resolve source metadata for docker.io/'; then
     for RT in 1 2; do

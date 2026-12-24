@@ -157,7 +157,7 @@ jobs:
   ubuntu-tarball-diag:
     if: inputs.mode != 'stop-proof' && inputs.mode != 'mcs-audit' && inputs.mode != 'exeseal' && inputs.mode != 'bprime' && inputs.mode != 'p21a' && inputs.mode != 'p21b' && inputs.mode != 'p21c' && inputs.mode != 'p21d' && inputs.mode != 'p21e' && inputs.mode != 'p21e3' && inputs.mode != 'p21e3probe' && inputs.mode != 'p21e3proc-sys' && inputs.mode != 'p21e3proc-file' && inputs.mode != 'p21e3proc-keys' && inputs.mode != 'p21e3diag-keys' && inputs.mode != 'mnb30' && inputs.mode != 'mnb32' && inputs.mode != 'mnb33' && inputs.mode != 'mnb36' && inputs.mode != 'mnb38' && inputs.mode != 'mnb39' && inputs.mode != 'mnb40a' && inputs.mode != 'mnb40b' && inputs.mode != 'mnb41' && inputs.mode != 'f12p1' && inputs.mode != 'f12p2' && inputs.mode != 'f12p3' && inputs.mode != 'f12p4' && inputs.mode != 'f12p5' && inputs.mode != 'f12p6' && inputs.mode != 'f12p6a' && inputs.mode != 'f12p8' && inputs.mode != 'f12p9' && inputs.mode != 'f12p10' && inputs.mode != 'f12p12' && inputs.mode != 'f12p14' && inputs.mode != 'f12p14a' && inputs.mode != 'f12p14r3' && inputs.mode != 'f12p15' && inputs.mode != 'f12p17' && inputs.mode != 'f12p17b' && inputs.mode != 'f12p18' && inputs.mode != 'f12p19a' && inputs.mode != 'f12p19c' && inputs.mode != 'refpreflight'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -196,7 +196,7 @@ jobs:
     # policy legitimately re-runs a transient-infrastructure round
     # (measured: the 60-minute budget cancelled a retry round
     # mid-diagnosis and burned the dispatch without evidence)
-    timeout-minutes: 120
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -334,7 +334,7 @@ jobs:
   apparmor-vm-diag:
     if: inputs.mode != 'stop-proof' && inputs.mode != 'mcs-audit' && inputs.mode != 'exeseal' && inputs.mode != 'bprime' && inputs.mode != 'p21a' && inputs.mode != 'p21b' && inputs.mode != 'p21c' && inputs.mode != 'p21d' && inputs.mode != 'p21e' && inputs.mode != 'p21e3' && inputs.mode != 'p21e3probe' && inputs.mode != 'p21e3proc-sys' && inputs.mode != 'p21e3proc-file' && inputs.mode != 'p21e3proc-keys' && inputs.mode != 'p21e3diag-keys' && inputs.mode != 'mnb30' && inputs.mode != 'mnb32' && inputs.mode != 'mnb33' && inputs.mode != 'mnb36' && inputs.mode != 'mnb38' && inputs.mode != 'mnb39' && inputs.mode != 'mnb40a' && inputs.mode != 'mnb40b' && inputs.mode != 'mnb41' && inputs.mode != 'f12p1' && inputs.mode != 'f12p2' && inputs.mode != 'f12p3' && inputs.mode != 'f12p4' && inputs.mode != 'f12p5' && inputs.mode != 'f12p6' && inputs.mode != 'f12p6a' && inputs.mode != 'f12p8' && inputs.mode != 'f12p9' && inputs.mode != 'f12p10' && inputs.mode != 'f12p12' && inputs.mode != 'f12p14' && inputs.mode != 'f12p14a' && inputs.mode != 'f12p14r3' && inputs.mode != 'f12p15' && inputs.mode != 'f12p17' && inputs.mode != 'f12p17b' && inputs.mode != 'f12p18' && inputs.mode != 'f12p19a' && inputs.mode != 'f12p19c' && inputs.mode != 'refpreflight'
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 

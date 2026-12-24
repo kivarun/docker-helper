@@ -517,8 +517,11 @@ if out="$(r7_bounded_attempt_timeout %d %d %d %d)"; then printf '%%s\n' "$out"; 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(wfRaw), "timeout-minutes: 120") {
-		t.Fatal("workflow selinux-vm timeout is not 120 minutes (7200s)")
+	if !strings.Contains(string(wfRaw), "timeout-minutes: 20") {
+		t.Fatal("workflow job timeout is not 20 minutes (1200s)")
+	}
+	if defaults["R7_WORKFLOW_TIMEOUT_SECONDS"] != 1200 {
+		t.Fatalf("workflow deadline %d does not match 20-minute CI limit", defaults["R7_WORKFLOW_TIMEOUT_SECONDS"])
 	}
 }
 

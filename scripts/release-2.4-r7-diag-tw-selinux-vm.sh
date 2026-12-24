@@ -563,28 +563,30 @@ source "$SCRIPT_DIR/uat-vm-opensuse-selinux-lib.sh"
 source "$SCRIPT_DIR/release-2.4-r7-diag-retry-policy.sh"
 # shellcheck source=scripts/release-2.4-r7-diag-bounded.sh
 source "$SCRIPT_DIR/release-2.4-r7-diag-bounded.sh"
-# CI deadline hierarchy (the workflow selinux-vm-diag limit is 7200s):
-#   workflow 7200 = post/pre reserve 300 + provisioning reserve 300
-#                   + reference restore/reboot 600 + guest attempt 4200
-#                   + retry budget 1200
-#                   + evidence 300 + guest cleanup 60 + VM cleanup 60
-#                   + deadline safety 120 + 60 slack.
+# CI deadline hierarchy (20-minute workflow CI limit = 1200s):
+#   workflow 1200 = post/pre reserve 60 + provisioning reserve 180
+#                   + reference restore/reboot 90 + experiment attempt 660
+#                   + retry budget 60
+#                   + evidence 60 + guest cleanup 30 + VM cleanup 30
+#                   + deadline safety 30 + 30 slack.
 # The guest attempt is additionally capped by the live remaining deadline;
 # every attempt reserves evidence + both cleanup budgets + safety first.
 # A reference-restoration reboot is expected and is not charged to the
 # retry budget: its continuation reserves the retry budget and allocates
 # the remaining experiment budget after restoration/reboot.
-R7_WORKFLOW_TIMEOUT_SECONDS="${R7_WORKFLOW_TIMEOUT_SECONDS:-7200}"
-R7_WORKFLOW_POST_RESERVE_SECONDS="${R7_WORKFLOW_POST_RESERVE_SECONDS:-300}"
-R7_PROVISIONING_RESERVE_SECONDS="${R7_PROVISIONING_RESERVE_SECONDS:-300}"
-R7_REF_RESTORE_TIMEOUT_SECONDS="${R7_REF_RESTORE_TIMEOUT_SECONDS:-600}"
-R7_GUEST_TIMEOUT_SECONDS="${R7_GUEST_TIMEOUT_SECONDS:-4200}"
-R7_RETRY_BUDGET_SECONDS="${R7_RETRY_BUDGET_SECONDS:-1200}"
-R7_MIN_GUEST_TIMEOUT_SECONDS="${R7_MIN_GUEST_TIMEOUT_SECONDS:-300}"
-R7_SSH_WAIT_RESERVE_SECONDS="${R7_SSH_WAIT_RESERVE_SECONDS:-600}"
-R7_DEADLINE_SAFETY_SECONDS="${R7_DEADLINE_SAFETY_SECONDS:-120}"
-R7_EVIDENCE_TIMEOUT_SECONDS="${R7_EVIDENCE_TIMEOUT_SECONDS:-300}"
-R7_CLEANUP_TIMEOUT_SECONDS="${R7_CLEANUP_TIMEOUT_SECONDS:-60}"
+R7_WORKFLOW_TIMEOUT_SECONDS="${R7_WORKFLOW_TIMEOUT_SECONDS:-1200}"
+R7_WORKFLOW_POST_RESERVE_SECONDS="${R7_WORKFLOW_POST_RESERVE_SECONDS:-60}"
+R7_PROVISIONING_RESERVE_SECONDS="${R7_PROVISIONING_RESERVE_SECONDS:-180}"
+R7_REF_RESTORE_TIMEOUT_SECONDS="${R7_REF_RESTORE_TIMEOUT_SECONDS:-90}"
+R7_GUEST_TIMEOUT_SECONDS="${R7_GUEST_TIMEOUT_SECONDS:-660}"
+R7_RETRY_BUDGET_SECONDS="${R7_RETRY_BUDGET_SECONDS:-60}"
+R7_MIN_GUEST_TIMEOUT_SECONDS="${R7_MIN_GUEST_TIMEOUT_SECONDS:-60}"
+R7_SSH_WAIT_RESERVE_SECONDS="${R7_SSH_WAIT_RESERVE_SECONDS:-90}"
+R7_DEADLINE_SAFETY_SECONDS="${R7_DEADLINE_SAFETY_SECONDS:-30}"
+R7_EVIDENCE_TIMEOUT_SECONDS="${R7_EVIDENCE_TIMEOUT_SECONDS:-60}"
+R7_CLEANUP_TIMEOUT_SECONDS="${R7_CLEANUP_TIMEOUT_SECONDS:-30}"
+export VM_WAIT_SSH_TIMEOUT_SECONDS="${VM_WAIT_SSH_TIMEOUT_SECONDS:-60}"
+export VM_WAIT_SSH_CLOUDINIT_SECONDS="${VM_WAIT_SSH_CLOUDINIT_SECONDS:-30}"
 R7_BOUNDED_KILL_AFTER_SECONDS="${R7_BOUNDED_KILL_AFTER_SECONDS:-5}"
 R7_TRANSPORT_QUIESCE_SECONDS="${R7_TRANSPORT_QUIESCE_SECONDS:-120}"
 R7_TRANSPORT_VERIFY_TIMEOUT_SECONDS="${R7_TRANSPORT_VERIFY_TIMEOUT_SECONDS:-30}"
