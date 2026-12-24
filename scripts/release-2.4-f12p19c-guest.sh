@@ -14,8 +14,12 @@ set -Eeuo pipefail
 
 P18_SELFTEST=0
 P19C_SELFTEST=0
+P19C_QUERY_SELFTEST=0
+P19C_EMIT_COMPOSITION=0
 [ "${1:-}" = '--authorization-selftest' ] && P18_SELFTEST=1
 [ "${1:-}" = '--p19c-authorization-selftest' ] && P19C_SELFTEST=1
+[ "${1:-}" = '--p19c-query-selftest' ] && P19C_QUERY_SELFTEST=1
+[ "${1:-}" = '--emit-p19c-composition' ] && P19C_EMIT_COMPOSITION=1
 
 PREFIX='[release-2.4-f12p19c]'
 say()  { printf '%s %s\n' "$PREFIX" "$*"; }
@@ -29,7 +33,7 @@ conflict() {
 }
 trap 'printf "[release-2.4-f12p19c] ERR rc=%d line=%d cmd=%s\n" "$?" "$LINENO" "${BASH_COMMAND:-?}" >&2' ERR
 
-if [ "$P18_SELFTEST" = 0 ] && [ "$P19C_SELFTEST" = 0 ] && [ "${R7_POLLER_SELFTEST:-0}" = 0 ] && [ "${R7_POLLER_INTERRUPT_SELFTEST:-0}" = 0 ] && [ "${R7_POLLER_TERMINATION_SELFTEST:-0}" = 0 ]; then
+if [ "$P18_SELFTEST" = 0 ] && [ "$P19C_SELFTEST" = 0 ] && [ "$P19C_QUERY_SELFTEST" = 0 ] && [ "$P19C_EMIT_COMPOSITION" = 0 ] && [ "${R7_POLLER_SELFTEST:-0}" = 0 ] && [ "${R7_POLLER_INTERRUPT_SELFTEST:-0}" = 0 ] && [ "${R7_POLLER_TERMINATION_SELFTEST:-0}" = 0 ]; then
   : "${R7_ARTIFACT:?R7_ARTIFACT required}"
   : "${R7_ARTIFACT_SHA256:?R7_ARTIFACT_SHA256 required}"
   : "${F12P19C_EXPECTED_PP_SHA256:?F12P19C_EXPECTED_PP_SHA256 required}"
@@ -42,7 +46,7 @@ fi
 RPM="${R7_ARTIFACT:-}"
 EVIDENCE_DIR="${R7_EVIDENCE_DIR:-}"
 STATE_DIR="${F12P19C_STATE_DIR:-/var/lib/docker-helper-f12p19c-state}"
-if [ "$P19C_SELFTEST" = 1 ]; then
+if [ "$P19C_SELFTEST" = 1 ] || [ "$P19C_QUERY_SELFTEST" = 1 ]; then
   EVIDENCE_DIR="${R7_EVIDENCE_DIR:-$(mktemp -d /tmp/f12p19c-selftest-evidence.XXXXXX)}"
   STATE_DIR="${F12P19C_STATE_DIR:-$(mktemp -d /tmp/f12p19c-selftest-state.XXXXXX)}"
 fi
@@ -303,11 +307,15 @@ expect_eq() {
   } >> "$MISMATCH_FILE"
 }
 expect_match() {
-  if [ "$2" = "0" ]; then
-    printf '%s: expected=present measured=absent MISMATCH\n' "$1" >> "$MISMATCH_FILE"
-  else
-    printf '%s: expected=present measured=present MATCH\n' "$1" >> "$MISMATCH_FILE"
-  fi
+  local v="${2:-}"
+  case "$v" in
+    ''|*[!0-9]*|0)
+      printf '%s: expected=present measured=%s MISMATCH\n' "$1" "${v:-absent}" >> "$MISMATCH_FILE"
+      ;;
+    *)
+      printf '%s: expected=present measured=%s MATCH\n' "$1" "$v" >> "$MISMATCH_FILE"
+      ;;
+  esac
 }
 count_grep() { { grep -aF -- "$1" "$2" 2>/dev/null || true; } | wc -l; }
 policy_sha() { sha256sum "$POLICYPATH" | awk '{print $1}'; }
@@ -2197,13 +2205,23 @@ phase_p0() {
   p18_validate_exact "$STATE_DIR/full12.cil"
   cp "$STATE_DIR/full12.cil" "$EVIDENCE_DIR/authorized-exact-net12.cil"
   local PURE_SOCK PURE_FORBID
-  PURE_SOCK="$({ sesearch --allow -s "$WL_DOMAIN" -c udp_socket,tcp_socket "$POLICYPATH" 2>/dev/null || true; } | { grep -acE '^allow ' || true; })"
-  PURE_FORBID="$({ sesearch --allow -s "$WL_DOMAIN" -c udp_socket,tcp_socket "$POLICYPATH" 2>/dev/null || true; } \
-    | { grep -acE 'listen|accept|name_bind|node_bind|bind' || true; })"
-  ev p0.pure-store-workload-socket-rows "$PURE_SOCK"
-  ev p0.pure-store-workload-forbidden-socket-rows "$PURE_FORBID"
-  expect_eq 'p0.pure-store-no-workload-socket-authority' '0' "$PURE_SOCK"
-  expect_eq 'p0.pure-store-no-forbidden-socket-authority' '0' "$PURE_FORBID"
+  if p18_se_type_absent "$WL_DOMAIN"; then
+    PURE_SOCK=type-absent
+    PURE_FORBID=type-absent
+    ev p0.pure-store-workload-type absent
+    ev p0.pure-store-workload-socket-rows type-absent
+    ev p0.pure-store-workload-forbidden-socket-rows type-absent
+    expect_eq 'p0.pure-store-no-workload-socket-authority' 'type-absent' "$PURE_SOCK"
+    expect_eq 'p0.pure-store-no-forbidden-socket-authority' 'type-absent' "$PURE_FORBID"
+  else
+    PURE_SOCK="$(p18_se_row_count -s "$WL_DOMAIN" -c udp_socket,tcp_socket)"
+    PURE_FORBID="$(p18_se_match_count 'listen|accept|name_bind|node_bind|bind' -s "$WL_DOMAIN" -c udp_socket,tcp_socket)"
+    ev p0.pure-store-workload-type present
+    ev p0.pure-store-workload-socket-rows "$PURE_SOCK"
+    ev p0.pure-store-workload-forbidden-socket-rows "$PURE_FORBID"
+    expect_eq 'p0.pure-store-no-workload-socket-authority' '0' "$PURE_SOCK"
+    expect_eq 'p0.pure-store-no-forbidden-socket-authority' '0' "$PURE_FORBID"
+  fi
   seinfo --constrain fifo_file "$POLICYPATH" 2>/dev/null \
     | sed 's/^[[:space:]]*//' > "$EVIDENCE_DIR/p0-fifo-constraints.txt" || true
   grep -Fxq "$CONSTRAINT_STATEMENT" "$EVIDENCE_DIR/p0-fifo-constraints.txt" \
@@ -2235,13 +2253,173 @@ phase_p0() {
   say 'P0: PASS'
 }
 p18_target_type() { [ "$1" = self ] && printf '%s\n' "$WL_DOMAIN" || printf '%s\n' "$1"; }
-p18_se_row_count() { # sesearch args, optional existing policy path as final arg
-  local pol="$POLICYPATH"
+p18_se_error() { # message -> record failure and terminate the current shell/subshell
+  local msg="$1"
+  if [ -n "${EVIDENCE_DIR:-}" ] && [ -d "${EVIDENCE_DIR:-}" ]; then
+    printf 'sesearch query failure: %s\n' "$msg" >> "$EVIDENCE_DIR/query-errors.txt" 2>/dev/null || true
+  fi
+  conflict "sesearch query failure: $msg"
+}
+p18_se_query() { # sesearch --allow args (optional policy path included); prints allow lines only
+  local out errf rc=0 detail bad
+  out="$(mktemp "${TMPDIR:-/tmp}/p18-se-allow.XXXXXX")" || { p18_se_error "cannot create query temp file"; return 1; }
+  errf="${out}.err"
+  sesearch --allow "$@" >"$out" 2>"$errf" || rc=$?
+  if [ "$rc" != 0 ]; then
+    detail="$(head -c 300 "$out" "$errf" 2>/dev/null | tr '\n' ' ' | tr -s ' ')"
+    rm -f "$out" "$errf"
+    p18_se_error "rc=$rc args=allow $* output=${detail:-none}"
+    return 1
+  fi
+  bad="$(grep -avE '^allow |^[[:space:]]*$' "$out" 2>/dev/null | head -1 || true)"
+  if [ -n "$bad" ]; then
+    rm -f "$out" "$errf"
+    p18_se_error "malformed allow output args=allow $* line=${bad:0:300}"
+    return 1
+  fi
+  cat "$out"
+  rm -f "$out" "$errf"
+  return 0
+}
+p18_se_raw() { # expected-line-ere sesearch-args... (strict arbitrary sesearch mode)
+  local re="$1" out errf rc=0 detail bad
+  shift
+  out="$(mktemp "${TMPDIR:-/tmp}/p18-se-raw.XXXXXX")" || { p18_se_error "cannot create query temp file"; return 1; }
+  errf="${out}.err"
+  sesearch "$@" >"$out" 2>"$errf" || rc=$?
+  if [ "$rc" != 0 ]; then
+    detail="$(head -c 300 "$out" "$errf" 2>/dev/null | tr '\n' ' ' | tr -s ' ')"
+    rm -f "$out" "$errf"
+    p18_se_error "rc=$rc args=$* output=${detail:-none}"
+    return 1
+  fi
+  bad="$(grep -avE "$re" "$out" 2>/dev/null | head -1 || true)"
+  if [ -n "$bad" ]; then
+    rm -f "$out" "$errf"
+    p18_se_error "malformed output args=$* line=${bad:0:300}"
+    return 1
+  fi
+  cat "$out"
+  rm -f "$out" "$errf"
+  return 0
+}
+p18_se_row_count() { # sesearch --allow args, optional existing policy path as final arg
+  local pol="$POLICYPATH" text
   if [ "$#" -gt 0 ] && [ -f "${!#}" ]; then
     pol="${!#}"
     set -- "${@:1:$(( $# - 1 ))}"
   fi
-  { sesearch --allow "$@" "$pol" 2>/dev/null || true; } | { grep -acE '^allow ' || true; }
+  if ! text="$(p18_se_query "$@" "$pol")"; then
+    printf 'QUERY-ERROR\n'
+    return 1
+  fi
+  printf '%s\n' "$text" | awk '/^allow / {n++} END {print n+0}'
+}
+p18_se_match_count() { # regex sesearch --allow args, optional policy path
+  local pat="$1" pol="$POLICYPATH" text
+  shift
+  if [ "$#" -gt 0 ] && [ -f "${!#}" ]; then
+    pol="${!#}"
+    set -- "${@:1:$(( $# - 1 ))}"
+  fi
+  if ! text="$(p18_se_query "$@" "$pol")"; then
+    printf 'QUERY-ERROR\n'
+    return 1
+  fi
+  printf '%s\n' "$text" | awk -v pat="$pat" '$0 ~ pat {n++} END {print n+0}'
+}
+p18_se_allow_join() { # sesearch --allow args, optional policy path
+  local pol="$POLICYPATH" text
+  if [ "$#" -gt 0 ] && [ -f "${!#}" ]; then
+    pol="${!#}"
+    set -- "${@:1:$(( $# - 1 ))}"
+  fi
+  if ! text="$(p18_se_query "$@" "$pol")"; then
+    printf 'QUERY-ERROR\n'
+    return 1
+  fi
+  printf '%s\n' "$text" | awk '/^allow / {printf "%s ", $0}'
+}
+p18_se_type_absent() { # type -> 0 only on the exact setools missing-type diagnostic; conflict otherwise
+  local __t="$1" __out __err __rc=0 __msg __detail
+  __out="$(mktemp "${TMPDIR:-/tmp}/p18-se-type.XXXXXX")" || { p18_se_error "cannot create type probe temp file"; return 1; }
+  __err="${__out}.err"
+  sesearch --allow -s "$__t" -c file "$POLICYPATH" >"$__out" 2>"$__err" || __rc=$?
+  if [ "$__rc" = 0 ]; then
+    rm -f "$__out" "$__err"
+    return 1
+  fi
+  __msg="$(head -1 "$__out" 2>/dev/null | tr -d '\r')"
+  if [ "$__msg" = "$__t is not a valid type attribute" ] && [ ! -s "$__err" ]; then
+    rm -f "$__out" "$__err"
+    return 0
+  fi
+  __detail="$(head -c 300 "$__out" "$__err" 2>/dev/null | tr '\n' ' ' | tr -s ' ')"
+  rm -f "$__out" "$__err"
+  p18_se_error "type existence probe args=-s $__t rc=$__rc output=${__detail:-none}"
+  return 1
+}
+p19c_query_selftest() {
+  local tmp out rc saved_path="$PATH" saved_ev="${EVIDENCE_DIR:-}"
+  tmp="$(mktemp -d /tmp/f12p19c-query-selftest.XXXXXX)"
+  mkdir -p "$tmp/bin" "$tmp/ev"
+  cat > "$tmp/bin/sesearch" <<'FAKE_SE'
+#!/bin/bash
+case "$*" in
+  *FAKE_MATCH*) printf 'allow fake_s fake_t:file read;\n'; exit 0 ;;
+  *FAKE_ZERO*) exit 0 ;;
+  *FAKE_FAIL*) printf 'Error: invalid type attribute\n'; exit 1 ;;
+  *FAKE_MALFORMED*) printf 'error: cannot open policy\n'; exit 0 ;;
+  *FAKE_ABSENT*) printf 'FAKE_ABSENT is not a valid type attribute\n'; exit 1 ;;
+  *'-T'*) printf 'type_transition fake_s fake_t:file fake_d;\n'; exit 0 ;;
+  *) exit 125 ;;
+esac
+FAKE_SE
+  chmod +x "$tmp/bin/sesearch"
+  EVIDENCE_DIR="$tmp/ev"
+  PATH="$tmp/bin:$PATH"
+  out="$(p18_se_row_count -s FAKE_MATCH -c file "$POLICYPATH")"
+  [ "$out" = 1 ] || { PATH="$saved_path"; EVIDENCE_DIR="$saved_ev"; fail "query selftest: matching count expected 1 got $out"; }
+  out="$(p18_se_row_count -s FAKE_ZERO -c file "$POLICYPATH")"
+  [ "$out" = 0 ] || { PATH="$saved_path"; EVIDENCE_DIR="$saved_ev"; fail "query selftest: zero-match count expected 0 got $out"; }
+  out="$(p18_se_match_count '^allow' -s FAKE_MATCH -c file "$POLICYPATH")"
+  [ "$out" = 1 ] || { PATH="$saved_path"; EVIDENCE_DIR="$saved_ev"; fail "query selftest: matching filter expected 1 got $out"; }
+  out="$(p18_se_match_count '^allow' -s FAKE_ZERO -c file "$POLICYPATH")"
+  [ "$out" = 0 ] || { PATH="$saved_path"; EVIDENCE_DIR="$saved_ev"; fail "query selftest: empty filter expected 0 got $out"; }
+  rm -f "$EVIDENCE_DIR/conflicts.txt"
+  rc=0
+  if out="$(p18_se_row_count -s FAKE_FAIL -c file "$POLICYPATH" 2>/dev/null)"; then
+    PATH="$saved_path"; EVIDENCE_DIR="$saved_ev"; fail "query selftest: nonzero sesearch accepted"
+  else
+    rc=$?
+  fi
+  [ "$rc" != 0 ] || { PATH="$saved_path"; EVIDENCE_DIR="$saved_ev"; fail "query selftest: error helper returned zero status"; }
+  [ "$out" = "QUERY-ERROR" ] || { PATH="$saved_path"; EVIDENCE_DIR="$saved_ev"; fail "query selftest: error sentinel expected, got $out"; }
+  grep -aq 'R7-F12P19C-CONFLICT: sesearch query failure' "$EVIDENCE_DIR/conflicts.txt"     || { PATH="$saved_path"; EVIDENCE_DIR="$saved_ev"; fail "query selftest: execution failure did not record conflict"; }
+  rm -f "$EVIDENCE_DIR/conflicts.txt"
+  if out="$(p18_se_row_count -s FAKE_MALFORMED -c file "$POLICYPATH" 2>/dev/null)"; then
+    PATH="$saved_path"; EVIDENCE_DIR="$saved_ev"; fail "query selftest: rc0 malformed output accepted"
+  fi
+  [ "$out" = "QUERY-ERROR" ] || { PATH="$saved_path"; EVIDENCE_DIR="$saved_ev"; fail "query selftest: malformed sentinel expected, got $out"; }
+  grep -aq 'R7-F12P19C-CONFLICT: sesearch query failure' "$EVIDENCE_DIR/conflicts.txt"     || { PATH="$saved_path"; EVIDENCE_DIR="$saved_ev"; fail "query selftest: malformed output did not record conflict"; }
+  out="$(p18_se_raw '^(type_transition|type_change|type_member) |^[[:space:]]*$' -T "$POLICYPATH")"
+  [ "$out" = "type_transition fake_s fake_t:file fake_d;" ]     || { PATH="$saved_path"; EVIDENCE_DIR="$saved_ev"; fail "query selftest: strict -T capture failed: $out"; }
+  if ! p18_se_type_absent FAKE_ABSENT 2>/dev/null; then
+    PATH="$saved_path"; EVIDENCE_DIR="$saved_ev"; fail "query selftest: exact absent-type diagnostic not recognized"
+  fi
+  if p18_se_type_absent FAKE_MATCH 2>/dev/null; then
+    PATH="$saved_path"; EVIDENCE_DIR="$saved_ev"; fail "query selftest: present type classified absent"
+  fi
+  rm -f "$EVIDENCE_DIR/conflicts.txt"
+  if ( p18_se_type_absent FAKE_FAIL ) 2>/dev/null; then
+    PATH="$saved_path"; EVIDENCE_DIR="$saved_ev"; fail "query selftest: execution failure classified absent"
+  fi
+  grep -aq 'R7-F12P19C-CONFLICT: sesearch query failure' "$EVIDENCE_DIR/conflicts.txt" \
+    || { PATH="$saved_path"; EVIDENCE_DIR="$saved_ev"; fail "query selftest: type probe failure did not record conflict"; }
+  PATH="$saved_path"
+  EVIDENCE_DIR="$saved_ev"
+  rm -rf "$tmp"
+  printf 'P19C-QUERY-SELFTEST=PASS\n'
 }
 p18_verify_net_inventory() {
   local tag="$1" filter="${2:-}" i ok bad=0
@@ -2302,12 +2480,10 @@ phase_s1() {
 
   local WSNAP WEXEC WSEC WCONT WROW_TEXT
   WSNAP="$(p18_se_row_count -s "$WL_DOMAIN" -t "$SNAPROOT_T")"
-  WEXEC="$({ sesearch --allow -s "$WL_DOMAIN" -t "$TRUSTED_T" "$POLICYPATH" 2>/dev/null || true; } \
-    | { grep -acE 'entrypoint|execute|execute_no_trans|map' || true; })"
+  WEXEC="$(p18_se_match_count 'entrypoint|execute|execute_no_trans|map' -s "$WL_DOMAIN" -t "$TRUSTED_T")"
   WSEC="$(p18_se_row_count -s "$WL_DOMAIN" -t security_t)"
   WCONT="$(p18_se_row_count -s "$WL_DOMAIN" -t "$SNAP_T")"
-  WROW_TEXT="$( { sesearch --allow -s "$WL_DOMAIN" -t "$TRUSTED_T" "$POLICYPATH" 2>/dev/null || true; } \
-    | { grep -aE '^allow ' || true; } | tr '\n' ' ')"
+  WROW_TEXT="$(p18_se_allow_join -s "$WL_DOMAIN" -t "$TRUSTED_T")"
   expect_eq 's1.no-workload-rows-toward-snaproot' '0' "$WSNAP"
   expect_eq 's1.no-workload-exec-family-toward-trusted' '0' "$WEXEC"
   expect_eq 's1.no-workload-securityt-authority' '0' "$WSEC"
@@ -2315,11 +2491,9 @@ phase_s1() {
   expect_eq 's1.minimized-trusted-row-open-read-only' ok \
     "$(case "$WROW_TEXT" in *':file '*open*read*) echo ok ;; *) echo "measured=$WROW_TEXT" ;; esac)"
   expect_eq 's1.no-dir-or-lnk-toward-trusted' '0' \
-    "$({ sesearch --allow -s "$WL_DOMAIN" -t "$TRUSTED_T" "$POLICYPATH" 2>/dev/null || true; } \
-       | { grep -acE ':dir |:lnk_file ' || true; })"
+    "$(p18_se_match_count ':dir |:lnk_file ' -s "$WL_DOMAIN" -t "$TRUSTED_T")"
   expect_eq 's1.buildkitd-snap-execute-exactly-one' '1' \
-    "$({ sesearch --allow -s docker_helper_buildkitd_t -t "$SNAP_T" -c file "$POLICYPATH" 2>/dev/null || true; } \
-       | { grep -acE '^allow .*execute' || true; })"
+    "$(p18_se_match_count '^allow .*execute' -s docker_helper_buildkitd_t -t "$SNAP_T" -c file)"
   expect_eq 's1.workload-transition-present' '1' \
     "$(p18_se_row_count -s docker_helper_buildkitd_t -t "$WL_DOMAIN" -c process -p transition)"
   expect_eq 's1.fifo-constraint-present' canonical \
@@ -2762,10 +2936,8 @@ phase_s4() {
   say 'S4: filesystem invariants and operation-tree convergence'
   local F_MIN F_EXEC F_DIRLNK F_SNAP F_CONT F_SEC F_TRANS
   F_MIN="$(p18_se_row_count -s "$WL_DOMAIN" -t "$TRUSTED_T" -c file)"
-  F_EXEC="$({ sesearch --allow -s "$WL_DOMAIN" -t "$TRUSTED_T" "$POLICYPATH" 2>/dev/null || true; } \
-    | { grep -acE 'entrypoint|execute|execute_no_trans|map' || true; })"
-  F_DIRLNK="$({ sesearch --allow -s "$WL_DOMAIN" -t "$TRUSTED_T" "$POLICYPATH" 2>/dev/null || true; } \
-    | { grep -acE ':dir |:lnk_file ' || true; })"
+  F_EXEC="$(p18_se_match_count 'entrypoint|execute|execute_no_trans|map' -s "$WL_DOMAIN" -t "$TRUSTED_T")"
+  F_DIRLNK="$(p18_se_match_count ':dir |:lnk_file ' -s "$WL_DOMAIN" -t "$TRUSTED_T")"
   F_SNAP="$(p18_se_row_count -s "$WL_DOMAIN" -t "$SNAPROOT_T")"
   F_CONT="$(p18_se_row_count -s "$WL_DOMAIN" -t "$SNAP_T")"
   F_SEC="$(p18_se_row_count -s "$WL_DOMAIN" -t security_t)"
@@ -2832,8 +3004,7 @@ phase_s4() {
   expect_eq 's4.deny-again-policy-gate-recorded' 'ctx' "$DENYGATE"
   local FINAL_SOCK FINAL_FORBID
   FINAL_SOCK="$(p18_se_row_count -s "$WL_DOMAIN" -c udp_socket,tcp_socket)"
-  FINAL_FORBID="$( { sesearch --allow -s "$WL_DOMAIN" -c udp_socket,tcp_socket "$POLICYPATH" 2>/dev/null || true; } \
-    | { grep -acE 'listen|accept|name_bind|node_bind|bind' || true; })"
+  FINAL_FORBID="$(p18_se_match_count 'listen|accept|name_bind|node_bind|bind' -s "$WL_DOMAIN" -c udp_socket,tcp_socket)"
   ev s4.final-pure-workload-socket-rows "$FINAL_SOCK"
   expect_eq 's4.final-pure-no-workload-socket-authority' '0' "$FINAL_SOCK"
   expect_eq 's4.final-pure-no-forbidden-socket-authority' '0' "$FINAL_FORBID"
@@ -2985,14 +3156,14 @@ p18_policy_surface_dump() { # policy outdir
       seinfo --constrain "$c" "$pol" 2>/dev/null || true
     done
   } | sed '/^[[:space:]]*$/d' > "$out/constraints.txt"
-  { sesearch --allow "$pol" 2>/dev/null || true; } | sort > "$out/allow.txt"
-  { sesearch -T "$pol" 2>/dev/null || true; } | sort > "$out/type-transitions.txt"
+  { p18_se_query "$pol"; } | sort > "$out/allow.txt"
+  { p18_se_raw '^(type_transition|type_change|type_member) |^[[:space:]]*$' -T "$pol"; } | sort > "$out/type-transitions.txt"
   { seinfo -a mcs_constrained_type -x "$pol" 2>/dev/null || true; } \
     | sed 's/^[[:space:]]*//' | { grep -aE '_t$' || true; } | sort > "$out/mcs-members.txt"
   for t in rootlesskit_t slirp4netns_t docker_helper_rootlesskit_t \
            docker_helper_slirp4netns_t docker_helper_buildkitd_t \
            docker_helper_t docker_helper_builder_t docker_helper_builder_workload_t; do
-    { sesearch --allow -s "$t" "$pol" 2>/dev/null || true; } | sort > "$out/allow-$t.txt"
+    { p18_se_query -s "$t" "$pol"; } | sort > "$out/allow-$t.txt"
     { seinfo -x -t "$t" "$pol" 2>/dev/null || true; } | sort > "$out/attrs-$t.txt"
   done
 }
@@ -3111,13 +3282,13 @@ p18_base_policy_reconcile() {
   } > "$EVIDENCE_DIR/r1-product-policy-corrections.txt"
   {
     echo '== loaded rootlesskit setcap rows =='
-    sesearch --allow -s "$RLK" -c process -p setcap "$POLICYPATH" 2>/dev/null || true
+    p18_se_query -s "$RLK" -c process -p setcap "$POLICYPATH"
     echo '== loaded slirp net_conf getattr rows =='
-    sesearch --allow -s "$SLIRP" -t net_conf_t -c file -p getattr "$POLICYPATH" 2>/dev/null || true
+    p18_se_query -s "$SLIRP" -t net_conf_t -c file -p getattr "$POLICYPATH"
     echo '== current base distro rootlesskit setcap rows =='
-    sesearch --allow -s rootlesskit_t -t rootlesskit_t -c process -p setcap "$cl" 2>/dev/null || true
+    p18_se_query -s rootlesskit_t -t rootlesskit_t -c process -p setcap "$cl"
     echo '== current base distro slirp net_conf getattr rows =='
-    sesearch --allow -s slirp4netns_t -t net_conf_t -c file -p getattr "$cl" 2>/dev/null || true
+    p18_se_query -s slirp4netns_t -t net_conf_t -c file -p getattr "$cl"
   } > "$EVIDENCE_DIR/r1-product-policy-rule-render.txt"
   expect_match 'r1.product-row-rootlesskit-setcap' "$L_SETCAP"
   expect_match 'r1.product-row-slirp-netconf-getattr' "$L_SLIRP"
@@ -3130,8 +3301,11 @@ p18_base_policy_reconcile() {
   ev r1.product-constraint-diff-lines "$ccdiff"
 }
 p18_policy_permset() { # source target class
-  { sesearch --allow -s "$1" -c "$3" "$POLICYPATH" 2>/dev/null || true; } \
-    | grep -a '^allow ' | python3 -c 'import re, sys
+  local text
+  if ! text="$(p18_se_query -s "$1" -c "$3" "$POLICYPATH")"; then
+    printf 'QUERY-ERROR\n'; return 1
+  fi
+  printf '%s\n' "$text" | { grep -a '^allow ' || true; } | python3 -c 'import re, sys
 src, tgt = sys.argv[1], sys.argv[2]
 out = set()
 for line in sys.stdin:
@@ -3160,10 +3334,10 @@ p18_capability_inventory() {
              docker_helper_slirp4netns_t docker_helper_buildkitd_t \
              docker_helper_builder_t docker_helper_builder_workload_t; do
       echo "== subject $t =="
-      { sesearch --allow -s "$t" -c capability,capability2,cap_userns,cap2_userns "$POLICYPATH" 2>/dev/null || true; } \
+      { p18_se_query -s "$t" -c capability,capability2,cap_userns,cap2_userns "$POLICYPATH"; } \
         | { grep -aE '^allow ' || true; } | sort
       echo "== process $t =="
-      { sesearch --allow -s "$t" -t "$t" -c process "$POLICYPATH" 2>/dev/null || true; } \
+      { p18_se_query -s "$t" -t "$t" -c process "$POLICYPATH"; } \
         | { grep -aE '^allow ' || true; } | sort
       echo "== attributes $t =="
       { seinfo -x -t "$t" "$POLICYPATH" 2>/dev/null || true; } | sort
@@ -3517,14 +3691,14 @@ p18_fs_policy_shape() { # tag
   local tag="$1"
   local wsnap wexec wsec wcont wtrust wdir wr wlne bkexec trans constraint
   wsnap="$(p18_se_row_count -s "$WL_DOMAIN" -t "$SNAPROOT_T")"
-  wexec="$({ sesearch --allow -s "$WL_DOMAIN" -t "$TRUSTED_T" "$POLICYPATH" 2>/dev/null || true; } | { grep -acE 'entrypoint|execute|execute_no_trans|map' || true; })"
+  wexec="$(p18_se_match_count 'entrypoint|execute|execute_no_trans|map' -s "$WL_DOMAIN" -t "$TRUSTED_T")"
   wsec="$(p18_se_row_count -s "$WL_DOMAIN" -t security_t)"
   wcont="$(p18_se_row_count -s "$WL_DOMAIN" -t "$SNAP_T")"
   wtrust="$(p18_se_row_count -s "$WL_DOMAIN" -t "$TRUSTED_T" -c file)"
-  wdir="$({ sesearch --allow -s "$WL_DOMAIN" -t "$TRUSTED_T" "$POLICYPATH" 2>/dev/null || true; } | { grep -acE ':dir |:lnk_file ' || true; })"
-  wr="$( { sesearch --allow -s "$WL_DOMAIN" -t "$TRUSTED_T" "$POLICYPATH" 2>/dev/null || true; } | grep -aE '^allow ' | tr '\n' ' ')"
+  wdir="$(p18_se_match_count ':dir |:lnk_file ' -s "$WL_DOMAIN" -t "$TRUSTED_T")"
+  wr="$(p18_se_allow_join -s "$WL_DOMAIN" -t "$TRUSTED_T")"
   wlne="$(p18_se_row_count -s "$WL_DOMAIN" -t "$SNAPROOT_T")"
-  bkexec="$({ sesearch --allow -s docker_helper_buildkitd_t -t "$SNAP_T" -c file "$POLICYPATH" 2>/dev/null || true; } | { grep -acE '^allow .*execute' || true; })"
+  bkexec="$(p18_se_match_count '^allow .*execute' -s docker_helper_buildkitd_t -t "$SNAP_T" -c file)"
   trans="$(p18_se_row_count -s docker_helper_buildkitd_t -t "$WL_DOMAIN" -c process -p transition)"
   constraint="$( { seinfo --constrain fifo_file "$POLICYPATH" 2>/dev/null || true; } | sed 's/^[[:space:]]*//' | { grep -Fx "$CONSTRAINT_STATEMENT" || true; } | grep -aq . && echo canonical || echo missing)"
   {
@@ -3688,7 +3862,7 @@ p18_phase_r1() {
   ev r1.capability-first-observation "${RKLINE:-absent}"
   { echo '== key constraint =='; seinfo --constrain key "$POLICYPATH" 2>/dev/null || true; \
     echo '== key rules (buildkitd -> workload) =='; \
-    sesearch --allow -s docker_helper_buildkitd_t -t "$WL_DOMAIN" -c key "$POLICYPATH" 2>/dev/null || true; } \
+    p18_se_query -s docker_helper_buildkitd_t -t "$WL_DOMAIN" -c key "$POLICYPATH"; } \
     > "$EVIDENCE_DIR/r1-key-constraint-and-rules.txt"
   expect_match 'r1.key-constraint-rendered' "$(grep -acE 'mlsconstrain key|constrain key|key .*view|view.*read' "$EVIDENCE_DIR/r1-key-constraint-and-rules.txt" || true)"
   local KEYSAME KEYS
@@ -3938,8 +4112,11 @@ p18_phase_s2() {
   ev s2.udp-bind-name-bind-denial-ports "${UDPBIND_PORT_DENIALS:-none}"
   expect_eq 's2.udp-bind-name-bind-denial-ports' '53,1023,18081' "${UDPBIND_PORT_DENIALS:-none}"
   expect_eq 's2.http-port-name-connect-row' '1' "$(p18_se_row_count -s "$WL_DOMAIN" -t http_port_t -c tcp_socket -p name_connect)"
-  expect_eq 's2.no-tcp-listener-authority' '0' \
-    "$(( $(p18_se_row_count -s "$WL_DOMAIN" -c tcp_socket -p listen) + $(p18_se_row_count -s "$WL_DOMAIN" -c tcp_socket -p bind) + $(p18_se_row_count -s "$WL_DOMAIN" -c tcp_socket -p accept) ))"
+  local S2_TCP_LISTEN S2_TCP_BIND S2_TCP_ACCEPT
+  S2_TCP_LISTEN="$(p18_se_row_count -s "$WL_DOMAIN" -c tcp_socket -p listen)"
+  S2_TCP_BIND="$(p18_se_row_count -s "$WL_DOMAIN" -c tcp_socket -p bind)"
+  S2_TCP_ACCEPT="$(p18_se_row_count -s "$WL_DOMAIN" -c tcp_socket -p accept)"
+  expect_eq 's2.no-tcp-listener-authority' '0' "$((S2_TCP_LISTEN + S2_TCP_BIND + S2_TCP_ACCEPT))"
   expect_eq 's2.twelve-row-sufficiency' yes \
     "$([ "$(arm_rc s2-canon12)" = 0 ] && [ "$(arm_rc s2-udp-probe)" = 0 ] && echo yes || echo no)"
   cp "$STATE_DIR/full12.cil" "$STATE_DIR/final-rows.cil"
@@ -4451,7 +4628,7 @@ p19c_config_poller_selftest() {
 p19c_capture_allow() { # tag
   local tag="$1" t
   semodule -l 2>/dev/null | sort > "$EVIDENCE_DIR/$tag-modules.txt"
-  { sesearch --allow "$POLICYPATH" 2>/dev/null || true; } | LC_ALL=C sort > "$EVIDENCE_DIR/$tag-loaded-allow.txt"
+  { p18_se_query "$POLICYPATH"; } | LC_ALL=C sort > "$EVIDENCE_DIR/$tag-loaded-allow.txt"
   for t in docker_helper_buildkitd_t docker_helper_builder_workload_t docker_helper_builder_snaproot_t docker_helper_builder_snap_t docker_helper_builder_t init_t; do
     { seinfo -x -t "$t" "$POLICYPATH" 2>/dev/null || true; } | LC_ALL=C sort > "$EVIDENCE_DIR/$tag-attrs-$t.txt"
   done
@@ -5262,9 +5439,9 @@ p19c_phase_v() {
   ev v.exec-sample "${transexec:-absent}"
   [ -n "$transcur$transkey$transexec" ] && ev v.workload-transition-observed yes || ev v.workload-transition-observed no
   expect_eq 'v.workload-transition-observed' yes "$(p18_ev_val v.workload-transition-observed)"
-  local cap_plain; cap_plain="$({ sesearch --allow -s docker_helper_buildkitd_t -c capability,capability2 "$POLICYPATH" 2>/dev/null || true; } | grep -acE '^allow ' || true)"
+  local cap_plain; cap_plain="$(p18_se_row_count -s docker_helper_buildkitd_t -c capability,capability2)"
   expect_eq 'v.buildkitd-plain-capability-rows' 0 "$cap_plain"
-  local wl_cap; wl_cap="$({ sesearch --allow -s "$WL_DOMAIN" -c capability,capability2,cap_userns "$POLICYPATH" 2>/dev/null || true; } | grep -acE '^allow ' || true)"
+  local wl_cap; wl_cap="$(p18_se_row_count -s "$WL_DOMAIN" -c capability,capability2,cap_userns)"
   expect_eq 'v.workload-capability-rows' 0 "$wl_cap"
   unload_verified "$M_WLOBS"
   local sha_after; sha_after="$(policy_sha)"
@@ -5343,6 +5520,22 @@ p19c_phase_z() {
 }
 
 # ---- P19c phase driver ----
+if [ "$P19C_EMIT_COMPOSITION" = 1 ]; then
+  trap - EXIT
+  p19c_write_files
+  p19c_verify_files
+  printf 'P19C-COMPOSITION-BASE=%s\n' "$STATE_DIR/p19c-base.cil"
+  printf 'P19C-COMPOSITION-CANDIDATES=%s\n' "$STATE_DIR/p19c-candidates.tsv"
+  printf 'P19C-COMPOSITION-PROMOTION-IDS=%s\n' "${P19C_PROMOTION_IDS[*]}"
+  printf 'P19C-COMPOSITION-PREFIX-IDS=%s\n' "${P19C_PREFIX_IDS[*]}"
+  printf 'P19C-COMPOSITION-OMITTED-IDS=%s\n' "${P19C_OMITTED_IDS[*]}"
+  exit 0
+fi
+if [ "$P19C_QUERY_SELFTEST" = 1 ]; then
+  trap - EXIT
+  p19c_query_selftest
+  exit 0
+fi
 if [ "${R7_POLLER_TERMINATION_SELFTEST:-0}" = 1 ]; then
   p18_poller_termination_selftest
   exit 0

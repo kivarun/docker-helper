@@ -27,6 +27,20 @@ func TestF12P19cAuthorizationSelftest(t *testing.T) {
 	}
 }
 
+func TestF12P19cQuerySelftest(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash unavailable")
+	}
+	cmd := exec.Command("bash", "scripts/release-2.4-f12p19c-guest.sh", "--p19c-query-selftest")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("P19c query self-test failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "P19C-QUERY-SELFTEST=PASS") {
+		t.Fatalf("P19c query self-test output lacks PASS marker: %q", out)
+	}
+}
+
 func TestF12P19cWiring(t *testing.T) {
 	script, err := os.ReadFile("scripts/release-2.4-f12p19c-guest.sh")
 	if err != nil {
@@ -52,6 +66,17 @@ func TestF12P19cWiring(t *testing.T) {
 		"p19c_first_boundary",
 		"p19c_cleanup_trap",
 		"R7-F12P19C-VERDICT=PASS",
+		"p18_se_query()",
+		"p18_se_raw()",
+		"p18_se_row_count()",
+		"p18_se_match_count()",
+		"p18_se_allow_join()",
+		"malformed allow output",
+		"query-errors.txt",
+		"p19c_query_selftest",
+		"--p19c-query-selftest",
+		"--emit-p19c-composition",
+		"P19C-COMPOSITION-PROMOTION-IDS",
 	} {
 		if !strings.Contains(s, want) {
 			t.Fatalf("P19c guest script is missing %q", want)
