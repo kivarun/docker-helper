@@ -734,6 +734,12 @@ if [ "$R7_MODE" = "mnb39" ]; then
   # inside docker_helper_buildkitd_t.
   vm_scp "$SCRIPT_DIR/mnb39-probe.c" opc@127.0.0.1:/tmp/r7-diag/mnb39-probe.c
 fi
+if [ "$R7_MODE" = "f12p19c" ]; then
+  # Metadata-only query prerequisite validator (SETools metadata load; no
+  # allow-rule query engine). Strict sesearch remains the assertion oracle.
+  vm_scp "$SCRIPT_DIR/release-2.4-p19c-query-prereq.py" \
+    opc@127.0.0.1:/tmp/r7-diag/release-2.4-p19c-query-prereq.py
+fi
 if [ "$R7_MODE" = "refopt" ]; then
   # The exact authorized P19c diagnostic composition is owned by the P19c
   # guest harness; refopt invokes only its side-effect-free composition

@@ -16,10 +16,12 @@ P18_SELFTEST=0
 P19C_SELFTEST=0
 P19C_QUERY_SELFTEST=0
 P19C_EMIT_COMPOSITION=0
+P19C_BATCH_SELFTEST=0
 [ "${1:-}" = '--authorization-selftest' ] && P18_SELFTEST=1
 [ "${1:-}" = '--p19c-authorization-selftest' ] && P19C_SELFTEST=1
 [ "${1:-}" = '--p19c-query-selftest' ] && P19C_QUERY_SELFTEST=1
 [ "${1:-}" = '--emit-p19c-composition' ] && P19C_EMIT_COMPOSITION=1
+[ "${1:-}" = '--p19c-batch-selftest' ] && P19C_BATCH_SELFTEST=1
 
 PREFIX='[release-2.4-f12p19c]'
 say()  { printf '%s %s\n' "$PREFIX" "$*"; }
@@ -33,7 +35,7 @@ conflict() {
 }
 trap 'printf "[release-2.4-f12p19c] ERR rc=%d line=%d cmd=%s\n" "$?" "$LINENO" "${BASH_COMMAND:-?}" >&2' ERR
 
-if [ "$P18_SELFTEST" = 0 ] && [ "$P19C_SELFTEST" = 0 ] && [ "$P19C_QUERY_SELFTEST" = 0 ] && [ "$P19C_EMIT_COMPOSITION" = 0 ] && [ "${R7_POLLER_SELFTEST:-0}" = 0 ] && [ "${R7_POLLER_INTERRUPT_SELFTEST:-0}" = 0 ] && [ "${R7_POLLER_TERMINATION_SELFTEST:-0}" = 0 ]; then
+if [ "$P18_SELFTEST" = 0 ] && [ "$P19C_SELFTEST" = 0 ] && [ "$P19C_QUERY_SELFTEST" = 0 ] && [ "$P19C_EMIT_COMPOSITION" = 0 ] && [ "$P19C_BATCH_SELFTEST" = 0 ] && [ "${R7_POLLER_SELFTEST:-0}" = 0 ] && [ "${R7_POLLER_INTERRUPT_SELFTEST:-0}" = 0 ] && [ "${R7_POLLER_TERMINATION_SELFTEST:-0}" = 0 ]; then
   : "${R7_ARTIFACT:?R7_ARTIFACT required}"
   : "${R7_ARTIFACT_SHA256:?R7_ARTIFACT_SHA256 required}"
   : "${F12P19C_EXPECTED_PP_SHA256:?F12P19C_EXPECTED_PP_SHA256 required}"
@@ -46,7 +48,7 @@ fi
 RPM="${R7_ARTIFACT:-}"
 EVIDENCE_DIR="${R7_EVIDENCE_DIR:-}"
 STATE_DIR="${F12P19C_STATE_DIR:-/var/lib/docker-helper-f12p19c-state}"
-if [ "$P19C_SELFTEST" = 1 ] || [ "$P19C_QUERY_SELFTEST" = 1 ]; then
+if [ "$P19C_SELFTEST" = 1 ] || [ "$P19C_QUERY_SELFTEST" = 1 ] || [ "$P19C_BATCH_SELFTEST" = 1 ]; then
   EVIDENCE_DIR="${R7_EVIDENCE_DIR:-$(mktemp -d /tmp/f12p19c-selftest-evidence.XXXXXX)}"
   STATE_DIR="${F12P19C_STATE_DIR:-$(mktemp -d /tmp/f12p19c-selftest-state.XXXXXX)}"
 fi
@@ -356,6 +358,46 @@ write_cil_module() {
     fail "$1 module not listed after load"
   fi
 }
+write_cil_file_only() { # module cil -> writes and prints /tmp/<module>.cil
+  local m="$1" cil="$2" f
+  f="/tmp/$m.cil"
+  printf '%s\n' "$cil" > "$f"
+  cp "$f" "$EVIDENCE_DIR/$(basename "$f")"
+  printf '%s\n' "$f"
+}
+p19c_batch_load_files() { # label files... -> one priority-400 semodule transaction
+  local label="$1"; shift
+  local files=("$@") f m rc=0
+  [ "${#files[@]}" -gt 0 ] || fail "$label: no CIL files to load"
+  semodule -X 400 -i "${files[@]}" > "$EVIDENCE_DIR/$label-load.log" 2>&1 || rc=$?
+  if [ "$rc" != 0 ]; then
+    { echo '== batch load log =='; cat "$EVIDENCE_DIR/$label-load.log"; semodule -l 2>&1 || true; } \
+      > "$EVIDENCE_DIR/$label-notlisted.txt" 2>&1
+    tail -4 "$EVIDENCE_DIR/$label-load.log"
+    fail "$label batch module load failed rc=$rc"
+  fi
+  for f in "${files[@]}"; do
+    m="$(basename "$f" .cil)"
+    if ! module_loaded "$m"; then
+      { echo '== batch load log =='; cat "$EVIDENCE_DIR/$label-load.log"; semodule -l 2>&1 || true; } \
+        > "$EVIDENCE_DIR/$label-notlisted.txt" 2>&1
+      fail "$label module not listed after batch load: $m"
+    fi
+  done
+}
+p19c_batch_remove_modules() { # label modules...
+  local label="$1"; shift
+  local mods=("$@") m rc=0
+  [ "${#mods[@]}" -gt 0 ] || return 0
+  semodule -r "${mods[@]}" > "$EVIDENCE_DIR/$label-remove.log" 2>&1 || rc=$?
+  if [ "$rc" != 0 ]; then
+    for m in "${mods[@]}"; do
+      if p18_module_listed "$m"; then
+        semodule -r "$m" >> "$EVIDENCE_DIR/$label-remove.log" 2>&1 || true
+      fi
+    done
+  fi
+}
 unload_verified() {
   p18_module_listed "$1" || return 0
   semodule -r "$1" || fail "$1 failed to unload"
@@ -462,31 +504,41 @@ EOF
 }
 minread_cil() { printf '(allow %s %s (file (open read)))\n' "$WL_DOMAIN" "$TRUSTED_T"; }
 load_accepted_r3_composition() {
-  write_cil_module "$M_CAP" "$(mcap_cil)"
-  write_cil_module "$CARRIER" "$(carrier_cil)"
-  write_cil_module "$V_MIN" "$(vmin_cil)"
-  write_cil_module "$M_KC" "$(kc_cil)"
-  write_cil_module "$M_KS" "$(ks_cil)"
-  write_cil_module "$M_KV" "$(kv_cil)"
-  write_cil_module "$M_KSP" "$(ksp_cil)"
-  write_cil_module "$M_FORK" "$(fork_cil)"
-  write_cil_module "$M_SELFCH" "$(selfch_cil)"
-  write_cil_module "$M_W7" "$(w7_cil)"
-  write_cil_module "$M_NULL" "$(null_cil)"
-  write_cil_module "$M_SNAPTYPE" "$(snaptype_cil)"
-  write_cil_module "$M_SNAPBK" "$(snapbk_cil)"
-  write_cil_module "$M_SNAPMGR" "$(snapmgr_cil)"
-  write_cil_module "$M_SNAPCONT" "$(snapcont_cil)"
-  write_cil_module "$M_SNAPEXEC" "$(snapexec_cil)"
-  write_cil_module "$M_WLOBS" "$(wlobs_cil)"
-  write_cil_module "$M_MINREAD" "$(minread_cil)"
+  local files=()
+  files+=("$(write_cil_file_only "$M_CAP" "$(mcap_cil)")")
+  files+=("$(write_cil_file_only "$CARRIER" "$(carrier_cil)")")
+  files+=("$(write_cil_file_only "$V_MIN" "$(vmin_cil)")")
+  files+=("$(write_cil_file_only "$M_KC" "$(kc_cil)")")
+  files+=("$(write_cil_file_only "$M_KS" "$(ks_cil)")")
+  files+=("$(write_cil_file_only "$M_KV" "$(kv_cil)")")
+  files+=("$(write_cil_file_only "$M_KSP" "$(ksp_cil)")")
+  files+=("$(write_cil_file_only "$M_FORK" "$(fork_cil)")")
+  files+=("$(write_cil_file_only "$M_SELFCH" "$(selfch_cil)")")
+  files+=("$(write_cil_file_only "$M_W7" "$(w7_cil)")")
+  files+=("$(write_cil_file_only "$M_NULL" "$(null_cil)")")
+  files+=("$(write_cil_file_only "$M_SNAPTYPE" "$(snaptype_cil)")")
+  files+=("$(write_cil_file_only "$M_SNAPBK" "$(snapbk_cil)")")
+  files+=("$(write_cil_file_only "$M_SNAPMGR" "$(snapmgr_cil)")")
+  files+=("$(write_cil_file_only "$M_SNAPCONT" "$(snapcont_cil)")")
+  files+=("$(write_cil_file_only "$M_SNAPEXEC" "$(snapexec_cil)")")
+  files+=("$(write_cil_file_only "$M_WLOBS" "$(wlobs_cil)")")
+  files+=("$(write_cil_file_only "$M_MINREAD" "$(minread_cil)")")
+  p19c_batch_load_files "accepted-r3-composition-batch-load" "${files[@]}"
 }
+
 unload_all_diag() {
-  local m
+  local m mods=()
   for m in "$M_WLNET" "$M_SNAPCONT" "$M_SNAPEXEC" "$M_WLOBS" "$M_MINREAD" "$M_SNAPMGR" "$M_SNAPBK" "$M_SNAPTYPE" \
            "$M_NULL" "$M_W7" "$M_SELFCH" "$M_FORK" "$M_KSP" "$M_KV" "$M_KS" "$M_KC" \
-           "$V_MIN" "$CARRIER" "$M_CAP"; do unload_verified "$m"; done
+           "$V_MIN" "$CARRIER" "$M_CAP"; do
+    if p18_module_listed "$m"; then mods+=("$m"); fi
+  done
+  p19c_batch_remove_modules "all-diag-batch-remove" "${mods[@]}"
+  for m in "${mods[@]}"; do
+    ! p18_module_listed "$m" || fail "$m still listed after unload"
+  done
 }
+
 diag_phase_normalize() {
   semodule -B > "$EVIDENCE_DIR/$1-normalize-B.log" 2>&1 || true
   unload_all_diag
@@ -2421,8 +2473,83 @@ FAKE_SE
   rm -rf "$tmp"
   printf 'P19C-QUERY-SELFTEST=PASS\n'
 }
+p19c_query_prereq_script() {
+  local dst="$STATE_DIR/p19c-query-prereq.py" src=/tmp/r7-diag/release-2.4-p19c-query-prereq.py
+  if [ -r "$src" ]; then
+    cp "$src" "$dst"
+  fi
+  [ -r "$dst" ] || conflict "metadata query prerequisite validator missing"
+  printf '%s\n' "$dst"
+}
+p19c_validate_query_prereqs() { # tag specs-file
+  local tag="$1" specs="$2" script out err rc=0
+  [ -r "$specs" ] || conflict "$tag: query prerequisite spec missing"
+  script="$(p19c_query_prereq_script)"
+  out="$EVIDENCE_DIR/$tag-query-prerequisites.tsv"
+  err="${out}.err"
+  python3 "$script" --policy "$POLICYPATH" --specs "$specs" > "$out" 2> "$err" || rc=$?
+  if [ "$rc" != 0 ]; then
+    cat "$out" "$err" >&2 2>/dev/null || true
+    rm -f "$err"
+    conflict "$tag: metadata query prerequisite validation failed rc=$rc"
+  fi
+  rm -f "$err"
+  ev "$tag.query-prerequisites-validated" "$(grep -ac . "$specs" || true)"
+}
+p19c_write_query_prereq_specs() { # outfile
+  local out="$1"
+  : > "$out"
+  awk -F'|' 'NF>=6 {print $1 "|" $2 "|" $3 "|" $4 "|" $5}' \
+    "$STATE_DIR/p19c-candidates.tsv" >> "$out"
+  cat >> "$out" <<'P19C_FIXED_PREREQS'
+proc-file-read|docker_helper_buildkitd_t|proc_t|file|read
+proc-file-open|docker_helper_buildkitd_t|proc_t|file|open
+proc-file-getattr|docker_helper_buildkitd_t|proc_t|file|getattr
+proc-file-mounton|docker_helper_buildkitd_t|proc_t|file|mounton
+proc-relabelfrom|docker_helper_buildkitd_t|proc_t|file|relabelfrom
+proc-relabelto|docker_helper_buildkitd_t|proc_t|file|relabelto
+proc-kcore-omitted-getattr|docker_helper_buildkitd_t|proc_kcore_t|file|read
+sysctl-irq-omitted-remount|docker_helper_buildkitd_t|sysctl_irq_t|filesystem|remount
+sysctl-omitted-remount|docker_helper_buildkitd_t|sysctl_t|filesystem|remount
+sysctl-omitted-getattr|docker_helper_buildkitd_t|sysctl_t|file|getattr
+daemon-kcore-getattr|docker_helper_t|proc_kcore_t|file|getattr
+buildkitd-state-execute|docker_helper_buildkitd_t|docker_helper_builder_state_t|file|execute
+no-wlbs-observer|unconfined_t|docker_helper_builder_workload_t||
+buildkitd-plain-capability|docker_helper_buildkitd_t||capability,capability2|
+workload-capability|docker_helper_builder_workload_t||capability,capability2,cap_userns|
+P19C_FIXED_PREREQS
+}
+p19c_validate_prospective_query_prereqs() { # tag
+  local tag="$1" specs
+  specs="$EVIDENCE_DIR/$tag-query-prerequisites.spec"
+  p19c_write_query_prereq_specs "$specs"
+  p19c_validate_query_prereqs "$tag" "$specs"
+}
+p18_write_net_query_prereq_specs() { # outfile
+  local out="$1" i cls perm tgt t forb
+  : > "$out"
+  for i in "${!P18_ROWS[@]}"; do
+    cls="${P18_ROW_CLASSES[$i]}"; perm="${P18_ROW_PERMS[$i]}"; tgt="${P18_ROW_TARGETS[$i]}"
+    t="$(p18_target_type "$tgt")"
+    printf 'net-%s|%s|%s|%s|%s\n' "${P18_ROW_IDS[$i]}" "$WL_DOMAIN" "$t" "$cls" "$perm" >> "$out"
+  done
+  for forb in listen accept name_bind setopt; do
+    printf 'forb-tcpudp-%s|%s||udp_socket,tcp_socket|%s\n' "$forb" "$WL_DOMAIN" "$forb" >> "$out"
+    printf 'other-socket-classes-%s|%s||unix_stream_socket,unix_dgram_socket,rawip_socket,packet_socket,netlink_socket|\n' \
+      "$forb" "$WL_DOMAIN" >> "$out"
+  done
+  printf 'tcp-bind|%s|%s|tcp_socket|bind\n' "$WL_DOMAIN" "$WL_DOMAIN" >> "$out"
+  printf 'udp-node-bind|%s||udp_socket|node_bind\n' "$WL_DOMAIN" >> "$out"
+}
+p18_validate_net_query_prereqs() { # tag
+  local tag="$1" specs
+  specs="$EVIDENCE_DIR/$tag-net-query-prerequisites.spec"
+  p18_write_net_query_prereq_specs "$specs"
+  p19c_validate_query_prereqs "$tag-net" "$specs"
+}
 p18_verify_net_inventory() {
   local tag="$1" filter="${2:-}" i ok bad=0
+  p18_validate_net_query_prereqs "$tag"
   : > "$EVIDENCE_DIR/$tag-net-inventory-check.txt"
   for i in "${!P18_ROWS[@]}"; do
     local cls="${P18_ROW_CLASSES[$i]}" perm="${P18_ROW_PERMS[$i]}" tgt="${P18_ROW_TARGETS[$i]}"
@@ -4399,11 +4526,7 @@ p19c_row_cil() {
 p19c_row_field() { # id n(2..5)
   awk -F'|' -v id="$1" -v n="$2" '$1==id{print $n}' "$STATE_DIR/p19c-candidates.tsv"
 }
-p19c_load_base() {
-  if p18_module_listed "$M19A_BASE"; then unload_verified "$M19A_BASE"; fi
-  write_cil_module "$M19A_BASE" "$(cat "$STATE_DIR/p19c-base.cil")"
-}
-p19c_load_row() { # id
+p19c_load_row() { # id (individual withdrawal reinstall transition)
   local id="$1" m cil
   m="$(p19c_row_module "$id")"
   cil="$(p19c_row_cil "$id")"
@@ -4416,14 +4539,13 @@ p19c_unload_row() {
   if p18_module_listed "$m"; then unload_verified "$m"; fi
 }
 p19c_unload_p19c() {
-  local m
-  for m in $(semodule -l 2>/dev/null | awk '$1 ~ /^docker_helper_diag_f12p19c_row_/ {print $1}'); do
-    semodule -r "$m" >/dev/null 2>&1 || true
-  done
-  for m in $(semodule -l 2>/dev/null | awk '$1 ~ /^docker_helper_diag_f12p19c_/ {print $1}'); do
-    semodule -r "$m" >/dev/null 2>&1 || true
-  done
+  local m mods=()
+  while IFS= read -r m; do
+    [ -n "$m" ] && mods+=("$m")
+  done < <(semodule -l 2>/dev/null | awk '$1 ~ /^docker_helper_diag_f12p19c_/ {print $1}' | LC_ALL=C sort -u)
+  p19c_batch_remove_modules "p19c-composition-batch-remove" "${mods[@]}"
 }
+
 p19c_release_dontaudit() {
   local tag="$1"
   semodule -DB > "$EVIDENCE_DIR/$tag-semodule-DB.log" 2>&1 \
@@ -4727,13 +4849,18 @@ if len(available) == 1:
 P19CPY
 }
 
-p19c_rebuild_composition() { # rows-file (may be empty)
-  local rows="$1" id
-  p19c_load_base
+p19c_rebuild_composition() { # rows-file (may be empty) -> batch composition boundary
+  local rows="$1" id m cil files=()
+  p19c_unload_p19c
+  files+=("$(write_cil_file_only "$M19A_BASE" "$(cat "$STATE_DIR/p19c-base.cil")")")
   while IFS= read -r id; do
     [ -n "$id" ] || continue
-    p19c_load_row "$id"
+    m="$(p19c_row_module "$id")"
+    cil="$(p19c_row_cil "$id")"
+    [ -n "$cil" ] || conflict "candidate row not in normalized inventory: $id"
+    files+=("$(write_cil_file_only "$m" "$cil")")
   done < "$rows"
+  p19c_batch_load_files "p19c-composition-batch-load" "${files[@]}"
 }
 
 P19C_CONFIG_SHA='ba70cbb1968fd0f825c3d4901958e79f4e82bbdfbed61e7d74c3909f3b0aaa89'
@@ -4747,14 +4874,6 @@ p19c_write_lists() {
   printf '%s\n' "${P19C_OMITTED_IDS[@]}" > "$STATE_DIR/p19c-omitted-ids.txt"
 }
 
-p19c_load_all_candidates() {
-  local id
-  p19c_load_base
-  while IFS= read -r id; do
-    [ -n "$id" ] || continue
-    p19c_load_row "$id"
-  done < "$STATE_DIR/p19c-promotion-candidates.txt"
-}
 
 p19c_install_candidate() { # label rpm sha
   local label="$1" rpm="$2" want="$3" got bin_sha
@@ -4999,6 +5118,7 @@ P19CPROC
 
 p19c_verify_prospective() { # tag
   local tag="$1" id subj tgt cls perm n t
+  p19c_validate_prospective_query_prereqs "$tag"
   while IFS= read -r id; do
     [ -n "$id" ] || continue
     subj="$(p19c_row_field "$id" 2)"; tgt="$(p19c_row_field "$id" 3)"; cls="$(p19c_row_field "$id" 4)"; perm="$(p19c_row_field "$id" 5)"
@@ -5114,7 +5234,7 @@ p19c_phase_b() {
   p19c_normalize b
   p19c_verify_files
   p19c_write_lists
-  p19c_load_all_candidates
+  p19c_rebuild_composition "$STATE_DIR/p19c-promotion-candidates.txt"
   p19c_capture_allow b-prospective
   p19c_verify_prospective b-prospective
   local sha; sha="$(policy_sha)"
@@ -5160,7 +5280,7 @@ p19c_phase_c() {
   p19c_verify_files
   p19c_write_lists
   p19c_global_config_snapshot c-before
-  p19c_load_all_candidates
+  p19c_rebuild_composition "$STATE_DIR/p19c-promotion-candidates.txt"
   p19c_capture_allow c-prospective
   p19c_verify_prospective c-prospective
   local sha; sha="$(policy_sha)"
@@ -5375,6 +5495,7 @@ p19c_phase_v() {
   p19c_verify_files
   p19c_write_lists
   p19c_rebuild_composition "$STATE_DIR/p19c-kept.txt"
+  p19c_validate_prospective_query_prereqs v-final
   p19c_capture_allow v-final
   local comp_sha; comp_sha="$(policy_sha)"
   printf '%s\n' "$comp_sha" > "$STATE_DIR/p19c-final-policy-sha"
@@ -5548,6 +5669,73 @@ if [ "${R7_POLLER_SELFTEST:-0}" = 1 ]; then
   p19c_config_poller_selftest
   exit 0
 fi
+p19c_batch_selftest() {
+  local __tmp __save_path="$PATH" __save_ev="$EVIDENCE_DIR" __save_state="$STATE_DIR"
+  __tmp="$(mktemp -d /tmp/p19c-batch-selftest.XXXXXX)"
+  mkdir -p "$__tmp/bin" "$__tmp/ev" "$__tmp/state"
+  cat > "$__tmp/bin/semodule" <<'FAKE_SEMODULE'
+#!/bin/bash
+printf '%s\n' "$*" >> "$FAKE_SEMODULE_LOG"
+case "$1" in
+  -l) cat "$FAKE_SEMODULE_STATE" ;;
+  -X)
+    op="$3"; shift 3
+    if [ "$op" = "-i" ]; then
+      for f in "$@"; do
+        b="$(basename "$f" .cil)"
+        printf '%s 1.0\n' "$b" >> "$FAKE_SEMODULE_STATE"
+      done
+    elif [ "$op" = "-r" ]; then
+      for m in "$@"; do
+        grep -v "^$m 1.0$" "$FAKE_SEMODULE_STATE" > "$FAKE_SEMODULE_STATE.tmp" || true
+        mv "$FAKE_SEMODULE_STATE.tmp" "$FAKE_SEMODULE_STATE"
+      done
+    fi
+    ;;
+  -r)
+    shift
+    for m in "$@"; do
+      grep -v "^$m 1.0$" "$FAKE_SEMODULE_STATE" > "$FAKE_SEMODULE_STATE.tmp" || true
+      mv "$FAKE_SEMODULE_STATE.tmp" "$FAKE_SEMODULE_STATE"
+    done
+    ;;
+  *) exit 9 ;;
+esac
+FAKE_SEMODULE
+  chmod +x "$__tmp/bin/semodule"
+  : > "$__tmp/state/modules.txt"
+  : > "$__tmp/state/calls.log"
+  export FAKE_SEMODULE_STATE="$__tmp/state/modules.txt"
+  export FAKE_SEMODULE_LOG="$__tmp/state/calls.log"
+  EVIDENCE_DIR="$__tmp/ev"
+  STATE_DIR="$__tmp/state"
+  PATH="$__tmp/bin:$PATH"
+  p19c_write_files
+  : > "$STATE_DIR/p19c-rows.txt"
+  printf 'C-19\nC-20\n' > "$STATE_DIR/p19c-rows.txt"
+  p19c_rebuild_composition "$STATE_DIR/p19c-rows.txt"
+  [ "$(grep -c '^-X 400 -i ' "$FAKE_SEMODULE_LOG")" = 1 ] \
+    || { PATH="$__save_path"; EVIDENCE_DIR="$__save_ev"; STATE_DIR="$__save_state"; rm -rf "$__tmp"; fail "batch composition did not use one semodule load transaction"; }
+  grep -q -- '-X 400 -i .*p19c_prospective.cil .*row_c_19.cil .*row_c_20.cil' "$FAKE_SEMODULE_LOG" \
+    || { PATH="$__save_path"; EVIDENCE_DIR="$__save_ev"; STATE_DIR="$__save_state"; rm -rf "$__tmp"; fail "batch composition load omitted modules"; }
+  [ "$(grep -c '^docker_helper_diag_f12p19c_' "$FAKE_SEMODULE_STATE")" = 3 ] \
+    || { PATH="$__save_path"; EVIDENCE_DIR="$__save_ev"; STATE_DIR="$__save_state"; rm -rf "$__tmp"; fail "batch composition did not list all modules"; }
+  p19c_unload_p19c
+  [ "$(grep -c '^-r docker_helper_diag_f12p19c_' "$FAKE_SEMODULE_LOG")" = 1 ] \
+    || { PATH="$__save_path"; EVIDENCE_DIR="$__save_ev"; STATE_DIR="$__save_state"; rm -rf "$__tmp"; fail "batch composition removal was not one semodule transaction"; }
+  [ ! -s "$FAKE_SEMODULE_STATE" ] \
+    || { PATH="$__save_path"; EVIDENCE_DIR="$__save_ev"; STATE_DIR="$__save_state"; rm -rf "$__tmp"; fail "batch composition removal left modules"; }
+  PATH="$__save_path"
+  EVIDENCE_DIR="$__save_ev"
+  STATE_DIR="$__save_state"
+  rm -rf "$__tmp"
+  printf 'P19C-BATCH-SELFTEST=PASS\n'
+}
+if [ "$P19C_BATCH_SELFTEST" = 1 ]; then
+  trap - EXIT
+  p19c_batch_selftest
+  exit 0
+fi
 if [ "$P19C_SELFTEST" = 1 ]; then
   p19c_write_files
   p19c_verify_files
@@ -5555,6 +5743,7 @@ if [ "$P19C_SELFTEST" = 1 ]; then
   exit 0
 fi
 p19c_write_files
+p19c_query_prereq_script >/dev/null
 trap 'p19c_cleanup_trap' EXIT
 p19c_ref_restore_environment
 heal_marks
