@@ -543,6 +543,14 @@ func TestR7RefPreflightWiring(t *testing.T) {
 		"getenforce",
 		"R7-REF-PREFLIGHT-VERDICT=PASS",
 		"new_candidate_rpm_sha256",
+		"R7-REF-RESTORE-REBOOT=requested",
+		"R7-REF-RESTORE-REBOOT=completed",
+		"R7_REF_OPT_PREFLIGHT",
+		"run_reference_opt_preflight",
+		"opt-operation-timings.tsv",
+		"opt-verification-timings.tsv",
+		"opt-equivalence.txt",
+		"semodule -n -X 400",
 	} {
 		if !strings.Contains(guest, want) {
 			t.Fatalf("refpreflight guest lacks %q", want)
@@ -582,7 +590,10 @@ func TestR7RefPreflightWiring(t *testing.T) {
 	orch := string(orchRaw)
 	for _, want := range []string{
 		"refpreflight) GUEST_SCRIPT='release-2.4-refpreflight-guest.sh' ;;",
+		"refopt) GUEST_SCRIPT='release-2.4-refpreflight-guest.sh' ;;",
 		`[ "$R7_MODE" = "refpreflight" ]`,
+		`[ "$R7_MODE" = "refopt" ]`,
+		`export R7_REF_OPT_PREFLIGHT=`,
 		`R7-REF-PREFLIGHT-VERDICT=`,
 	} {
 		if !strings.Contains(orch, want) {
@@ -595,9 +606,10 @@ func TestR7RefPreflightWiring(t *testing.T) {
 	}
 	wf := string(wfRaw)
 	for _, want := range []string{
-		"inputs.mode == 'f12p19c' || inputs.mode == 'refpreflight'",
-		"inputs.mode != 'refpreflight'",
+		"inputs.mode == 'f12p19c' || inputs.mode == 'refpreflight' || inputs.mode == 'refopt'",
+		"inputs.mode != 'refpreflight' && inputs.mode != 'refopt'",
 		"refpreflight = reference-environment preflight validation ONLY",
+		"refopt = bounded reference-environment policy-management optimization preflight ONLY",
 	} {
 		if !strings.Contains(wf, want) {
 			t.Fatalf("workflow lacks refpreflight wiring %q", want)

@@ -546,7 +546,14 @@ case "$R7_MODE" in
   # classification, individual withdrawal and omitted-row re-evaluation)
   f12p19c) GUEST_SCRIPT='release-2.4-f12p19c-guest.sh' ;;
   refpreflight) GUEST_SCRIPT='release-2.4-refpreflight-guest.sh' ;;
-  *) fail "unknown R7_MODE '$R7_MODE' (diag | mcs-audit | exeseal | bprime | p21a | p21b | p21c | p21d | p21e | p21e3 | p21e3probe | p21e3proc-sys | p21e3proc-file | p21e3proc-keys | p21e3diag-keys | mnb30 | mnb32 | mnb33 | mnb36 | mnb38 | mnb39 | mnb40a | mnb40b | mnb41 | f12p1 | f12p2 | f12p3 | f12p4 | f12p5 | f12p6 | f12p6a | f12p7 | f12p8 | f12p9 | f12p12 | f12p14 | f12p14a | f12p14r3 | f12p15 | f12p17 | f12p17b | f12p18 | f12p19a | f12p19c | refpreflight)" ;;
+  # refopt = the SAME reference preflight guest in its bounded optimization
+  # preflight branch: verify the reference environment first, then measure
+  # sequential versus batched semodule composition, immutable-policy
+  # verification queries, fail-closed invalid transaction behavior and pure
+  # policy restoration. No full P19c experiment, no policy grants, no
+  # reference-pin changes, no Release-GO UAT.
+  refopt) GUEST_SCRIPT='release-2.4-refpreflight-guest.sh' ;;
+  *) fail "unknown R7_MODE '$R7_MODE' (diag | mcs-audit | exeseal | bprime | p21a | p21b | p21c | p21d | p21e | p21e3 | p21e3probe | p21e3proc-sys | p21e3proc-file | p21e3proc-keys | p21e3diag-keys | mnb30 | mnb32 | mnb33 | mnb36 | mnb38 | mnb39 | mnb40a | mnb40b | mnb41 | f12p1 | f12p2 | f12p3 | f12p4 | f12p5 | f12p6 | f12p6a | f12p7 | f12p8 | f12p9 | f12p12 | f12p14 | f12p14a | f12p14r3 | f12p15 | f12p17 | f12p17b | f12p18 | f12p19a | f12p19c | refpreflight | refopt)" ;;
 esac
 
 log()  { printf '%s %s\n' "$PREFIX" "$*"; }
@@ -676,7 +683,7 @@ if [ "$R7_MODE" = "mnb41" ]; then
   : "${MNB41_BASELINE_RPM_SHA256:?MNB41_BASELINE_RPM_SHA256 required}"
   vm_selinux_transfer_artifact "docker-helper-baseline.rpm" "$MNB41_BASELINE_RPM"
 fi
-if [ "$R7_MODE" = "f12p19c" ] || [ "$R7_MODE" = "refpreflight" ]; then
+if [ "$R7_MODE" = "f12p19c" ] || [ "$R7_MODE" = "refpreflight" ] || [ "$R7_MODE" = "refopt" ]; then
   : "${F12P19C_BASELINE_RPM:?F12P19C_BASELINE_RPM required}"
   : "${F12P19C_BASELINE_RPM_SHA256:?F12P19C_BASELINE_RPM_SHA256 required}"
   vm_selinux_transfer_artifact "docker-helper-baseline.rpm" "$F12P19C_BASELINE_RPM"
@@ -733,7 +740,7 @@ if [ "$R7_MODE" = "f12p4" ] || [ "$R7_MODE" = "f12p5" ] || [ "$R7_MODE" = "f12p6
   # matrix (and the F12-P9 envelope renders).
   vm_scp "$SCRIPT_DIR/mnb39-probe.c" opc@127.0.0.1:/tmp/r7-diag/mnb39-probe.c
 fi
-if [ "$R7_MODE" = "f12p14" ] || [ "$R7_MODE" = "f12p14a" ] || [ "$R7_MODE" = "f12p14r3" ] || [ "$R7_MODE" = "f12p15" ] || [ "$R7_MODE" = "f12p17" ] || [ "$R7_MODE" = "f12p17b" ] || [ "$R7_MODE" = "f12p18" ] || [ "$R7_MODE" = "f12p19a" ] || [ "$R7_MODE" = "f12p19c" ] || [ "$R7_MODE" = "refpreflight" ]; then
+if [ "$R7_MODE" = "f12p14" ] || [ "$R7_MODE" = "f12p14a" ] || [ "$R7_MODE" = "f12p14r3" ] || [ "$R7_MODE" = "f12p15" ] || [ "$R7_MODE" = "f12p17" ] || [ "$R7_MODE" = "f12p17b" ] || [ "$R7_MODE" = "f12p18" ] || [ "$R7_MODE" = "f12p19a" ] || [ "$R7_MODE" = "f12p19c" ] || [ "$R7_MODE" = "refpreflight" ] || [ "$R7_MODE" = "refopt" ]; then
   # The checked-in reference environment manifest rides along: the
   # guest's identity gate compares the live environment key-by-key
   # against it, and the restoration resolves ONLY from the pinned
@@ -892,6 +899,7 @@ export R7_MNB30=$( [ "$R7_MODE" = mnb30 ] && echo 1 || echo 0 )
 export R7_MNB32=$( [ "$R7_MODE" = mnb32 ] && echo 1 || echo 0 )
 export R7_MNB33=$( [ "$R7_MODE" = mnb33 ] && echo 1 || echo 0 )
 export R7_MNB36=$( [ "$R7_MODE" = mnb36 ] && echo 1 || echo 0 )
+export R7_REF_OPT_PREFLIGHT=$( [ "$R7_MODE" = refopt ] && echo 1 || echo 0 )
 # MNB39 pins: the guest-compiled probe source path and the pin-level
 # loaded-policy sha BEFORE any diagnostic module (the unload gate's
 # restore identity). The base is recomputed in the guest from the
@@ -939,7 +947,7 @@ export F12P19C_BASELINE_RPM_SHA256="${F12P19C_BASELINE_RPM_SHA256:-}"
 # a mismatched environment is rejected non-retriably (the gate protects
 # any F12P14A dispatch even without reference mode).
 export F12_REF_MANIFEST='/tmp/r7-diag/reference-env.manifest'
-export F12_REFERENCE_ENV=$( { [ "$R7_MODE" = f12p14 ] || [ "$R7_MODE" = f12p14a ] || [ "$R7_MODE" = f12p14r3 ] || [ "$R7_MODE" = f12p15 ] || [ "$R7_MODE" = f12p17 ] || [ "$R7_MODE" = f12p17b ] || [ "$R7_MODE" = f12p18 ] || [ "$R7_MODE" = f12p19a ] || [ "$R7_MODE" = f12p19c ] || [ "$R7_MODE" = refpreflight ]; } && echo 1 || echo 0 )
+export F12_REFERENCE_ENV=$( { [ "$R7_MODE" = f12p14 ] || [ "$R7_MODE" = f12p14a ] || [ "$R7_MODE" = f12p14r3 ] || [ "$R7_MODE" = f12p15 ] || [ "$R7_MODE" = f12p17 ] || [ "$R7_MODE" = f12p17b ] || [ "$R7_MODE" = f12p18 ] || [ "$R7_MODE" = f12p19a ] || [ "$R7_MODE" = f12p19c ] || [ "$R7_MODE" = refpreflight ] || [ "$R7_MODE" = refopt ]; } && echo 1 || echo 0 )
 mkdir -p /tmp/r7-diag
 if [ ! -r /tmp/r7-diag/release-2.4-r7-diag-guest.sh ]; then
   if [ -r /var/lib/docker-helper-f12p19c-state/persisted-guest.sh ]; then
@@ -1387,30 +1395,30 @@ RMT
         log "attempt $attempt produced no verdict (guest exit $GUEST_RC); retrying"
         ;;
     esac
-  elif [ "$R7_MODE" = "refpreflight" ]; then
+  elif [ "$R7_MODE" = "refpreflight" ] || [ "$R7_MODE" = "refopt" ]; then
     VERDICT="$(grep -aoE 'R7-REF-PREFLIGHT-VERDICT=(PASS|FAILED.*)' "$RUNNER_TEMP/r7-diag-guest.log" | tail -1 || true)"
     DECISION="$(r7_diag_retry_decision "$VERDICT" "$attempt" "$ATTEMPTS" "$RUNNER_TEMP/r7-diag-guest.log")"
     case "$DECISION" in
       complete)
-        log "reference-environment preflight verdict: $VERDICT"
+        log "reference-environment $R7_MODE verdict: $VERDICT"
         break
         ;;
       terminate)
-        log "reference-environment preflight deterministic non-PASS verdict; terminating after evidence collection: $VERDICT"
+        log "reference-environment $R7_MODE deterministic non-PASS verdict; terminating after evidence collection: $VERDICT"
         break
         ;;
       retry-infra)
-        log "reference-environment preflight transient infrastructure signature; retrying within the budget (attempt $attempt of $ATTEMPTS)"
+        log "reference-environment $R7_MODE transient infrastructure signature; retrying within the budget (attempt $attempt of $ATTEMPTS)"
         ;;
       terminate-script-failure)
-        log "reference-environment preflight deterministic guest script failure (no verdict); terminating after evidence collection"
+        log "reference-environment $R7_MODE deterministic guest script failure (no verdict); terminating after evidence collection"
         break
         ;;
       retry)
-        log "attempt $attempt produced no preflight verdict (guest exit $GUEST_RC); retrying"
+        log "attempt $attempt produced no $R7_MODE verdict (guest exit $GUEST_RC); retrying"
         ;;
       fail-no-verdict)
-        fail "the reference-environment preflight produced no verdict (guest exit $GUEST_RC)"
+        fail "the reference-environment $R7_MODE preflight produced no verdict (guest exit $GUEST_RC)"
         ;;
       *)
         fail "unknown retry decision '$DECISION'"
@@ -1531,9 +1539,10 @@ if [ "${LIFECYCLE_FAILURE:-0}" = 1 ]; then
   fail "lifecycle failure (${LIFECYCLE_FAILURE_NAME:-unknown}) terminated the round without accepting a verdict"
 fi
 
-if [ "$R7_MODE" = "f12p19a" ] || [ "$R7_MODE" = "f12p19c" ] || [ "$R7_MODE" = "refpreflight" ]; then
+if [ "$R7_MODE" = "f12p19a" ] || [ "$R7_MODE" = "f12p19c" ] || [ "$R7_MODE" = "refpreflight" ] || [ "$R7_MODE" = "refopt" ]; then
   if [ "$R7_MODE" = "f12p19c" ]; then FINAL_TAG='R7-F12P19C-VERDICT='; FINAL_NAME='F12p19c';
   elif [ "$R7_MODE" = "refpreflight" ]; then FINAL_TAG='R7-REF-PREFLIGHT-VERDICT='; FINAL_NAME='Refpreflight';
+  elif [ "$R7_MODE" = "refopt" ]; then FINAL_TAG='R7-REF-PREFLIGHT-VERDICT='; FINAL_NAME='Refopt';
   else FINAL_TAG='R7-F12P19A-VERDICT='; FINAL_NAME='F12p19a'; fi
   FINAL_VERDICT="$(grep -aoE "$FINAL_TAG"'(PASS|UNRESOLVED-CONFLICT|UNRESOLVED|FAILED)([^[:cntrl:]]*)' "$RUNNER_TEMP/r7-diag-guest.log" | tail -1 || true)"
   if [ -z "$FINAL_VERDICT" ]; then
