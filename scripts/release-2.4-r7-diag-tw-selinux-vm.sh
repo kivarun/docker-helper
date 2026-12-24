@@ -734,6 +734,13 @@ if [ "$R7_MODE" = "mnb39" ]; then
   # inside docker_helper_buildkitd_t.
   vm_scp "$SCRIPT_DIR/mnb39-probe.c" opc@127.0.0.1:/tmp/r7-diag/mnb39-probe.c
 fi
+if [ "$R7_MODE" = "refopt" ]; then
+  # The exact authorized P19c diagnostic composition is owned by the P19c
+  # guest harness; refopt invokes only its side-effect-free composition
+  # emission mode to avoid duplicating the 21-row inventory and base CIL.
+  vm_scp "$SCRIPT_DIR/release-2.4-f12p19c-guest.sh" \
+    opc@127.0.0.1:/tmp/r7-diag/release-2.4-f12p19c-guest.sh
+fi
 if [ "$R7_MODE" = "f12p4" ] || [ "$R7_MODE" = "f12p5" ] || [ "$R7_MODE" = "f12p6" ] || [ "$R7_MODE" = "f12p6a" ] || [ "$R7_MODE" = "f12p7" ] || [ "$R7_MODE" = "f12p8" ] || [ "$R7_MODE" = "f12p9" ] || [ "$R7_MODE" = "f12p10" ] || [ "$R7_MODE" = "f12p12" ] || [ "$R7_MODE" = "f12p14" ] || [ "$R7_MODE" = "f12p14r3" ]; then
   # The same guest-compiled binary-policy reader rides along for the
   # F12-P4/P5/P6 key-class isolation renders and the controlled keyctl
@@ -957,6 +964,9 @@ if [ ! -r /tmp/r7-diag/release-2.4-r7-diag-guest.sh ]; then
     cp /var/lib/docker-helper-refpreflight-state/preflight-guest.sh /tmp/r7-diag/release-2.4-r7-diag-guest.sh
     cp /var/lib/docker-helper-refpreflight-state/reference-env.manifest /tmp/r7-diag/reference-env.manifest 2>/dev/null || true
   fi
+fi
+if [ "$R7_MODE" = refopt ] && [ ! -r /tmp/r7-diag/release-2.4-f12p19c-guest.sh ] && [ -r /var/lib/docker-helper-refpreflight-state/p19c-composition-owner.sh ]; then
+  cp /var/lib/docker-helper-refpreflight-state/p19c-composition-owner.sh /tmp/r7-diag/release-2.4-f12p19c-guest.sh
 fi
 printf '%s\n' "\$\$" > /tmp/r7-diag/guest-invocation.pid
 exec bash /tmp/r7-diag/release-2.4-r7-diag-guest.sh

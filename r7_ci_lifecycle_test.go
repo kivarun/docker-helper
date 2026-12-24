@@ -551,6 +551,16 @@ func TestR7RefPreflightWiring(t *testing.T) {
 		"opt-verification-timings.tsv",
 		"opt-equivalence.txt",
 		"semodule -n -X 400",
+		"p19c_opt_validate_base_types",
+		"p19c_opt_validate_decl_queries",
+		"p19c_opt_validate_exact_query_prereqs",
+		"p19c_opt_composition_init",
+		"p19c_opt_run_exact_queries",
+		"p19c_opt_compare_exact_queries",
+		"R7-REF-OPT-RESTORATION",
+		"original_failure=",
+		"restoration_status=",
+		"opt-exact-queries-",
 	} {
 		if !strings.Contains(guest, want) {
 			t.Fatalf("refpreflight guest lacks %q", want)
@@ -594,6 +604,8 @@ func TestR7RefPreflightWiring(t *testing.T) {
 		`[ "$R7_MODE" = "refpreflight" ]`,
 		`[ "$R7_MODE" = "refopt" ]`,
 		`export R7_REF_OPT_PREFLIGHT=`,
+		`release-2.4-f12p19c-guest.sh`,
+		`p19c-composition-owner.sh`,
 		`R7-REF-PREFLIGHT-VERDICT=`,
 	} {
 		if !strings.Contains(orch, want) {
