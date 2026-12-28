@@ -239,7 +239,7 @@ jobs:
           if-no-files-found: error
 
   ubuntu-tarball-diag:
-    if: inputs.mode != 'historical-candidate' && inputs.mode != 'stop-proof' && inputs.mode != 'mcs-audit' && inputs.mode != 'exeseal' && inputs.mode != 'bprime' && inputs.mode != 'p21a' && inputs.mode != 'p21b' && inputs.mode != 'p21c' && inputs.mode != 'p21d' && inputs.mode != 'p21e' && inputs.mode != 'p21e3' && inputs.mode != 'p21e3probe' && inputs.mode != 'p21e3proc-sys' && inputs.mode != 'p21e3proc-file' && inputs.mode != 'p21e3proc-keys' && inputs.mode != 'p21e3diag-keys' && inputs.mode != 'mnb30' && inputs.mode != 'mnb32' && inputs.mode != 'mnb33' && inputs.mode != 'mnb36' && inputs.mode != 'mnb38' && inputs.mode != 'mnb39' && inputs.mode != 'mnb40a' && inputs.mode != 'mnb40b' && inputs.mode != 'mnb41' && inputs.mode != 'f12p1' && inputs.mode != 'f12p2' && inputs.mode != 'f12p3' && inputs.mode != 'f12p4' && inputs.mode != 'f12p5' && inputs.mode != 'f12p6' && inputs.mode != 'f12p6a' && inputs.mode != 'f12p8' && inputs.mode != 'f12p9' && inputs.mode != 'f12p10' && inputs.mode != 'f12p12' && inputs.mode != 'f12p14' && inputs.mode != 'f12p14a' && inputs.mode != 'f12p14r3' && inputs.mode != 'f12p15' && inputs.mode != 'f12p17' && inputs.mode != 'f12p17b' && inputs.mode != 'f12p18' && inputs.mode != 'f12p19a' && inputs.mode != 'f12p19c' && inputs.mode != 'refpreflight' && inputs.mode != 'refopt'
+    if: inputs.mode != 'historical-candidate' && inputs.mode != 'f12p19c-qualify' && inputs.mode != 'stop-proof' && inputs.mode != 'mcs-audit' && inputs.mode != 'exeseal' && inputs.mode != 'bprime' && inputs.mode != 'p21a' && inputs.mode != 'p21b' && inputs.mode != 'p21c' && inputs.mode != 'p21d' && inputs.mode != 'p21e' && inputs.mode != 'p21e3' && inputs.mode != 'p21e3probe' && inputs.mode != 'p21e3proc-sys' && inputs.mode != 'p21e3proc-file' && inputs.mode != 'p21e3proc-keys' && inputs.mode != 'p21e3diag-keys' && inputs.mode != 'mnb30' && inputs.mode != 'mnb32' && inputs.mode != 'mnb33' && inputs.mode != 'mnb36' && inputs.mode != 'mnb38' && inputs.mode != 'mnb39' && inputs.mode != 'mnb40a' && inputs.mode != 'mnb40b' && inputs.mode != 'mnb41' && inputs.mode != 'f12p1' && inputs.mode != 'f12p2' && inputs.mode != 'f12p3' && inputs.mode != 'f12p4' && inputs.mode != 'f12p5' && inputs.mode != 'f12p6' && inputs.mode != 'f12p6a' && inputs.mode != 'f12p8' && inputs.mode != 'f12p9' && inputs.mode != 'f12p10' && inputs.mode != 'f12p12' && inputs.mode != 'f12p14' && inputs.mode != 'f12p14a' && inputs.mode != 'f12p14r3' && inputs.mode != 'f12p15' && inputs.mode != 'f12p17' && inputs.mode != 'f12p17b' && inputs.mode != 'f12p18' && inputs.mode != 'f12p19a' && inputs.mode != 'f12p19c' && inputs.mode != 'refpreflight' && inputs.mode != 'refopt'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -316,7 +316,7 @@ jobs:
           path: /tmp/baseline
 
       - name: Download the historical P19a candidate (F12P19C C-11 negative control)
-        if: inputs.mode == 'f12p19c' || inputs.mode == 'refpreflight' || inputs.mode == 'refopt'
+        if: inputs.mode == 'f12p19c' || inputs.mode == 'f12p19c-qualify' || inputs.mode == 'refpreflight' || inputs.mode == 'refopt'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ${{ inputs.f12p19c_baseline_artifact_name }}
@@ -339,7 +339,7 @@ jobs:
           [ -n "$REF" ] || { echo "error: the promoted .pp digest could not be resolved" >&2; exit 1; }
 
       - name: Resolve the historical baseline candidate RPM (F12P19C)
-        if: inputs.mode == 'f12p19c' || inputs.mode == 'refpreflight' || inputs.mode == 'refopt'
+        if: inputs.mode == 'f12p19c' || inputs.mode == 'f12p19c-qualify' || inputs.mode == 'refpreflight' || inputs.mode == 'refopt'
         run: |
           read -r path sha < <(scripts/release-candidate-artifact.sh /tmp/baseline rpm)
           WANT="${{ inputs.f12p19c_baseline_rpm_sha256 }}"
@@ -371,7 +371,7 @@ jobs:
           path: /tmp/f12p19c-input
 
       - name: Resolve the accepted promoted .pp digest (F12P1, F12P2)
-        if: inputs.mode == 'f12p1' || inputs.mode == 'f12p2' || inputs.mode == 'f12p3' || inputs.mode == 'f12p4' || inputs.mode == 'f12p5' || inputs.mode == 'f12p6' || inputs.mode == 'f12p6a' || inputs.mode == 'f12p7' || inputs.mode == 'f12p8' || inputs.mode == 'f12p8' || inputs.mode == 'f12p9' || inputs.mode == 'f12p10' || inputs.mode == 'f12p12' || inputs.mode == 'f12p14' || inputs.mode == 'f12p14a' || inputs.mode == 'f12p14r3' || inputs.mode == 'f12p15' || inputs.mode == 'f12p17' || inputs.mode == 'f12p17b' || inputs.mode == 'f12p18' || inputs.mode == 'f12p19a' || inputs.mode == 'f12p19c' || inputs.mode == 'refpreflight' || inputs.mode == 'refopt'
+        if: inputs.mode == 'f12p1' || inputs.mode == 'f12p2' || inputs.mode == 'f12p3' || inputs.mode == 'f12p4' || inputs.mode == 'f12p5' || inputs.mode == 'f12p6' || inputs.mode == 'f12p6a' || inputs.mode == 'f12p7' || inputs.mode == 'f12p8' || inputs.mode == 'f12p8' || inputs.mode == 'f12p9' || inputs.mode == 'f12p10' || inputs.mode == 'f12p12' || inputs.mode == 'f12p14' || inputs.mode == 'f12p14a' || inputs.mode == 'f12p14r3' || inputs.mode == 'f12p15' || inputs.mode == 'f12p17' || inputs.mode == 'f12p17b' || inputs.mode == 'f12p18' || inputs.mode == 'f12p19a' || inputs.mode == 'f12p19c' || inputs.mode == 'f12p19c-qualify' || inputs.mode == 'refpreflight' || inputs.mode == 'refopt'
         run: |
           tar xzf /tmp/candidate/$(basename "$(scripts/release-candidate-artifact.sh /tmp/candidate tar | cut -d' ' -f1)") -C /tmp/candidate --wildcards '*/selinux/docker_helper.pp'
           REF="$(sha256sum /tmp/candidate/*/selinux/docker_helper.pp | awk '{print $1}')"
@@ -440,7 +440,7 @@ jobs:
           if-no-files-found: error
 
   apparmor-vm-diag:
-    if: inputs.mode != 'historical-candidate' && inputs.mode != 'stop-proof' && inputs.mode != 'mcs-audit' && inputs.mode != 'exeseal' && inputs.mode != 'bprime' && inputs.mode != 'p21a' && inputs.mode != 'p21b' && inputs.mode != 'p21c' && inputs.mode != 'p21d' && inputs.mode != 'p21e' && inputs.mode != 'p21e3' && inputs.mode != 'p21e3probe' && inputs.mode != 'p21e3proc-sys' && inputs.mode != 'p21e3proc-file' && inputs.mode != 'p21e3proc-keys' && inputs.mode != 'p21e3diag-keys' && inputs.mode != 'mnb30' && inputs.mode != 'mnb32' && inputs.mode != 'mnb33' && inputs.mode != 'mnb36' && inputs.mode != 'mnb38' && inputs.mode != 'mnb39' && inputs.mode != 'mnb40a' && inputs.mode != 'mnb40b' && inputs.mode != 'mnb41' && inputs.mode != 'f12p1' && inputs.mode != 'f12p2' && inputs.mode != 'f12p3' && inputs.mode != 'f12p4' && inputs.mode != 'f12p5' && inputs.mode != 'f12p6' && inputs.mode != 'f12p6a' && inputs.mode != 'f12p8' && inputs.mode != 'f12p9' && inputs.mode != 'f12p10' && inputs.mode != 'f12p12' && inputs.mode != 'f12p14' && inputs.mode != 'f12p14a' && inputs.mode != 'f12p14r3' && inputs.mode != 'f12p15' && inputs.mode != 'f12p17' && inputs.mode != 'f12p17b' && inputs.mode != 'f12p18' && inputs.mode != 'f12p19a' && inputs.mode != 'f12p19c' && inputs.mode != 'refpreflight' && inputs.mode != 'refopt'
+    if: inputs.mode != 'historical-candidate' && inputs.mode != 'f12p19c-qualify' && inputs.mode != 'stop-proof' && inputs.mode != 'mcs-audit' && inputs.mode != 'exeseal' && inputs.mode != 'bprime' && inputs.mode != 'p21a' && inputs.mode != 'p21b' && inputs.mode != 'p21c' && inputs.mode != 'p21d' && inputs.mode != 'p21e' && inputs.mode != 'p21e3' && inputs.mode != 'p21e3probe' && inputs.mode != 'p21e3proc-sys' && inputs.mode != 'p21e3proc-file' && inputs.mode != 'p21e3proc-keys' && inputs.mode != 'p21e3diag-keys' && inputs.mode != 'mnb30' && inputs.mode != 'mnb32' && inputs.mode != 'mnb33' && inputs.mode != 'mnb36' && inputs.mode != 'mnb38' && inputs.mode != 'mnb39' && inputs.mode != 'mnb40a' && inputs.mode != 'mnb40b' && inputs.mode != 'mnb41' && inputs.mode != 'f12p1' && inputs.mode != 'f12p2' && inputs.mode != 'f12p3' && inputs.mode != 'f12p4' && inputs.mode != 'f12p5' && inputs.mode != 'f12p6' && inputs.mode != 'f12p6a' && inputs.mode != 'f12p8' && inputs.mode != 'f12p9' && inputs.mode != 'f12p10' && inputs.mode != 'f12p12' && inputs.mode != 'f12p14' && inputs.mode != 'f12p14a' && inputs.mode != 'f12p14r3' && inputs.mode != 'f12p15' && inputs.mode != 'f12p17' && inputs.mode != 'f12p17b' && inputs.mode != 'f12p18' && inputs.mode != 'f12p19a' && inputs.mode != 'f12p19c' && inputs.mode != 'refpreflight' && inputs.mode != 'refopt'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:

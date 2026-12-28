@@ -413,6 +413,10 @@ func TestP19cStagedWiring(t *testing.T) {
 		"p19c_stage_finalize()",
 		"p19c_stage_exit_trap()",
 		"p19c_stage_control_selftest()",
+		"p19c_qualify_main()",
+		"p19c_qualify_evaluate()",
+		"p19c_qualify_finalize()",
+		"R7-F12P19C-QUALIFY-VERDICT=",
 		"R7-F12P19C-STAGE%s-VERDICT=",
 		"p19c_cleanup_trap",
 		"p19c_verify_prospective w-full",
@@ -449,6 +453,7 @@ func TestP19cStagedWiring(t *testing.T) {
 		"Download F12P19C input checkpoint artifact",
 		"R7_F12P19C_STAGE=",
 		"R7_SOURCE_COMMIT=",
+		"f12p19c-qualify",
 	} {
 		if !strings.Contains(wf, want) {
 			t.Fatalf("staged workflow lacks %q", want)

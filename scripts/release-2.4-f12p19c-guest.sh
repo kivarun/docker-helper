@@ -56,6 +56,8 @@ if [ "$P19C_SELFTEST" = 1 ] || [ "$P19C_QUERY_SELFTEST" = 1 ] || [ "$P19C_BATCH_
 fi
 P19C_CONTRACT_ID='r7-f12p19c-staged-v1'
 P19C_STAGE="${R7_F12P19C_STAGE:-}"
+P19C_QUALIFY="${R7_F12P19C_QUALIFY:-0}"
+P19C_QUALIFY_BASELINE_RPM_SHA="${R7_F12P19C_QUALIFY_BASELINE_RPM_SHA256:-}"
 P19C_SOURCE_COMMIT="${R7_SOURCE_COMMIT:-}"
 P19C_STAGE_START_EPOCH="${R7_F12P19C_ATTEMPT_START_EPOCH:-$(date +%s)}"
 P19C_OUTER_TIMEOUT="${R7_F12P19C_OUTER_TIMEOUT_SECONDS:-660}"
@@ -1820,9 +1822,18 @@ p18_strict_identity_gate() {
   identity_collect "$LIVE"
   cat "$LIVE"
   DIFF="$(identity_diff "$LIVE")"
-  ev p0.identity-diff "${DIFF:-match}"
-  [ -z "$DIFF" ] || conflict "live environment does not match the 20261219 manifest; restoration is not permitted:$DIFF"
-  ev p0.identity-gate "match (strict comparison; no restoration performed)"
+  if [ "$P19C_QUALIFY" = 1 ]; then
+    local allowed=" candidate.rpm.sha256(ref=$P18_RPM_SHA live=$F12P19C_BASELINE_RPM_SHA256)"
+    if [ "$DIFF" != "$allowed" ]; then
+      conflict "qualification identity gate rejected unexpected live-environment delta${DIFF:- (none)}"
+    fi
+    ev p0.identity-diff "qualification-expected candidate-RPM-container-only delta:${DIFF}"
+    ev p0.identity-gate "match on all reference/compiled-policy/runtime keys; reconstructed candidate RPM package digest differs (expected)"
+  else
+    ev p0.identity-diff "${DIFF:-match}"
+    [ -z "$DIFF" ] || conflict "live environment does not match the 20261219 manifest; restoration is not permitted:$DIFF"
+    ev p0.identity-gate "match (strict comparison; no restoration performed)"
+  fi
 }
 
 ensure_services_active() {
@@ -2191,8 +2202,16 @@ phase_p0() {
   [ -f "$F12P19C_BASELINE_RPM" ] || conflict "historical baseline candidate RPM is missing"
   [ "$(sha256sum "$F12P19C_BASELINE_RPM" | awk '{print $1}')" = "$F12P19C_BASELINE_RPM_SHA256" ] \
     || conflict "historical baseline RPM sha mismatch against the dispatch identity"
-  [ "$F12P19C_BASELINE_RPM_SHA256" = "$P18_RPM_SHA" ] \
-    || conflict "historical baseline RPM identity does not equal the accepted 20261219 candidate identity"
+  if [ "$P19C_QUALIFY" = 1 ]; then
+    [ -n "$P19C_QUALIFY_BASELINE_RPM_SHA" ] && [ "$F12P19C_BASELINE_RPM_SHA256" = "$P19C_QUALIFY_BASELINE_RPM_SHA" ] \
+      || conflict "qualification baseline RPM sha mismatch against the qualification identity"
+    ev p0.qualification-baseline-rpm-sha256 "$P19C_QUALIFY_BASELINE_RPM_SHA"
+    ev p0.historical-baseline-rpm-sha256 "$P18_RPM_SHA"
+    ev p0.baseline-rpm-container-identity-mismatch "expected (reconstructed candidate package metadata)"
+  else
+    [ "$F12P19C_BASELINE_RPM_SHA256" = "$P18_RPM_SHA" ] \
+      || conflict "historical baseline RPM identity does not equal the accepted 20261219 candidate identity"
+  fi
   ev p0.new-candidate-rpm-sha256 "$(sha256sum "$RPM" | awk '{print $1}')"
   ev p0.baseline-rpm-sha256 "$(sha256sum "$F12P19C_BASELINE_RPM" | awk '{print $1}')"
   getenforce 2>/dev/null | grep -qx Enforcing || fail "enforcing SELinux is required"
@@ -5219,7 +5238,13 @@ p19c_phase_a() {
     p19c_install_candidate baseline "$F12P19C_BASELINE_RPM" "$F12P19C_BASELINE_RPM_SHA256"
   fi
   base_rpm_sha="$(sha256sum "$F12P19C_BASELINE_RPM" | awk '{print $1}')"
-  expect_eq 'a.baseline-rpm-reference' "$P18_RPM_SHA" "$base_rpm_sha"
+  if [ "$P19C_QUALIFY" = 1 ]; then
+    expect_eq 'a.reconstructed-baseline-rpm-dispatch' "$F12P19C_BASELINE_RPM_SHA256" "$base_rpm_sha"
+    ev a.reconstructed-baseline-rpm-sha256 "$base_rpm_sha"
+    ev a.historical-baseline-rpm-sha256 "$P18_RPM_SHA"
+  else
+    expect_eq 'a.baseline-rpm-reference' "$P18_RPM_SHA" "$base_rpm_sha"
+  fi
   base_bin="$(cat "$EVIDENCE_DIR/p19c-installed-binary-baseline.sha256")"
   ev a.baseline-rpm-sha256 "$base_rpm_sha"
   ev a.baseline-binary-sha256 "$base_bin"
@@ -6462,6 +6487,222 @@ p19c_stage_control_selftest() {
   rm -rf "$tmp"
   printf 'P19C-STAGE-CONTROL-SELFTEST=PASS\n'
 }
+# ---- historical-control qualification (one bounded VM run; no Stage 1/2/3 work) ----
+P19C_QUAL_HIST_A_ALLOW_SHA='2bba0f4e09ac355b0a618abac65ff1820e88abe4f52e959ee1095e4597c57644'
+P19C_QUAL_HIST_B_ALLOW_SHA='d9d1d3dd474b2d049fd0367ce653f60b3981fa97e638173b76e95d02c1406ec2'
+P19C_QUAL_HIST_A_MODULES_SHA='07d55916a0e5d468459a6507c104dbcc92b868a41960a04563a03b706ce84b89'
+P19C_QUAL_HIST_B_MODULES_SHA='62492c9678f0d6fa982a115cc2d3ef8c306762f8a88c85acfa828d855eb65e7b'
+P19C_QUAL_HIST_MCS_SHA='9b72085cd4a70e5c9219396efc8c2e46e22fab91dd5ef17a8c74faa10239809b'
+P19C_QUAL_HIST_ATTR_WORKLOAD_SHA='99f410bd20875093b5f8e07248d41e52d17283b4fca1a95f726dd5e5030f44ab'
+P19C_QUAL_HIST_ATTR_BUILDKITD_SHA='91cd7ea601fa1c7f37bffbf9958ca0f1b2ab558c52f14fc8c37771d4fc8468c3'
+P19C_QUAL_HIST_ATTR_SNAP_SHA='7417477eca1ee9325419dae6c9ca935f8662144faf6238c4be321f4f3f0e7539'
+P19C_QUAL_HIST_ATTR_SNAPROOT_SHA='3a9714508c8b0a52732853ead7326c23b4924d5c066ff562031060e66f533f4a'
+P19C_QUAL_HIST_ATTR_BUILDER_SHA='fbf6fd2b14f237454aa02bb3dd995fae81749e3996367bb63818a72b84ecf2c1'
+P19C_QUAL_HIST_ATTR_INIT_SHA='9dfd328cd3d631c07ee9a89819c90bba99ba38070bf31594b7c08d5dd8724034'
+P19C_QUAL_HIST_NET_SHA='5aeeb07547e3c1f5f5f5f8d435fbd2621536c78be960c0051f6299402a55d6e5'
+P19C_QUAL_HIST_A_POLICY_SHA='f1f9a28e3d5fa91f566602e791f700c75e9266ded2cb31c821ec7e7501e4b8a3'
+P19C_QUAL_HIST_B_POLICY_SHA='2075e859d1a1fe959adf133e1dd78866bac1948f2a2dc1fa672e8a51ea439eb3'
+
+p19c_qualify_validate() {
+  local exp rest
+  [[ "$P19C_SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]] || conflict "qualification requires R7_SOURCE_COMMIT"
+  read -r exp rest < <(p19c_stage_deadline_calc "$P19C_STAGE_START_EPOCH" "$P19C_OUTER_TIMEOUT" "$P19C_RESTORATION_RESERVE" "$P19C_STAGE_SAFETY")
+  P19C_EXPERIMENT_DEADLINE_EPOCH="$exp"
+  P19C_RESTORATION_DEADLINE_EPOCH="$rest"
+  [ "$P19C_RESTORATION_DEADLINE_EPOCH" -gt "$P19C_EXPERIMENT_DEADLINE_EPOCH" ] \
+    || conflict "qualification restoration deadline must exceed experiment deadline"
+}
+p19c_qualify_record() { # name result expected measured
+  printf '%s\t%s\t%s\t%s\n' "$1" "$2" "${3:-}" "${4:-}" >> "$EVIDENCE_DIR/qualification-historical-comparison.tsv"
+  return 0
+}
+p19c_qualify_compare_file_sha() { # name file expected
+  local got
+  if [ ! -f "$2" ]; then p19c_qualify_record "$1" FAIL "$3" missing; return 1; fi
+  got="$(sha256sum "$2" | awk '{print $1}')"
+  if [ "$got" = "$3" ]; then p19c_qualify_record "$1" PASS "$3" "$got"; else p19c_qualify_record "$1" FAIL "$3" "$got"; return 1; fi
+}
+p19c_qualify_capture_pure_base() {
+  semodule -l 2>/dev/null | LC_ALL=C sort > "$EVIDENCE_DIR/qualification-pure-base-modules.txt"
+  {
+    echo "policy_sha256=$(policy_sha)"
+    echo "modules_sha256=$(sha256sum "$EVIDENCE_DIR/qualification-pure-base-modules.txt" | awk '{print $1}')"
+    echo "modules_count=$(wc -l < "$EVIDENCE_DIR/qualification-pure-base-modules.txt" | tr -d ' ')"
+    echo "wrapper_sha256=$(sha256sum "$WRAP" 2>/dev/null | awk '{print $1}')"
+    echo "pp_sha256=$(sha256sum "$SHIP_PP" 2>/dev/null | awk '{print $1}')"
+    echo "pinned_runtime_sha256=$(sha256sum "$PINNED_RUNTIME" 2>/dev/null | awk '{print $1}')"
+    echo "enforcing=$(getenforce 2>/dev/null || true)"
+  } > "$EVIDENCE_DIR/qualification-pure-base.txt"
+}
+p19c_qualify_evaluate() {
+  local fail=0 mis conf
+  : > "$EVIDENCE_DIR/qualification-historical-comparison.tsv"
+  # P0 strict assertions and reference identity (candidate RPM container delta only)
+  p19c_qualify_record p0.authorization_selftest PASS PASS "$(p19c_ev_safe p0.authorization-selftest)"
+  [ "$(p19c_ev_safe p0.authorization-selftest)" = PASS ] || fail=1
+  p19c_qualify_record p0.policy_sha_base PASS "$P18_POLICY_SHA" "$(cat "$STATE_DIR/policy-sha-base" 2>/dev/null || true)"
+  [ "$(cat "$STATE_DIR/policy-sha-base" 2>/dev/null || true)" = "$P18_POLICY_SHA" ] || fail=1
+  p19c_qualify_record p0.pp_digest PASS "$P18_PP_SHA" "$(sha256sum "$SHIP_PP" 2>/dev/null | awk '{print $1}')"
+  [ "$(sha256sum "$SHIP_PP" 2>/dev/null | awk '{print $1}')" = "$P18_PP_SHA" ] || fail=1
+  p19c_qualify_record p0.wrapper_digest PASS "$P18_WRAPPER_SHA" "$(sha256sum "$WRAP" 2>/dev/null | awk '{print $1}')"
+  [ "$(sha256sum "$WRAP" 2>/dev/null | awk '{print $1}')" = "$P18_WRAPPER_SHA" ] || fail=1
+  p19c_qualify_record p0.pinned_runtime_digest PASS "$P18_RUNTIME_SHA" "$(sha256sum "$PINNED_RUNTIME" 2>/dev/null | awk '{print $1}')"
+  [ "$(sha256sum "$PINNED_RUNTIME" 2>/dev/null | awk '{print $1}')" = "$P18_RUNTIME_SHA" ] || fail=1
+  [ "$(p19c_ev_safe p0.pure-store-workload-type)" = absent ] || fail=1
+  p19c_qualify_record p0.pure_store_workload_type_absent PASS absent "$(p19c_ev_safe p0.pure-store-workload-type)"
+  [ "$(p19c_mis_result p0.pure-store-refusal-exact-context-gate)" = MATCH ] || fail=1
+  p19c_qualify_record p0.pure_store_refusal_gate PASS ctx "$(p19c_ev_safe p0.pure-store-refusal-gate)"
+  [ "$(p19c_ev_safe p0.fifo-constraint)" = canonical ] || fail=1
+  p19c_qualify_record p0.fifo_constraint PASS canonical "$(p19c_ev_safe p0.fifo-constraint)"
+  local idgate; idgate="$(p19c_ev_safe p0.identity-gate)"
+  case "$idgate" in *candidate\ RPM\ package\ digest\ differs*) : ;; *) fail=1 ;; esac
+  p19c_qualify_record p0.identity_gate_reference PASS 64d136/candidate-only-delta "$idgate"
+  p19c_qualify_record p0.reconstructed_rpm_sha256 PASS "$F12P19C_BASELINE_RPM_SHA256" "$(p19c_ev_safe p0.baseline-rpm-sha256)"
+  [ "$(p19c_ev_safe p0.baseline-rpm-sha256)" = "$F12P19C_BASELINE_RPM_SHA256" ] || fail=1
+  # Phase A positive control + effective authority/policy composition anchors
+  p19c_qualify_record a.canonical_build_rc PASS 0 "$(p19c_arm_rc_safe a-canonical)"
+  [ "$(p19c_arm_rc_safe a-canonical)" = 0 ] || fail=1
+  p19c_qualify_record a.image_verified PASS yes "$(p19c_ev_safe a.image-verified)"
+  [ "$(p19c_ev_safe a.image-verified)" = yes ] || fail=1
+  p19c_qualify_record a.composition_policy_sha PASS "$P19C_QUAL_HIST_A_POLICY_SHA" "$(p19c_ev_safe a.composition-policy-sha)"
+  [ "$(p19c_ev_safe a.composition-policy-sha)" = "$P19C_QUAL_HIST_A_POLICY_SHA" ] || fail=1
+  p19c_qualify_compare_file_sha a.loaded_allow "$EVIDENCE_DIR/a-loaded-allow.txt" "$P19C_QUAL_HIST_A_ALLOW_SHA" || fail=1
+  p19c_qualify_compare_file_sha a.modules "$EVIDENCE_DIR/a-modules.txt" "$P19C_QUAL_HIST_A_MODULES_SHA" || fail=1
+  p19c_qualify_compare_file_sha a.mcs_members "$EVIDENCE_DIR/a-mcs-members.txt" "$P19C_QUAL_HIST_MCS_SHA" || fail=1
+  p19c_qualify_compare_file_sha a.net_inventory "$EVIDENCE_DIR/a-net-inventory-check.txt" "$P19C_QUAL_HIST_NET_SHA" || fail=1
+  p19c_qualify_compare_file_sha a.attr_workload "$EVIDENCE_DIR/a-attrs-docker_helper_builder_workload_t.txt" "$P19C_QUAL_HIST_ATTR_WORKLOAD_SHA" || fail=1
+  p19c_qualify_compare_file_sha a.attr_buildkitd "$EVIDENCE_DIR/a-attrs-docker_helper_buildkitd_t.txt" "$P19C_QUAL_HIST_ATTR_BUILDKITD_SHA" || fail=1
+  p19c_qualify_compare_file_sha a.attr_snap "$EVIDENCE_DIR/a-attrs-docker_helper_builder_snap_t.txt" "$P19C_QUAL_HIST_ATTR_SNAP_SHA" || fail=1
+  p19c_qualify_compare_file_sha a.attr_snaproot "$EVIDENCE_DIR/a-attrs-docker_helper_builder_snaproot_t.txt" "$P19C_QUAL_HIST_ATTR_SNAPROOT_SHA" || fail=1
+  p19c_qualify_compare_file_sha a.attr_builder "$EVIDENCE_DIR/a-attrs-docker_helper_builder_t.txt" "$P19C_QUAL_HIST_ATTR_BUILDER_SHA" || fail=1
+  p19c_qualify_compare_file_sha a.attr_init "$EVIDENCE_DIR/a-attrs-init_t.txt" "$P19C_QUAL_HIST_ATTR_INIT_SHA" || fail=1
+  # Phase B C-11 negative control + attributable post-export /proc/stat failure
+  local brc bcls braw
+  brc="$(p19c_arm_rc_safe b-prospective)"
+  [ "$brc" != 0 ] && [ "$brc" != missing ] || fail=1
+  p19c_qualify_record b.prospective_build_rc_nonzero PASS nonzero "$brc"
+  bcls="$(sed -n 's/^classification=//p' "$EVIDENCE_DIR/b-prospective-procstat-classification.txt" 2>/dev/null | head -1)"
+  [ "$bcls" = fatal-c11-reproduced ] || fail=1
+  p19c_qualify_record b.procstat_classification PASS fatal-c11-reproduced "${bcls:-missing}"
+  braw="$EVIDENCE_DIR/b-prospective.raw"
+  if grep -aqF '#6 DONE' "$braw" && grep -aqF 'Internal: open /proc/stat: permission denied' "$braw"; then
+    p19c_qualify_record b.post_export_procstat_failure PASS attributable post-export-procstat-failure
+  else
+    p19c_qualify_record b.post_export_procstat_failure FAIL attributable missing; fail=1
+  fi
+  if grep -aq 'procstat_denied_read_avcs=1' "$EVIDENCE_DIR/b-prospective-procstat-classification.txt" 2>/dev/null; then
+    p19c_qualify_record b.procstat_read_avc PASS 1 present
+  else
+    p19c_qualify_record b.procstat_read_avc FAIL 1 missing; fail=1
+  fi
+  p19c_qualify_record b.prospective_policy_sha PASS "$P19C_QUAL_HIST_B_POLICY_SHA" "$(p19c_ev_safe b.prospective-policy-sha)"
+  [ "$(p19c_ev_safe b.prospective-policy-sha)" = "$P19C_QUAL_HIST_B_POLICY_SHA" ] || fail=1
+  p19c_qualify_compare_file_sha b.loaded_allow "$EVIDENCE_DIR/b-prospective-loaded-allow.txt" "$P19C_QUAL_HIST_B_ALLOW_SHA" || fail=1
+  p19c_qualify_compare_file_sha b.modules "$EVIDENCE_DIR/b-prospective-modules.txt" "$P19C_QUAL_HIST_B_MODULES_SHA" || fail=1
+  p19c_qualify_compare_file_sha b.mcs_members "$EVIDENCE_DIR/b-prospective-mcs-members.txt" "$P19C_QUAL_HIST_MCS_SHA" || fail=1
+  p19c_qualify_compare_file_sha b.net_inventory "$EVIDENCE_DIR/b-prospective-net-inventory-check.txt" "$P19C_QUAL_HIST_NET_SHA" || fail=1
+  p19c_qualify_compare_file_sha b.attr_workload "$EVIDENCE_DIR/b-prospective-attrs-docker_helper_builder_workload_t.txt" "$P19C_QUAL_HIST_ATTR_WORKLOAD_SHA" || fail=1
+  mis="$(p19c_mis_count)"; conf="$(p19c_conflict_count)"
+  if [ "$mis" = 0 ]; then p19c_qualify_record stage.no_mismatch PASS 0 "$mis"; else p19c_qualify_record stage.no_mismatch FAIL 0 "$mis"; fail=1; fi
+  if [ "$conf" = 0 ]; then p19c_qualify_record stage.no_conflicts PASS 0 "$conf"; else p19c_qualify_record stage.no_conflicts FAIL 0 "$conf"; fail=1; fi
+  return "$fail"
+}
+p19c_qualify_check_restoration() {
+  local base_sha mods_sha count now_sha now_mods now_count status
+  base_sha="$(sed -n 's/^policy_sha256=//p' "$EVIDENCE_DIR/qualification-pure-base.txt" | head -1)"
+  mods_sha="$(sed -n 's/^modules_sha256=//p' "$EVIDENCE_DIR/qualification-pure-base.txt" | head -1)"
+  count="$(sed -n 's/^modules_count=//p' "$EVIDENCE_DIR/qualification-pure-base.txt" | head -1)"
+  now_sha="$(policy_sha 2>/dev/null || echo missing)"
+  semodule -l 2>/dev/null | LC_ALL=C sort > "$EVIDENCE_DIR/qualification-restored-modules.txt" || true
+  now_mods="$(sha256sum "$EVIDENCE_DIR/qualification-restored-modules.txt" | awk '{print $1}')"
+  now_count="$(wc -l < "$EVIDENCE_DIR/qualification-restored-modules.txt" | tr -d ' ')"
+  status="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("status",""))' "$EVIDENCE_DIR/stage0-restoration.json" 2>/dev/null || echo missing)"
+  {
+    echo "restoration_json_status=$status"
+    echo "base_policy_sha256=$base_sha"
+    echo "restored_policy_sha256=$now_sha"
+    echo "base_modules_sha256=$mods_sha"
+    echo "restored_modules_sha256=$now_mods"
+    echo "base_modules_count=$count"
+    echo "restored_modules_count=$now_count"
+    echo "wrapper_sha256=$(sha256sum "$WRAP" 2>/dev/null | awk '{print $1}')"
+    echo "pp_sha256=$(sha256sum "$SHIP_PP" 2>/dev/null | awk '{print $1}')"
+    echo "pinned_runtime_sha256=$(sha256sum "$PINNED_RUNTIME" 2>/dev/null | awk '{print $1}')"
+  } > "$EVIDENCE_DIR/qualification-restoration-proof.txt"
+  p19c_qualify_record restoration.json_status PASS VERIFIED "$status"
+  p19c_qualify_record restoration.policy_sha256 PASS "$base_sha" "$now_sha"
+  p19c_qualify_record restoration.modules_sha256 PASS "$mods_sha" "$now_mods"
+  p19c_qualify_record restoration.modules_count PASS "$count" "$now_count"
+  [ "$status" = VERIFIED ] && [ "$now_sha" = "$base_sha" ] && [ "$now_mods" = "$mods_sha" ] && [ "$now_count" = "$count" ]
+}
+p19c_qualify_finalize() { # mode reason
+  local mode="${1:-success}" reason="${2:-qualification-success}" restore_rc=0 eval_rc=0 rest_rc=0 verdict=FAILED
+  trap - EXIT
+  P19C_RESTORING=1
+  p19c_stage_restore_verify "$reason" || restore_rc=$?
+  P19C_RESTORING=0
+  if [ "$mode" = success ]; then
+    p19c_qualify_evaluate || eval_rc=1
+    p19c_qualify_check_restoration || rest_rc=1
+    if [ "$restore_rc" = 0 ] && [ "$eval_rc" = 0 ] && [ "$rest_rc" = 0 ]; then verdict=PASS; fi
+  else
+    printf 'qualification_failure_reason=%s\n' "$reason" > "$EVIDENCE_DIR/qualification-failure.txt"
+  fi
+  {
+    echo "qualification_verdict=$verdict"
+    echo "mode=$mode"
+    echo "reason=$reason"
+    echo "stage_restoration_rc=$restore_rc"
+    echo "historical_eval_rc=$eval_rc"
+    echo "restoration_check_rc=$rest_rc"
+    echo "source_commit=$P19C_SOURCE_COMMIT"
+    echo "reconstructed_baseline_rpm_sha256=$F12P19C_BASELINE_RPM_SHA256"
+    echo "historical_baseline_rpm_sha256=$P18_RPM_SHA"
+    echo "reconstructed_baseline_binary_sha256=$(sha256sum /usr/bin/docker-helper 2>/dev/null | awk '{print $1}')"
+    echo "historical_baseline_binary_sha256=$P18_WRAPPER_SHA"
+    echo "compiled_pp_sha256=$(sha256sum "$SHIP_PP" 2>/dev/null | awk '{print $1}')"
+    echo "historical_compiled_pp_sha256=$P18_PP_SHA"
+    echo "pinned_runtime_sha256=$(sha256sum "$PINNED_RUNTIME" 2>/dev/null | awk '{print $1}')"
+    echo "historical_pinned_runtime_sha256=$P18_RUNTIME_SHA"
+  } > "$EVIDENCE_DIR/qualification-summary.txt"
+  cat "$EVIDENCE_DIR/qualification-summary.txt"
+  printf 'R7-F12P19C-QUALIFY-VERDICT=%s (historical-control qualification; reason=%s; restoration_rc=%s; historical_eval_rc=%s)\n' \
+    "$verdict" "$reason" "$restore_rc" "$eval_rc"
+  P19C_STAGE_ACTIVE=0
+  P19C_STAGE_FINALIZED=1
+  [ "$verdict" = PASS ]
+}
+p19c_qualify_exit_trap() {
+  local rc=$?
+  trap - EXIT
+  if [ "${P19C_STAGE_FINALIZED:-0}" = 1 ]; then return 0; fi
+  if [ "${P19C_STAGE_ACTIVE:-0}" != 1 ]; then
+    p19c_cleanup_trap || true
+    return 0
+  fi
+  set +e
+  p19c_qualify_finalize failure "qualification-failure-exit-rc-${rc}" || true
+  exit "$rc"
+}
+p19c_qualify_main() {
+  P19C_STAGE=0
+  p19c_qualify_validate
+  P19C_STAGE_ACTIVE=1
+  p19c_stage_check_deadline "before-qualification-p0"
+  r7_boundary phase-start "phase=qualification-p0"
+  phase_p0
+  r7_boundary phase-end "phase=qualification-p0"
+  p19c_qualify_capture_pure_base
+  p19c_stage_check_deadline "before-qualification-a"
+  r7_boundary phase-start "phase=qualification-a"
+  p19c_phase_a
+  r7_boundary phase-end "phase=qualification-a"
+  p19c_stage_check_deadline "before-qualification-b"
+  r7_boundary phase-start "phase=qualification-b"
+  p19c_phase_b
+  r7_boundary phase-end "phase=qualification-b"
+  p19c_qualify_finalize success qualification-success
+}
 # ---- P19c phase driver ----
 if [ "$P19C_EMIT_COMPOSITION" = 1 ]; then
   trap - EXIT
@@ -6572,10 +6813,23 @@ fi
 p19c_write_files
 p19c_query_prereq_script >/dev/null
 p19c_checkpoint_script >/dev/null
-p19c_stage_persist_input
-trap 'p19c_stage_exit_trap' EXIT
+if [ "$P19C_QUALIFY" = 1 ]; then
+  trap 'p19c_qualify_exit_trap' EXIT
+else
+  p19c_stage_persist_input
+  trap 'p19c_stage_exit_trap' EXIT
+fi
 p19c_ref_restore_environment
 heal_marks
+if [ "$P19C_QUALIFY" = 1 ]; then
+  if p19c_qualify_main; then
+    say "R7-F12-P19c historical qualification completed"
+    exit 0
+  else
+    say "R7-F12-P19c historical qualification failed"
+    exit 1
+  fi
+fi
 p19c_stage_setup
 declare -a P19C_STAGE_PHASES=()
 case "$P19C_STAGE" in

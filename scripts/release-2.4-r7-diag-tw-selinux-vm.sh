@@ -545,6 +545,7 @@ case "$R7_MODE" in
   # canonical BUILD, per-op config verification, residual procfs
   # classification, individual withdrawal and omitted-row re-evaluation)
   f12p19c) GUEST_SCRIPT='release-2.4-f12p19c-guest.sh' ;;
+  f12p19c-qualify) GUEST_SCRIPT='release-2.4-f12p19c-guest.sh' ;;
   refpreflight) GUEST_SCRIPT='release-2.4-refpreflight-guest.sh' ;;
   # refopt = the SAME reference preflight guest in its bounded optimization
   # preflight branch: verify the reference environment first, then measure
@@ -689,7 +690,7 @@ if [ "$R7_MODE" = "mnb41" ]; then
   : "${MNB41_BASELINE_RPM_SHA256:?MNB41_BASELINE_RPM_SHA256 required}"
   vm_selinux_transfer_artifact "docker-helper-baseline.rpm" "$MNB41_BASELINE_RPM"
 fi
-if [ "$R7_MODE" = "f12p19c" ] || [ "$R7_MODE" = "refpreflight" ] || [ "$R7_MODE" = "refopt" ]; then
+if [ "$R7_MODE" = "f12p19c" ] || [ "$R7_MODE" = "f12p19c-qualify" ] || [ "$R7_MODE" = "refpreflight" ] || [ "$R7_MODE" = "refopt" ]; then
   : "${F12P19C_BASELINE_RPM:?F12P19C_BASELINE_RPM required}"
   : "${F12P19C_BASELINE_RPM_SHA256:?F12P19C_BASELINE_RPM_SHA256 required}"
   vm_selinux_transfer_artifact "docker-helper-baseline.rpm" "$F12P19C_BASELINE_RPM"
@@ -740,12 +741,14 @@ if [ "$R7_MODE" = "mnb39" ]; then
   # inside docker_helper_buildkitd_t.
   vm_scp "$SCRIPT_DIR/mnb39-probe.c" opc@127.0.0.1:/tmp/r7-diag/mnb39-probe.c
 fi
-if [ "$R7_MODE" = "f12p19c" ]; then
+if [ "$R7_MODE" = "f12p19c" ] || [ "$R7_MODE" = "f12p19c-qualify" ]; then
   # Metadata-only query prerequisite validator and staged checkpoint helper.
   vm_scp "$SCRIPT_DIR/release-2.4-p19c-query-prereq.py" \
     opc@127.0.0.1:/tmp/r7-diag/release-2.4-p19c-query-prereq.py
   vm_scp "$SCRIPT_DIR/release-2.4-p19c-checkpoint.py" \
     opc@127.0.0.1:/tmp/r7-diag/release-2.4-p19c-checkpoint.py
+fi
+if [ "$R7_MODE" = "f12p19c" ]; then
   case "$F12P19C_STAGE" in 1|2|3) ;; *) fail "F12P19C_STAGE must be 1, 2, or 3 (got '$F12P19C_STAGE')" ;; esac
   if [ "$F12P19C_STAGE" != 1 ]; then
     [ -n "$F12P19C_INPUT_ARTIFACT_DIR" ] || fail "F12P19C stage $F12P19C_STAGE requires an input checkpoint artifact directory"
@@ -782,7 +785,7 @@ if [ "$R7_MODE" = "f12p4" ] || [ "$R7_MODE" = "f12p5" ] || [ "$R7_MODE" = "f12p6
   # matrix (and the F12-P9 envelope renders).
   vm_scp "$SCRIPT_DIR/mnb39-probe.c" opc@127.0.0.1:/tmp/r7-diag/mnb39-probe.c
 fi
-if [ "$R7_MODE" = "f12p14" ] || [ "$R7_MODE" = "f12p14a" ] || [ "$R7_MODE" = "f12p14r3" ] || [ "$R7_MODE" = "f12p15" ] || [ "$R7_MODE" = "f12p17" ] || [ "$R7_MODE" = "f12p17b" ] || [ "$R7_MODE" = "f12p18" ] || [ "$R7_MODE" = "f12p19a" ] || [ "$R7_MODE" = "f12p19c" ] || [ "$R7_MODE" = "refpreflight" ] || [ "$R7_MODE" = "refopt" ]; then
+if [ "$R7_MODE" = "f12p14" ] || [ "$R7_MODE" = "f12p14a" ] || [ "$R7_MODE" = "f12p14r3" ] || [ "$R7_MODE" = "f12p15" ] || [ "$R7_MODE" = "f12p17" ] || [ "$R7_MODE" = "f12p17b" ] || [ "$R7_MODE" = "f12p18" ] || [ "$R7_MODE" = "f12p19a" ] || [ "$R7_MODE" = "f12p19c" ] || [ "$R7_MODE" = "f12p19c-qualify" ] || [ "$R7_MODE" = "refpreflight" ] || [ "$R7_MODE" = "refopt" ]; then
   # The checked-in reference environment manifest rides along: the
   # guest's identity gate compares the live environment key-by-key
   # against it, and the restoration resolves ONLY from the pinned
@@ -984,6 +987,8 @@ export F12P19C_EXPECTED_PP_SHA256="${F12P19C_EXPECTED_PP_SHA256:-${F12P19A_EXPEC
 export F12P19C_BASELINE_RPM='/opt/uat-import/docker-helper-baseline.rpm'
 export F12P19C_BASELINE_RPM_SHA256="${F12P19C_BASELINE_RPM_SHA256:-}"
 export R7_F12P19C_STAGE='$F12P19C_STAGE'
+export R7_F12P19C_QUALIFY=$( [ "$R7_MODE" = "f12p19c-qualify" ] && echo 1 || echo 0 )
+export R7_F12P19C_QUALIFY_BASELINE_RPM_SHA256="$F12P19C_BASELINE_RPM_SHA256"
 export R7_F12P19C_INPUT_CHECKPOINT_SHA256='$F12P19C_INPUT_CHECKPOINT_SHA256'
 export R7_F12P19C_OUTER_TIMEOUT_SECONDS="$R7_ATTEMPT_TIMEOUT_SECONDS"
 export R7_F12P19C_RESTORATION_RESERVE_SECONDS="$R7_F12P19C_RESTORATION_RESERVE_SECONDS"
@@ -999,7 +1004,7 @@ fi
 # a mismatched environment is rejected non-retriably (the gate protects
 # any F12P14A dispatch even without reference mode).
 export F12_REF_MANIFEST='/tmp/r7-diag/reference-env.manifest'
-export F12_REFERENCE_ENV=$( { [ "$R7_MODE" = f12p14 ] || [ "$R7_MODE" = f12p14a ] || [ "$R7_MODE" = f12p14r3 ] || [ "$R7_MODE" = f12p15 ] || [ "$R7_MODE" = f12p17 ] || [ "$R7_MODE" = f12p17b ] || [ "$R7_MODE" = f12p18 ] || [ "$R7_MODE" = f12p19a ] || [ "$R7_MODE" = f12p19c ] || [ "$R7_MODE" = refpreflight ] || [ "$R7_MODE" = refopt ]; } && echo 1 || echo 0 )
+export F12_REFERENCE_ENV=$( { [ "$R7_MODE" = f12p14 ] || [ "$R7_MODE" = f12p14a ] || [ "$R7_MODE" = f12p14r3 ] || [ "$R7_MODE" = f12p15 ] || [ "$R7_MODE" = f12p17 ] || [ "$R7_MODE" = f12p17b ] || [ "$R7_MODE" = f12p18 ] || [ "$R7_MODE" = f12p19a ] || [ "$R7_MODE" = f12p19c ] || [ "$R7_MODE" = f12p19c-qualify ] || [ "$R7_MODE" = refpreflight ] || [ "$R7_MODE" = refopt ]; } && echo 1 || echo 0 )
 mkdir -p /tmp/r7-diag
 if [ ! -r /tmp/r7-diag/release-2.4-r7-diag-guest.sh ]; then
   if [ -r /var/lib/docker-helper-f12p19c-state/persisted-guest.sh ]; then
@@ -1482,9 +1487,11 @@ RMT
         fail "unknown retry decision '$DECISION'"
         ;;
     esac
-  elif [ "$R7_MODE" = "f12p19a" ] || [ "$R7_MODE" = "f12p19c" ]; then
+  elif [ "$R7_MODE" = "f12p19a" ] || [ "$R7_MODE" = "f12p19c" ] || [ "$R7_MODE" = "f12p19c-qualify" ]; then
     if [ "$R7_MODE" = "f12p19c" ]; then
       P19_VERDICT_PREFIX="R7-F12P19C-STAGE${F12P19C_STAGE}-VERDICT="; P19_NAME="F12p19c-stage${F12P19C_STAGE}"
+    elif [ "$R7_MODE" = "f12p19c-qualify" ]; then
+      P19_VERDICT_PREFIX='R7-F12P19C-QUALIFY-VERDICT='; P19_NAME='F12p19c-qualify'
     else
       P19_VERDICT_PREFIX='R7-F12P19A-VERDICT='; P19_NAME='F12p19a'
     fi
@@ -1601,10 +1608,11 @@ if [ "${LIFECYCLE_FAILURE:-0}" = 1 ]; then
   fail "lifecycle failure (${LIFECYCLE_FAILURE_NAME:-unknown}) terminated the round without accepting a verdict"
 fi
 
-if [ "$R7_MODE" = "f12p19a" ] || [ "$R7_MODE" = "f12p19c" ] || [ "$R7_MODE" = "refpreflight" ] || [ "$R7_MODE" = "refopt" ]; then
+if [ "$R7_MODE" = "f12p19a" ] || [ "$R7_MODE" = "f12p19c" ] || [ "$R7_MODE" = "f12p19c-qualify" ] || [ "$R7_MODE" = "refpreflight" ] || [ "$R7_MODE" = "refopt" ]; then
   if [ "$R7_MODE" = "f12p19c" ]; then
     if [ "$F12P19C_STAGE" = "3" ]; then FINAL_TAG='R7-F12P19C-VERDICT='; FINAL_NAME='F12p19c-final';
     else FINAL_TAG="R7-F12P19C-STAGE${F12P19C_STAGE}-VERDICT="; FINAL_NAME="F12p19c-stage${F12P19C_STAGE}"; fi
+  elif [ "$R7_MODE" = "f12p19c-qualify" ]; then FINAL_TAG='R7-F12P19C-QUALIFY-VERDICT='; FINAL_NAME='F12p19c-qualify';
   elif [ "$R7_MODE" = "refpreflight" ]; then FINAL_TAG='R7-REF-PREFLIGHT-VERDICT='; FINAL_NAME='Refpreflight';
   elif [ "$R7_MODE" = "refopt" ]; then FINAL_TAG='R7-REF-PREFLIGHT-VERDICT='; FINAL_NAME='Refopt';
   else FINAL_TAG='R7-F12P19A-VERDICT='; FINAL_NAME='F12p19a'; fi

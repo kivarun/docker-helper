@@ -665,7 +665,7 @@ func TestR7RefPreflightWiring(t *testing.T) {
 	}
 	wf := string(wfRaw)
 	for _, want := range []string{
-		"inputs.mode == 'f12p19c' || inputs.mode == 'refpreflight' || inputs.mode == 'refopt'",
+		"inputs.mode == 'f12p19c' || inputs.mode == 'f12p19c-qualify' || inputs.mode == 'refpreflight' || inputs.mode == 'refopt'",
 		"inputs.mode != 'refpreflight' && inputs.mode != 'refopt'",
 		"refpreflight = reference-environment preflight validation ONLY",
 		"refopt = bounded reference-environment policy-management optimization preflight ONLY",
