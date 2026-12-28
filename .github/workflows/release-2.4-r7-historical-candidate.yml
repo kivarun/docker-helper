@@ -1,0 +1,80 @@
+name: Release 2.4 R7 historical candidate build
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: 'Exact historical source commit to build'
+        required: true
+        type: string
+      uat_version:
+        description: 'Candidate package version (e.g. 2.2.0-uat)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  producer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout exact historical source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.source_sha }}
+          path: source
+
+      - name: Install build dependencies (canonical producer environment)
+        run: |
+          cd source
+          sudo -E env "PATH=$PATH" UAT_PLATFORM=ubuntu scripts/uat-blackbox.sh install-deps
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+        with:
+          go-version-file: source/go.mod
+          cache: true
+
+      - name: Install nFPM (pinned, single owner)
+        run: |
+          cd source
+          scripts/install-nfpm.sh
+
+      - name: Install rpm + cpio (RPM identity + shared-payload extraction)
+        run: |
+          sudo apt-get install -y rpm cpio
+
+      - name: Build + stage the historical candidate set (canonical producer)
+        run: |
+          cd source
+          scripts/release-candidate.sh "${{ inputs.uat_version }}" "${{ inputs.source_sha }}"
+
+      - name: Record build provenance
+        run: |
+          cd source
+          {
+            echo "source_sha=${{ inputs.source_sha }}"
+            echo "uat_version=${{ inputs.uat_version }}"
+            echo "runner_os=$(grep -E '^PRETTY_NAME=' /etc/os-release | cut -d= -f2- | tr -d '"')"
+            echo "kernel=$(uname -a)"
+            echo "go=$(go version)"
+            echo "gcc=$(gcc --version | head -1)"
+            echo "checkmodule=$(checkmodule -V 2>&1 | head -1)"
+            echo "semodule_package_sha256=$(sha256sum "$(command -v semodule_package)" | awk '{print $1}')"
+            echo "nfpm=$(nfpm --version | head -1)"
+            echo "rpm=$(rpm --version | head -1)"
+            echo "dpkg_deb=$(dpkg-deb --version | head -1)"
+            echo "buildkit_payload_tarball_sha256=b6242896d343100808dcbe37565caf381e0a444a6a83d7255926bb1519248ead"
+            echo "buildkit_runtime_pin=f0165f1dbec2f1f7b1fc7e4b55a33e3742fa70e416ea6651f2274e98a7195b33"
+            echo "candidate_manifest_sha256=$(sha256sum dist/candidate/candidate.manifest | awk '{print $1}')"
+          } > dist/candidate/provenance.txt
+          cat dist/candidate/provenance.txt
+
+      - name: Upload historical candidate artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: docker-helper-historical-candidate-${{ github.run_id }}-1
+          path: source/dist/candidate
+          retention-days: 90
+          if-no-files-found: error
