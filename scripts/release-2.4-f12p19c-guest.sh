@@ -17,11 +17,13 @@ P19C_SELFTEST=0
 P19C_QUERY_SELFTEST=0
 P19C_EMIT_COMPOSITION=0
 P19C_BATCH_SELFTEST=0
+P19C_STAGE_CONTROL_SELFTEST=0
 [ "${1:-}" = '--authorization-selftest' ] && P18_SELFTEST=1
 [ "${1:-}" = '--p19c-authorization-selftest' ] && P19C_SELFTEST=1
 [ "${1:-}" = '--p19c-query-selftest' ] && P19C_QUERY_SELFTEST=1
 [ "${1:-}" = '--emit-p19c-composition' ] && P19C_EMIT_COMPOSITION=1
 [ "${1:-}" = '--p19c-batch-selftest' ] && P19C_BATCH_SELFTEST=1
+[ "${1:-}" = '--p19c-stage-control-selftest' ] && P19C_STAGE_CONTROL_SELFTEST=1
 
 PREFIX='[release-2.4-f12p19c]'
 say()  { printf '%s %s\n' "$PREFIX" "$*"; }
@@ -35,7 +37,7 @@ conflict() {
 }
 trap 'printf "[release-2.4-f12p19c] ERR rc=%d line=%d cmd=%s\n" "$?" "$LINENO" "${BASH_COMMAND:-?}" >&2' ERR
 
-if [ "$P18_SELFTEST" = 0 ] && [ "$P19C_SELFTEST" = 0 ] && [ "$P19C_QUERY_SELFTEST" = 0 ] && [ "$P19C_EMIT_COMPOSITION" = 0 ] && [ "$P19C_BATCH_SELFTEST" = 0 ] && [ "${R7_POLLER_SELFTEST:-0}" = 0 ] && [ "${R7_POLLER_INTERRUPT_SELFTEST:-0}" = 0 ] && [ "${R7_POLLER_TERMINATION_SELFTEST:-0}" = 0 ]; then
+if [ "$P18_SELFTEST" = 0 ] && [ "$P19C_SELFTEST" = 0 ] && [ "$P19C_QUERY_SELFTEST" = 0 ] && [ "$P19C_EMIT_COMPOSITION" = 0 ] && [ "$P19C_BATCH_SELFTEST" = 0 ] && [ "$P19C_STAGE_CONTROL_SELFTEST" = 0 ] && [ "${R7_POLLER_SELFTEST:-0}" = 0 ] && [ "${R7_POLLER_INTERRUPT_SELFTEST:-0}" = 0 ] && [ "${R7_POLLER_TERMINATION_SELFTEST:-0}" = 0 ]; then
   : "${R7_ARTIFACT:?R7_ARTIFACT required}"
   : "${R7_ARTIFACT_SHA256:?R7_ARTIFACT_SHA256 required}"
   : "${F12P19C_EXPECTED_PP_SHA256:?F12P19C_EXPECTED_PP_SHA256 required}"
@@ -48,10 +50,27 @@ fi
 RPM="${R7_ARTIFACT:-}"
 EVIDENCE_DIR="${R7_EVIDENCE_DIR:-}"
 STATE_DIR="${F12P19C_STATE_DIR:-/var/lib/docker-helper-f12p19c-state}"
-if [ "$P19C_SELFTEST" = 1 ] || [ "$P19C_QUERY_SELFTEST" = 1 ] || [ "$P19C_BATCH_SELFTEST" = 1 ]; then
+if [ "$P19C_SELFTEST" = 1 ] || [ "$P19C_QUERY_SELFTEST" = 1 ] || [ "$P19C_BATCH_SELFTEST" = 1 ] || [ "$P19C_STAGE_CONTROL_SELFTEST" = 1 ]; then
   EVIDENCE_DIR="${R7_EVIDENCE_DIR:-$(mktemp -d /tmp/f12p19c-selftest-evidence.XXXXXX)}"
   STATE_DIR="${F12P19C_STATE_DIR:-$(mktemp -d /tmp/f12p19c-selftest-state.XXXXXX)}"
 fi
+P19C_CONTRACT_ID='r7-f12p19c-staged-v1'
+P19C_STAGE="${R7_F12P19C_STAGE:-}"
+P19C_SOURCE_COMMIT="${R7_SOURCE_COMMIT:-}"
+P19C_STAGE_START_EPOCH="${R7_F12P19C_ATTEMPT_START_EPOCH:-$(date +%s)}"
+P19C_OUTER_TIMEOUT="${R7_F12P19C_OUTER_TIMEOUT_SECONDS:-660}"
+P19C_RESTORATION_RESERVE="${R7_F12P19C_RESTORATION_RESERVE_SECONDS:-60}"
+P19C_STAGE_SAFETY="${R7_F12P19C_STAGE_SAFETY_SECONDS:-20}"
+P19C_EXPERIMENT_DEADLINE_EPOCH=$((P19C_STAGE_START_EPOCH + P19C_OUTER_TIMEOUT - P19C_RESTORATION_RESERVE - P19C_STAGE_SAFETY))
+P19C_RESTORATION_DEADLINE_EPOCH=$((P19C_STAGE_START_EPOCH + P19C_OUTER_TIMEOUT - P19C_STAGE_SAFETY))
+P19C_STAGE_ACTIVE=0
+P19C_STAGE_FINALIZED=0
+P19C_RESTORING=0
+P19C_STAGE_START_VERIFIED=0
+P19C_INPUT_CHECKPOINT_PATH=''
+P19C_INPUT_EVIDENCE_DIR=''
+P19C_INPUT_CHECKPOINT_SHA=''
+P19C_INPUT_STAGE=0
 P19C_REF_REPO_ID='refsnap20261219'
 P19C_REF_RESTORE_STATE="$STATE_DIR/ref-kernel-restore-attempted"
 P19C_REF_EVIDENCE_STATE="$STATE_DIR/ref-evidence"
@@ -2313,6 +2332,9 @@ p18_se_error() { # message -> record failure and terminate the current shell/sub
   conflict "sesearch query failure: $msg"
 }
 p18_se_query() { # sesearch --allow args (optional policy path included); prints allow lines only
+  if [ "$P19C_STAGE_ACTIVE" = 1 ] && [ "$P19C_RESTORING" != 1 ]; then
+    p19c_stage_check_deadline "before-se-query"
+  fi
   local out errf rc=0 detail bad
   out="$(mktemp "${TMPDIR:-/tmp}/p18-se-allow.XXXXXX")" || { p18_se_error "cannot create query temp file"; return 1; }
   errf="${out}.err"
@@ -2334,6 +2356,9 @@ p18_se_query() { # sesearch --allow args (optional policy path included); prints
   return 0
 }
 p18_se_raw() { # expected-line-ere sesearch-args... (strict arbitrary sesearch mode)
+  if [ "$P19C_STAGE_ACTIVE" = 1 ] && [ "$P19C_RESTORING" != 1 ]; then
+    p19c_stage_check_deadline "before-se-raw-query"
+  fi
   local re="$1" out errf rc=0 detail bad
   shift
   out="$(mktemp "${TMPDIR:-/tmp}/p18-se-raw.XXXXXX")" || { p18_se_error "cannot create query temp file"; return 1; }
@@ -4613,6 +4638,9 @@ p19c_normalize() { # tag
 }
 
 p19c_build_arm() {
+  if [ "$P19C_STAGE_ACTIVE" = 1 ] && [ "$P19C_RESTORING" != 1 ]; then
+    p19c_stage_check_deadline "before-build-arm-$1"
+  fi
   r7_boundary build-arm-start "arm=$1 fixture=${2:-none}"
   local ARM="$1" FIXTURE="${2:-none}"
   local ctx="$WS/ctx-$ARM" STAMP OUT RC start IMAGE_TAG RT
@@ -5353,6 +5381,7 @@ p19c_phase_w() {
   cp "$STATE_DIR/p19c-promotion-candidates.txt" "$STATE_DIR/p19c-added.txt"
   p19c_rebuild_composition "$STATE_DIR/p19c-promotion-candidates.txt"
   cp "$STATE_DIR/p19c-promotion-candidates.txt" "$STATE_DIR/p19c-loaded-rows.txt"
+  p19c_stage_verify_starting_composition 2 "$STATE_DIR/p19c-promotion-candidates.txt"
   p19c_capture_allow w-full
   p19c_verify_prospective w-full
   p19c_release_dontaudit w
@@ -5365,6 +5394,7 @@ p19c_phase_w() {
   local id m rc bid cls
   while IFS= read -r id; do
     [ -n "$id" ] || continue
+    p19c_stage_check_deadline "before-w-arm-$id"
     m="$(p19c_row_module "$id")"
     unload_verified "$m"
     grep -vx "$id" "$STATE_DIR/p19c-loaded-rows.txt" > "$STATE_DIR/p19c-loaded-rows.tmp" 2>/dev/null || : > "$STATE_DIR/p19c-loaded-rows.tmp"
@@ -5394,6 +5424,7 @@ p19c_phase_w() {
   p19c_verify_files
   p19c_write_lists
   p19c_rebuild_composition "$STATE_DIR/p19c-kept.txt"
+  p19c_stage_capture_retained_composition 2 "$STATE_DIR/p19c-kept.txt"
   p19c_release_dontaudit w-kept
   p19c_build_arm w-kept f12canon
   if [ "$(arm_rc w-kept)" = 0 ]; then
@@ -5495,6 +5526,7 @@ p19c_phase_v() {
   p19c_verify_files
   p19c_write_lists
   p19c_rebuild_composition "$STATE_DIR/p19c-kept.txt"
+  p19c_stage_verify_starting_composition 3 "$STATE_DIR/p19c-kept.txt"
   p19c_validate_prospective_query_prereqs v-final
   p19c_capture_allow v-final
   local comp_sha; comp_sha="$(policy_sha)"
@@ -5630,16 +5662,806 @@ p19c_phase_z() {
   } > "$EVIDENCE_DIR/z-summary.txt"
   cat "$EVIDENCE_DIR/z-summary.txt"
   if [ "$mismatch" = 0 ] && [ "$conflicts" = 0 ] && [ "$unresolved" = 0 ]; then
-    printf 'R7-F12P19C-VERDICT=PASS (history configuration validated and pure policy/config restored)\n' | tee "$EVIDENCE_DIR/f12p19c-final-status.txt"
+    printf 'state-z-status=success\n' > "$EVIDENCE_DIR/z-status.txt"
+    printf 'R7-F12P19C-STAGE3-PHASE-VERDICT=PASS (V/Z phases only; stage/final aggregation pending)\n' | tee "$EVIDENCE_DIR/f12p19c-stage3-phase-status.txt"
   elif [ "$conflicts" = 1 ]; then
-    printf 'R7-F12P19C-VERDICT=UNRESOLVED-CONFLICT (deterministic authorization or architecture boundary recorded; pure policy restored)\n' | tee "$EVIDENCE_DIR/f12p19c-final-status.txt"
+    printf 'state-z-status=unresolved-conflict\n' > "$EVIDENCE_DIR/z-status.txt"
+    printf 'R7-F12P19C-STAGE3-PHASE-VERDICT=UNRESOLVED-CONFLICT (stage 3 phase result; pure policy restored)\n' | tee "$EVIDENCE_DIR/f12p19c-stage3-phase-status.txt"
   elif [ "$mismatch" = 1 ]; then
-    printf 'R7-F12P19C-VERDICT=FAILED (expectation mismatch recorded; raw evidence retained)\n' | tee "$EVIDENCE_DIR/f12p19c-final-status.txt"
+    printf 'state-z-status=failed\n' > "$EVIDENCE_DIR/z-status.txt"
+    printf 'R7-F12P19C-STAGE3-PHASE-VERDICT=FAILED (stage 3 phase result; raw evidence retained)\n' | tee "$EVIDENCE_DIR/f12p19c-stage3-phase-status.txt"
   else
-    printf 'R7-F12P19C-VERDICT=UNRESOLVED (measurement incomplete; raw evidence retained)\n' | tee "$EVIDENCE_DIR/f12p19c-final-status.txt"
+    printf 'state-z-status=unresolved\n' > "$EVIDENCE_DIR/z-status.txt"
+    printf 'R7-F12P19C-STAGE3-PHASE-VERDICT=UNRESOLVED (stage 3 phase result; raw evidence retained)\n' | tee "$EVIDENCE_DIR/f12p19c-stage3-phase-status.txt"
   fi
 }
 
+p19c_stage_deadline_calc() { # start outer reserve safety -> "experiment restore"
+  local start="$1" outer="$2" reserve="$3" safety="$4"
+  printf '%s %s\n' "$((start + outer - reserve - safety))" "$((start + outer - safety))"
+}
+p19c_stage_restoration_classify() { # cleanup_rc policy_ok modules_ok residue_ok enforcing_ok constraint_ok deadline_ok
+  if [ "$1" = 0 ] && [ "$2" = 1 ] && [ "$3" = 1 ] && [ "$4" = 1 ] && [ "$5" = 1 ] && [ "$6" = 1 ] && [ "$7" = 1 ]; then
+    printf 'VERIFIED\n'
+  else
+    printf 'UNRESOLVED\n'
+  fi
+}
+p19c_stage_check_deadline() { # point
+  local point="$1" now deadline
+  printf -v now '%(%s)T' -1
+  if [ "$P19C_RESTORING" = 1 ]; then deadline="$P19C_RESTORATION_DEADLINE_EPOCH"; else deadline="$P19C_EXPERIMENT_DEADLINE_EPOCH"; fi
+  if [ "$now" -ge "$deadline" ]; then
+    printf 'point=%s now=%s deadline=%s restoring=%s\n' "$point" "$now" "$deadline" "${P19C_RESTORING:-0}" >> "$EVIDENCE_DIR/stage-deadline-failure.txt"
+    conflict "stage deadline exceeded at $point (now=$now deadline=$deadline)"
+  fi
+}
+p19c_checkpoint_script() {
+  local dst="$STATE_DIR/p19c-checkpoint.py" src=/tmp/r7-diag/release-2.4-p19c-checkpoint.py
+  if [ -r "$src" ]; then cp "$src" "$dst"; fi
+  [ -r "$dst" ] || conflict "staged checkpoint helper missing"
+  printf '%s\n' "$dst"
+}
+p19c_stage_persist_input() {
+  case "${P19C_STAGE:-}" in 2|3) ;; *) return 0 ;; esac
+  local prev src dst
+  prev=$((P19C_STAGE - 1))
+  src="/tmp/r7-diag/f12p19c-input-stage$prev.tar.gz"
+  dst="$STATE_DIR/p19c-input-stage$prev.tar.gz"
+  if [ -r "$src" ]; then cp "$src" "$dst"; fi
+}
+p19c_stage_contract_sha() {
+  printf '%s|%s|%s|%s|%s|%s|%s' "$P19C_CONTRACT_ID" "$(sha256sum "$0" | awk '{print $1}')" \
+    "$P19C_BASE_SHA" "$P19C_INVENTORY_SHA" "$P18_POLICY_SHA" "$P18_PP_SHA" "$P18_RPM_SHA" | sha256sum | awk '{print $1}'
+}
+p19c_stage_validate_selection() {
+  case "$P19C_STAGE" in 1|2|3) ;; *) conflict "staged P19c requires R7_F12P19C_STAGE=1|2|3 (got '${P19C_STAGE:-}')" ;; esac
+  [[ "$P19C_SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]] || conflict "R7_SOURCE_COMMIT missing/invalid for staged P19c"
+  local d exp rest
+  for d in "$P19C_OUTER_TIMEOUT" "$P19C_RESTORATION_RESERVE" "$P19C_STAGE_SAFETY"; do
+    [[ "$d" =~ ^[0-9]+$ ]] || conflict "stage deadline parameter is not an integer: $d"
+  done
+  read -r exp rest < <(p19c_stage_deadline_calc "$P19C_STAGE_START_EPOCH" "$P19C_OUTER_TIMEOUT" "$P19C_RESTORATION_RESERVE" "$P19C_STAGE_SAFETY")
+  P19C_EXPERIMENT_DEADLINE_EPOCH="$exp"
+  P19C_RESTORATION_DEADLINE_EPOCH="$rest"
+  [ "$P19C_RESTORATION_DEADLINE_EPOCH" -gt "$P19C_EXPERIMENT_DEADLINE_EPOCH" ] \
+    || conflict "restoration deadline must exceed experiment deadline"
+}
+p19c_stage_write_identity_json() { # outfile stage [starting-composition-json]
+  local out="$1" stage="$2" comp="${3:-}" guest_sha manifest_sha contract_sha
+  guest_sha="$(sha256sum "$0" | awk '{print $1}')"
+  manifest_sha="$(sha256sum "$REF_MANIFEST" | awk '{print $1}')"
+  contract_sha="$(p19c_stage_contract_sha)"
+  python3 - "$out" "$stage" "$P19C_SOURCE_COMMIT" "$P19C_CONTRACT_ID" "$guest_sha" "$contract_sha" \
+    "$REF_MANIFEST" "$manifest_sha" "$(manifest_get reference.kernel.release)" "$(manifest_get reference.policy.sha256)" \
+    "$(manifest_get reference.repo.repomd.sha256)" "$(sha256sum "$RPM" | awk '{print $1}')" \
+    "$(sha256sum "$F12P19C_BASELINE_RPM" | awk '{print $1}')" "$F12P19C_EXPECTED_PP_SHA256" "$comp" <<'P19CID'
+import json, os, sys
+out, stage, source_commit, cid, guest_sha, contract_sha, manifest, manifest_sha, kernel, policy, repomd, new_sha, base_sha, pp_sha, comp = sys.argv[1:16]
+doc = {
+  "stage": int(stage),
+  "source_commit": source_commit,
+  "diagnostic_contract": {"id": cid, "guest_script_sha256": guest_sha, "contract_sha256": contract_sha},
+  "reference": {"manifest_sha256": manifest_sha, "kernel_release": kernel, "policy_sha256": policy, "repo_repomd_sha256": repomd},
+  "candidates": {"new_rpm_sha256": new_sha, "baseline_rpm_sha256": base_sha, "expected_pp_sha256": pp_sha},
+}
+if comp and os.path.isfile(comp):
+    with open(comp, encoding="utf-8") as fh:
+        doc["composition"] = {"starting_composition": json.load(fh)}
+with open(out, "w", encoding="utf-8") as fh:
+    json.dump(doc, fh, sort_keys=True, indent=2)
+    fh.write("\n")
+P19CID
+}
+p19c_stage_prepare_identities() {
+  [ -f "$REF_MANIFEST" ] || conflict "reference manifest missing"
+  [ -n "${F12P19C_EXPECTED_PP_SHA256:-}" ] || conflict "F12P19C_EXPECTED_PP_SHA256 missing"
+  [ -f "$RPM" ] || conflict "candidate RPM missing: $RPM"
+  [ -f "$F12P19C_BASELINE_RPM" ] || conflict "baseline RPM missing: $F12P19C_BASELINE_RPM"
+  [ "$(sha256sum "$RPM" | awk '{print $1}')" = "$R7_ARTIFACT_SHA256" ] || conflict "candidate RPM sha mismatch"
+  [ "$(sha256sum "$F12P19C_BASELINE_RPM" | awk '{print $1}')" = "$F12P19C_BASELINE_RPM_SHA256" ] || conflict "baseline RPM sha mismatch"
+  local missing; missing="$(manifest_require_keys $MANIFEST_KEYS)"
+  [ -z "$missing" ] || conflict "reference manifest incomplete:$missing"
+  p19c_stage_write_identity_json "$EVIDENCE_DIR/stage${P19C_STAGE}-identity.json" "$P19C_STAGE" ""
+}
+p19c_stage_write_starting_composition() { # stage rows-file policy-sha outfile
+  local stage="$1" rows="$2" psha="$3" out="$4"
+  python3 - "$stage" "$STATE_DIR" "$rows" "$psha" "$out" <<'P19CSTART'
+import hashlib, json, os, sys
+stage, state_dir, rows_file, psha, out = sys.argv[1:6]
+base = open(os.path.join(state_dir, "p19c-base.cil"), "rb").read()
+base_sha = hashlib.sha256(base).hexdigest()
+rows = [x.strip() for x in open(rows_file, encoding="utf-8") if x.strip()]
+cand = {}
+for line in open(os.path.join(state_dir, "p19c-candidates.tsv"), encoding="utf-8"):
+    parts = line.rstrip("\n").split("|", 5)
+    if len(parts) == 6:
+        cand[parts[0]] = parts[5]
+modules = [{"module": "docker_helper_diag_f12p19c_prospective", "cil_sha256": base_sha, "priority": 400}]
+for rid in rows:
+    if rid not in cand:
+        raise SystemExit(f"candidate row missing: {rid}")
+    mod = "docker_helper_diag_f12p19c_row_" + rid.lower().replace("-", "_")
+    csha = hashlib.sha256((cand[rid] + "\n").encode()).hexdigest()
+    modules.append({"module": mod, "cil_sha256": csha, "priority": 400})
+obj = {"rows": rows, "modules": modules, "policy_sha256": psha}
+with open(out, "w", encoding="utf-8") as fh:
+    json.dump(obj, fh, sort_keys=True, indent=2)
+    fh.write("\n")
+P19CSTART
+}
+p19c_stage_check_loaded_composition() { # stage rows-file tag
+  local stage="$1" rows="$2" tag="$3" id m mods=() expected=() missing=0 prio_missing=0
+  p19c_write_files
+  expected+=("$M19A_BASE")
+  while IFS= read -r id; do
+    [ -n "$id" ] || continue
+    expected+=("$(p19c_row_module "$id")")
+  done < "$rows"
+  semodule -l 2>/dev/null | LC_ALL=C sort > "$EVIDENCE_DIR/stage${stage}-${tag}-modules.txt"
+  { find /var/lib/selinux /etc/selinux -type d -path "*/modules/400/*" -printf '%f\n' 2>/dev/null || true; } \
+    | LC_ALL=C sort -u > "$EVIDENCE_DIR/stage${stage}-${tag}-priorities.txt"
+  for m in "${expected[@]}"; do
+    if ! awk -v m="$m" '$1 == m {found=1} END {exit(found ? 0 : 1)}' "$EVIDENCE_DIR/stage${stage}-${tag}-modules.txt"; then
+      missing=$((missing + 1)); printf 'missing module: %s\n' "$m" >> "$EVIDENCE_DIR/stage${stage}-${tag}-composition-check.txt"
+    fi
+    if ! grep -Fqx -- "$m" "$EVIDENCE_DIR/stage${stage}-${tag}-priorities.txt"; then
+      prio_missing=$((prio_missing + 1)); printf 'missing priority-400: %s\n' "$m" >> "$EVIDENCE_DIR/stage${stage}-${tag}-composition-check.txt"
+    fi
+  done
+  local loaded_count expected_count
+  loaded_count="$(awk '$1 ~ /^docker_helper_diag_f12p19c_/ {n++} END {print n+0}' "$EVIDENCE_DIR/stage${stage}-${tag}-modules.txt")"
+  expected_count="${#expected[@]}"
+  if [ "$missing" != 0 ] || [ "$prio_missing" != 0 ] || [ "$loaded_count" != "$expected_count" ]; then
+    conflict "stage $stage starting composition mismatch (missing=$missing prio_missing=$prio_missing loaded=$loaded_count expected=$expected_count)"
+  fi
+  printf 'modules=%s priorities=400 missing=0 extra=0\n' "$expected_count" > "$EVIDENCE_DIR/stage${stage}-${tag}-composition-check.txt"
+}
+p19c_stage_verify_starting_composition() { # stage rows-file
+  local stage="$1" rows="$2" comp="$EVIDENCE_DIR/stage${1}-starting-composition.json" script psha
+  p19c_stage_check_deadline "before-stage${stage}-starting-composition"
+  p19c_stage_check_loaded_composition "$stage" "$rows" starting
+  psha="$(policy_sha)"
+  p19c_stage_write_starting_composition "$stage" "$rows" "$psha" "$comp"
+  printf '%s\n' "$psha" > "$STATE_DIR/p19c-stage${stage}-starting-policy-sha"
+  p19c_stage_write_identity_json "$EVIDENCE_DIR/stage${stage}-current-composition.json" "$stage" "$comp"
+  script="$(p19c_checkpoint_script)"
+  python3 "$script" verify --stage "$stage" --checkpoint "$P19C_INPUT_CHECKPOINT_PATH" \
+    --expected-sha "$P19C_INPUT_CHECKPOINT_SHA" --input-evidence-dir "$P19C_INPUT_EVIDENCE_DIR" \
+    --chain-dir "$P19C_INPUT_EVIDENCE_DIR/p19c-checkpoint-chain" \
+    --current "$EVIDENCE_DIR/stage${stage}-current-composition.json" > "$EVIDENCE_DIR/stage${stage}-input-verification.txt" 2>&1 \
+    || { cat "$EVIDENCE_DIR/stage${stage}-input-verification.txt" >&2; conflict "stage $stage starting composition/input checkpoint verification failed"; }
+  P19C_STAGE_START_VERIFIED=1
+}
+p19c_stage_capture_retained_composition() { # stage rows-file
+  local stage="$1" rows="$2" psha
+  p19c_stage_check_deadline "before-stage${stage}-retained-composition"
+  p19c_stage_check_loaded_composition "$stage" "$rows" retained
+  psha="$(policy_sha)"
+  p19c_stage_write_starting_composition "$stage" "$rows" "$psha" "$EVIDENCE_DIR/stage${stage}-retained-composition.json"
+  printf '%s\n' "$psha" > "$STATE_DIR/p19c-w-kept-policy-sha"
+  printf '%s\n' "$psha" > "$EVIDENCE_DIR/w-kept-composition-policy.txt"
+}
+p19c_stage_verify_input_precheck() {
+  case "$P19C_STAGE" in 2|3) ;; *) return 0 ;; esac
+  local stage="$P19C_STAGE" prev=$((P19C_STAGE - 1))
+  local expected="${R7_F12P19C_INPUT_CHECKPOINT_SHA256:-}"
+  [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || conflict "input checkpoint sha256 missing/invalid for stage $stage"
+  local tar="${R7_F12P19C_INPUT_EVIDENCE_TAR:-/tmp/r7-diag/f12p19c-input-stage$prev.tar.gz}"
+  if [ ! -r "$tar" ] && [ -r "$STATE_DIR/p19c-input-stage$prev.tar.gz" ]; then tar="$STATE_DIR/p19c-input-stage$prev.tar.gz"; fi
+  [ -r "$tar" ] || conflict "input checkpoint evidence archive missing for stage $stage: $tar"
+  local base="$STATE_DIR/p19c-input-stage$prev" input_dir="$STATE_DIR/p19c-input-stage$prev/evidence"
+  rm -rf "$base"; mkdir -p "$input_dir"
+  tar --no-same-owner --no-same-permissions -xzf "$tar" -C "$input_dir" || conflict "input checkpoint archive extraction failed"
+  local all_cp=() cp_file
+  mapfile -t all_cp < <(find "$input_dir" -type f -name 'p19c-checkpoint-stage*.json' | sort)
+  [ "${#all_cp[@]}" = 1 ] || conflict "expected exactly one input checkpoint in archive; found ${#all_cp[@]}"
+  cp_file="${all_cp[0]}"
+  [ "$(basename "$cp_file")" = "p19c-checkpoint-stage${prev}.json" ] \
+    || conflict "input checkpoint stage filename mismatch: $(basename "$cp_file") != p19c-checkpoint-stage${prev}.json"
+  local script; script="$(p19c_checkpoint_script)"
+  python3 "$script" verify --stage "$stage" --checkpoint "$cp_file" --expected-sha "$expected" \
+    --input-evidence-dir "$input_dir" --chain-dir "$input_dir/p19c-checkpoint-chain" \
+    --current "$EVIDENCE_DIR/stage${stage}-identity.json" --skip-composition \
+    > "$EVIDENCE_DIR/stage${stage}-input-precheck.txt" 2>&1 \
+    || { cat "$EVIDENCE_DIR/stage${stage}-input-precheck.txt" >&2; conflict "input checkpoint precheck rejected (stage $stage)"; }
+  P19C_INPUT_CHECKPOINT_PATH="$cp_file"
+  P19C_INPUT_EVIDENCE_DIR="$input_dir"
+  P19C_INPUT_CHECKPOINT_SHA="$expected"
+  P19C_INPUT_STAGE="$prev"
+}
+p19c_stage_apply_checkpoint_state() {
+  case "$P19C_STAGE" in 2|3) ;; *) return 0 ;; esac
+  python3 - "$P19C_STAGE" "$P19C_INPUT_CHECKPOINT_PATH" "$P19C_INPUT_EVIDENCE_DIR" "$EVIDENCE_DIR" "$STATE_DIR" <<'P19CAPPLY'
+import json, os, shutil, sys
+stage, cp_path, input_dir, evidence_dir, state_dir = sys.argv[1:6]
+stage = int(stage)
+doc = json.load(open(cp_path, encoding="utf-8"))
+state = doc["state"]
+def write_state(name, value):
+    with open(os.path.join(state_dir, name), "w", encoding="utf-8") as fh:
+        fh.write(str(value).rstrip("\n") + "\n")
+write_state("policy-sha-base", state["policy_sha_base"])
+write_state("p19c-b-prospective-policy-sha", state["p19c_b_prospective_policy_sha"])
+write_state("p19c-c-prospective-policy-sha", state["p19c_c_prospective_policy_sha"])
+write_state("p19c-candidate-binary-sha256", state["candidate_binary_sha256"])
+if stage == 3:
+    kept = [x.strip() for x in state["kept_rows"].splitlines() if x.strip()]
+    write_state("p19c-kept.txt", "\n".join(kept))
+    write_state("p19c-w-kept-policy-sha", state["w_kept_policy_sha256"])
+required = ["c-status.txt", "c-added-rows.txt"]
+if stage == 3:
+    required += ["w-status.txt", "w-kept-rows.txt", "w-removable-rows.txt", "w-conditional-rows.txt",
+                 "stage2-retained-composition.json"]
+for name in required:
+    src = os.path.join(input_dir, name)
+    if not os.path.isfile(src):
+        raise SystemExit(f"required prior-stage evidence missing: {name}")
+    shutil.copy2(src, os.path.join(evidence_dir, name))
+chain_dir = os.path.join(evidence_dir, "p19c-checkpoint-chain")
+os.makedirs(chain_dir, exist_ok=True)
+if stage == 2:
+    shutil.copy2(cp_path, os.path.join(chain_dir, "stage1.json"))
+else:
+    prev_chain = os.path.join(input_dir, "p19c-checkpoint-chain", "stage1.json")
+    if not os.path.isfile(prev_chain):
+        raise SystemExit("prior-stage chain checkpoint missing: stage1.json")
+    shutil.copy2(prev_chain, os.path.join(chain_dir, "stage1.json"))
+    shutil.copy2(cp_path, os.path.join(chain_dir, "stage2.json"))
+P19CAPPLY
+}
+p19c_stage_verify_installed_candidate() {
+  local expected actual base current
+  expected="$(cat "$STATE_DIR/p19c-candidate-binary-sha256" 2>/dev/null || true)"
+  actual="$(sha256sum /usr/bin/docker-helper 2>/dev/null | awk '{print $1}')"
+  [ -n "$expected" ] && [ "$expected" = "$actual" ] \
+    || conflict "stage $P19C_STAGE installed candidate binary sha mismatch (expected=$expected actual=$actual)"
+  base="$(cat "$STATE_DIR/policy-sha-base" 2>/dev/null || true)"
+  current="$(policy_sha)"
+  [ -n "$base" ] && [ "$base" = "$current" ] \
+    || conflict "stage $P19C_STAGE starting pure-policy sha mismatch (expected=$base actual=$current)"
+  p19c_verify_wrapper_identity "stage${P19C_STAGE}-setup"
+  {
+    echo "candidate_binary_sha256=$actual"
+    echo "pure_policy_sha256=$current"
+    echo "enforcing=$(getenforce 2>/dev/null || true)"
+  } > "$EVIDENCE_DIR/stage${P19C_STAGE}-installed-candidate-check.txt"
+}
+p19c_stage_setup() {
+  p19c_stage_validate_selection
+  p19c_stage_prepare_identities
+  if [ "$P19C_STAGE" = 1 ]; then
+    P19C_STAGE_ACTIVE=1
+    p19c_stage_check_deadline "before-stage1-phases"
+    return 0
+  fi
+  p19c_stage_verify_input_precheck
+  p19c_stage_apply_checkpoint_state
+  P19C_STAGE_ACTIVE=1
+  p19c_stage_check_deadline "before-stage${P19C_STAGE}-candidate-install"
+  p19c_install_candidate new "$RPM" "$R7_ARTIFACT_SHA256"
+  p19c_stage_verify_installed_candidate
+}
+p19c_ev_safe() { { grep -a "^$1=" "$EVIDENCE_DIR/expectations.txt" 2>/dev/null || true; } | tail -1 | cut -d= -f2-; }
+p19c_mis_line() { { grep -a "^$1:" "$MISMATCH_FILE" 2>/dev/null || true; } | tail -1; }
+p19c_mis_result() {
+  local line; line="$(p19c_mis_line "$1")"
+  if [ -z "$line" ]; then printf 'MISSING\n'; return 0; fi
+  awk '{print $NF}' <<< "$line"
+}
+p19c_mis_count() { { grep -ac ' MISMATCH' "$MISMATCH_FILE" 2>/dev/null || true; } | head -1; }
+p19c_conflict_count() { if [ -f "$EVIDENCE_DIR/conflicts.txt" ]; then grep -ac . "$EVIDENCE_DIR/conflicts.txt" 2>/dev/null || true; else printf '0\n'; fi; }
+p19c_arm_rc_safe() { sed 's/^rc=//' "$EVIDENCE_DIR/$1.rc" 2>/dev/null || echo missing; }
+p19c_stage_write_aux_tsv() { # outfile
+  local out="$1" pair module fn sha
+  : > "$out"
+  for pair in "M_CAP:mcap_cil" "CARRIER:carrier_cil" "V_MIN:vmin_cil" "M_KC:kc_cil" "M_KS:ks_cil" \
+              "M_KV:kv_cil" "M_KSP:ksp_cil" "M_FORK:fork_cil" "M_SELFCH:selfch_cil" "M_W7:w7_cil" \
+              "M_NULL:null_cil" "M_SNAPTYPE:snaptype_cil" "M_SNAPBK:snapbk_cil" "M_SNAPMGR:snapmgr_cil" \
+              "M_SNAPCONT:snapcont_cil" "M_SNAPEXEC:snapexec_cil" "M_WLOBS:wlobs_cil" "M_MINREAD:minread_cil"; do
+    module="${pair%%:*}"; fn="${pair##*:}"
+    if [ -z "${!module:-}" ]; then continue; fi
+    sha="$(printf '%s\n' "$("$fn")" | sha256sum | awk '{print $1}')"
+    printf 'r3\t%s\t%s\t%s\t400\n' "${!module}" "${!module}" "$sha" >> "$out"
+  done
+  p18_write_full12 "$STATE_DIR/full12.cil"
+  sha="$(sha256sum "$STATE_DIR/full12.cil" | awk '{print $1}')"
+  printf 'net12\t%s\t%s\t%s\t400\n' "$M_WLNET" "$M_WLNET" "$sha" >> "$out"
+}
+p19c_stage_write_composition_metadata() { # stage outfile retained-json
+  local stage="$1" out="$2" retained="${3:-}" aux="$STATE_DIR/stage${P19C_STAGE}-aux.tsv"
+  local full_policy a_policy
+  p19c_write_files
+  p19c_stage_write_aux_tsv "$aux"
+  full_policy="$(cat "$STATE_DIR/p19c-c-prospective-policy-sha" 2>/dev/null || true)"
+  if [ -z "$full_policy" ]; then full_policy="$(cat "$STATE_DIR/p19c-b-prospective-policy-sha" 2>/dev/null || true)"; fi
+  a_policy="$(p19c_ev_safe a.composition-policy-sha)"
+  python3 - "$stage" "$STATE_DIR" "$out" "$aux" "$full_policy" "$a_policy" \
+    "$retained" "${P19C_PROMOTION_IDS[*]}" <<'P19CCOMP'
+import hashlib, json, os, sys
+stage, state_dir, out, aux_file, full_policy, a_policy, retained_file, promotion_s = sys.argv[1:9]
+stage = int(stage)
+base_path = os.path.join(state_dir, "p19c-base.cil")
+base_bytes = open(base_path, "rb").read()
+base_sha = hashlib.sha256(base_bytes).hexdigest()
+cand = {}
+for line in open(os.path.join(state_dir, "p19c-candidates.tsv"), encoding="utf-8"):
+    parts = line.rstrip("\n").split("|", 5)
+    if len(parts) == 6:
+        rid, subj, tgt, cls, perm, cil = parts
+        csha = hashlib.sha256((cil + "\n").encode()).hexdigest()
+        mod = "docker_helper_diag_f12p19c_row_" + rid.lower().replace("-", "_")
+        cand[rid] = {"name": f"p19c_row_{rid}", "module": mod, "kind": "p19c_candidate",
+                     "sha256": csha, "priority": 400}
+base_entry = {"name": "p19c_base", "module": "docker_helper_diag_f12p19c_prospective",
+              "kind": "p19c_base", "sha256": base_sha, "priority": 400}
+aux_entries = []
+accepted_r3 = []
+for line in open(aux_file, encoding="utf-8"):
+    parts = line.rstrip("\n").split("\t")
+    if len(parts) != 5:
+        continue
+    kind, name, mod, sha, prio = parts
+    entry = {"name": name, "module": mod, "kind": kind, "sha256": sha, "priority": int(prio)}
+    aux_entries.append(entry)
+    if kind in ("r3", "net12"):
+        accepted_r3.append({"module": mod, "cil_sha256": sha, "priority": int(prio)})
+promotion = promotion_s.split()
+p19c_comp = [{"module": base_entry["module"], "cil_sha256": base_sha, "priority": 400}]
+for rid in promotion:
+    if rid not in cand:
+        raise SystemExit(f"promotion candidate missing while building composition metadata: {rid}")
+    p19c_comp.append({"module": cand[rid]["module"], "cil_sha256": cand[rid]["sha256"], "priority": 400})
+cil_inventory = [base_entry] + [cand[k] for k in sorted(cand)] + aux_entries
+prio_map = {}
+for e in p19c_comp + accepted_r3:
+    prio_map[e["module"]] = e["priority"]
+module_priorities = [{"module": k, "priority": prio_map[k]} for k in sorted(prio_map)]
+dig = {"p19c_full_policy_sha256": full_policy or "missing"}
+if a_policy:
+    dig["accepted_r3_policy_sha256"] = a_policy
+comp = {
+    "p19c_base_sha256": base_sha,
+    "p19c_candidates_sha256": hashlib.sha256(open(os.path.join(state_dir, "p19c-candidates.tsv"), "rb").read()).hexdigest(),
+    "full12_sha256": hashlib.sha256(open(os.path.join(state_dir, "full12.cil"), "rb").read()).hexdigest(),
+    "cil_inventory": cil_inventory,
+    "module_priorities": module_priorities,
+    "p19c_composition": p19c_comp,
+    "accepted_r3_composition": accepted_r3,
+    "composition_digests": dig,
+}
+if retained_file and os.path.isfile(retained_file):
+    ret = json.load(open(retained_file, encoding="utf-8"))
+    comp["retained_composition"] = ret
+    if ret.get("policy_sha256"):
+        dig["retained_policy_sha256"] = ret["policy_sha256"]
+with open(out, "w", encoding="utf-8") as fh:
+    json.dump(comp, fh, sort_keys=True, indent=2)
+    fh.write("\n")
+P19CCOMP
+}
+p19c_stage_assert_init() {
+  : > "$STATE_DIR/stage${P19C_STAGE}-assertions.tsv"
+}
+p19c_stage_assert_record() { # name result value
+  local v; v="$(printf '%s' "${3:-missing}" | tr '\n\t' '  ' | cut -c1-300)"
+  [ -n "$v" ] || v="missing"
+  printf '%s\t%s\t%s\n' "$1" "$2" "$v" >> "$STATE_DIR/stage${P19C_STAGE}-assertions.tsv"
+}
+p19c_stage_assert_eq() { # name expected actual
+  if [ "$2" = "$3" ]; then p19c_stage_assert_record "$1" PASS "${3:-missing}"; else p19c_stage_assert_record "$1" FAIL "${3:-missing}"; fi
+}
+p19c_stage_eval_assertions() {
+  local stage="$P19C_STAGE" a_rc b_rc c_rc val cls sha_b sha_c
+  p19c_stage_assert_init
+  if [ "$stage" = 1 ]; then
+    if [[ "$P19C_SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]] && [ "$P19C_CONTRACT_ID" = 'r7-f12p19c-staged-v1' ]; then
+      p19c_stage_assert_record source.identity PASS "${P19C_SOURCE_COMMIT:0:12}:$P19C_CONTRACT_ID"
+    else
+      p19c_stage_assert_record source.identity FAIL "${P19C_SOURCE_COMMIT:-missing}"
+    fi
+    if [ -f "$EVIDENCE_DIR/refpreflight-summary.txt" ] && [ "$(uname -r)" = "$P18_KERNEL" ] \
+       && [ "$(getenforce 2>/dev/null || true)" = Enforcing ]; then
+      p19c_stage_assert_record p0.reference_identity PASS "$(uname -r)"
+    else
+      p19c_stage_assert_record p0.reference_identity FAIL "$(uname -r 2>/dev/null || echo unknown)"
+    fi
+    val="$(p19c_ev_safe p0.pure-store-workload-type)"
+    p19c_stage_assert_eq p0.pure_store_workload_type_absent absent "${val:-missing}"
+    val="$(p19c_ev_safe p0.pure-store-workload-socket-rows)"
+    if [ "$val" = type-absent ] && [ "$(p19c_mis_result p0.pure-store-no-workload-socket-authority)" = MATCH ]; then
+      p19c_stage_assert_record p0.pure_store_no_workload_socket_authority PASS type-absent
+    else
+      p19c_stage_assert_record p0.pure_store_no_workload_socket_authority FAIL "${val:-missing}"
+    fi
+    val="$(p19c_ev_safe p0.pure-store-workload-forbidden-socket-rows)"
+    if [ "$val" = type-absent ] && [ "$(p19c_mis_result p0.pure-store-no-forbidden-socket-authority)" = MATCH ]; then
+      p19c_stage_assert_record p0.pure_store_no_forbidden_socket_authority PASS type-absent
+    else
+      p19c_stage_assert_record p0.pure_store_no_forbidden_socket_authority FAIL "${val:-missing}"
+    fi
+    p19c_stage_assert_eq p0.policy_sha_base "$P18_POLICY_SHA" "$(cat "$STATE_DIR/policy-sha-base" 2>/dev/null || true)"
+    p19c_stage_assert_eq a.composition_policy_sha 'f1f9a28e3d5fa91f566602e791f700c75e9266ded2cb31c821ec7e7501e4b8a3' "$(p19c_ev_safe a.composition-policy-sha)"
+    p19c_stage_assert_eq a.canonical_build_rc 0 "$(p19c_arm_rc_safe a-canonical)"
+    p19c_stage_assert_eq a.canonical_image_verified yes "$(p19c_ev_safe a.image-verified)"
+    val="$(sed -n 's/^config-user=//p' "$EVIDENCE_DIR/a-canonical-img-verify.txt" 2>/dev/null | head -1 | cut -d' ' -f1)"
+    p19c_stage_assert_eq a.canonical_image_user 65534:65534 "$val"
+    sha_b="$(cat "$STATE_DIR/p19c-b-prospective-policy-sha" 2>/dev/null || true)"
+    p19c_stage_assert_eq b.prospective_policy_sha true "$( [[ "$sha_b" =~ ^[0-9a-f]{64}$ ]] && echo true || echo false )"
+    b_rc="$(p19c_arm_rc_safe b-prospective)"
+    val="$(sed -n 's/^classification=//p' "$EVIDENCE_DIR/b-prospective-procstat-classification.txt" 2>/dev/null | head -1)"
+    if [ "$b_rc" != 0 ] && [ "$val" = fatal-c11-reproduced ] \
+       && grep -aqF '#6 DONE' "$EVIDENCE_DIR/b-prospective.raw" 2>/dev/null \
+       && grep -aqF 'Internal: open /proc/stat: permission denied' "$EVIDENCE_DIR/b-prospective.raw" 2>/dev/null; then
+      p19c_stage_assert_record b.c11_negative_control_reproduced PASS "$val"
+    else
+      p19c_stage_assert_record b.c11_negative_control_reproduced FAIL "${val:-missing}"
+    fi
+    p19c_stage_assert_eq c.corrected_build_rc 0 "$(p19c_arm_rc_safe c-corrected)"
+    p19c_stage_assert_eq c.corrected_image_verified yes "$(p19c_ev_safe c.image-verified)"
+    sha_c="$(cat "$STATE_DIR/p19c-c-prospective-policy-sha" 2>/dev/null || true)"
+    if [ -n "$sha_b" ] && [ "$sha_b" = "$sha_c" ] \
+       && cmp -s "$EVIDENCE_DIR/b-prospective-loaded-allow.txt" "$EVIDENCE_DIR/c-prospective-loaded-allow.txt"; then
+      p19c_stage_assert_record c.prospective_policy_sha_matches_b PASS "$sha_c"
+    else
+      p19c_stage_assert_record c.prospective_policy_sha_matches_b FAIL "${sha_c:-missing}"
+    fi
+    if ! grep -aqF 'open /proc/stat: permission denied' "$EVIDENCE_DIR/c-corrected.raw" 2>/dev/null \
+       && [ "$(p19c_mis_result c.no-procstat-fatal)" = MATCH ]; then
+      p19c_stage_assert_record c.c11_absent_on_corrected PASS absent
+    else
+      p19c_stage_assert_record c.c11_absent_on_corrected FAIL present
+    fi
+    c_rc="$(p19c_arm_rc_safe c-fail-control)"
+    if [ "$c_rc" != 0 ] && grep -aqF 'F12P19C-FAIL-BEGIN' "$EVIDENCE_DIR/c-fail-control.raw" 2>/dev/null \
+       && ! grep -aqF '^Loaded image:' "$EVIDENCE_DIR/c-fail-control.raw" 2>/dev/null; then
+      p19c_stage_assert_record c.failure_control_reproduced PASS "$c_rc"
+    else
+      p19c_stage_assert_record c.failure_control_reproduced FAIL "${c_rc:-missing}"
+    fi
+    val="$(p19c_mis_count)"; [ "$val" = 0 ] && cls=PASS || cls=FAIL
+    p19c_stage_assert_record stage.no_mismatch "$cls" "$val"
+    val="$(p19c_conflict_count)"; [ "$val" = 0 ] && cls=PASS || cls=FAIL
+    p19c_stage_assert_record stage.no_conflicts "$cls" "$val"
+  elif [ "$stage" = 2 ]; then
+    if grep -aq 'P19C-CHECKPOINT-VERIFIED stage=2' "$EVIDENCE_DIR/stage2-input-precheck.txt" 2>/dev/null; then
+      p19c_stage_assert_record input_checkpoint_verified PASS "${P19C_INPUT_CHECKPOINT_SHA}"
+    else
+      p19c_stage_assert_record input_checkpoint_verified FAIL missing
+    fi
+    if grep -aq 'P19C-CHECKPOINT-VERIFIED stage=2' "$EVIDENCE_DIR/stage2-input-verification.txt" 2>/dev/null; then
+      p19c_stage_assert_record w.starting_composition_verified PASS "$(cat "$STATE_DIR/p19c-stage2-starting-policy-sha" 2>/dev/null || echo missing)"
+    else
+      p19c_stage_assert_record w.starting_composition_verified FAIL missing
+    fi
+    p19c_stage_assert_eq w.full_build_rc 0 "$(p19c_arm_rc_safe w-full)"
+    local ledger_rows ledger_unique arm_files
+    ledger_rows="$(grep -ac . "$EVIDENCE_DIR/w-withdrawal-ledger.tsv" 2>/dev/null || true)"
+    ledger_unique="$(cut -f1 "$EVIDENCE_DIR/w-withdrawal-ledger.tsv" 2>/dev/null | sort -u | grep -ac . || true)"
+    if [ "$ledger_rows" = 21 ] && [ "$ledger_unique" = 21 ] \
+       && cmp -s <(cut -f1 "$EVIDENCE_DIR/w-withdrawal-ledger.tsv" 2>/dev/null | sort) <(LC_ALL=C sort "$STATE_DIR/p19c-promotion-candidates.txt"); then
+      p19c_stage_assert_record w.full_withdrawal_ledger_complete PASS "rows=21 unique=21"
+    else
+      p19c_stage_assert_record w.full_withdrawal_ledger_complete FAIL "rows=$ledger_rows unique=$ledger_unique"
+    fi
+    arm_files=0
+    while IFS= read -r val; do
+      [ -n "$val" ] || continue
+      [ -f "$EVIDENCE_DIR/w-$val.rc" ] && arm_files=$((arm_files + 1))
+    done < "$STATE_DIR/p19c-promotion-candidates.txt"
+    if [ "$arm_files" = 21 ] && [ "$ledger_rows" = 21 ]; then
+      p19c_stage_assert_record w.individual_withdrawal_transitions PASS "individual_arms=21"
+    else
+      p19c_stage_assert_record w.individual_withdrawal_transitions FAIL "individual_arms=$arm_files"
+    fi
+    val="$(cat "$STATE_DIR/p19c-w-kept-policy-sha" 2>/dev/null || true)"
+    p19c_stage_assert_eq w.kept_composition_policy_sha true "$( [[ "$val" =~ ^[0-9a-f]{64}$ ]] && echo true || echo false )"
+    p19c_stage_assert_eq w.kept_build_rc 0 "$(p19c_arm_rc_safe w-kept)"
+    p19c_stage_assert_eq w.status_success success "$(sed -n 's/^state-w-status=//p' "$EVIDENCE_DIR/w-status.txt" 2>/dev/null | head -1)"
+    val="$(p19c_mis_count)"; [ "$val" = 0 ] && cls=PASS || cls=FAIL
+    p19c_stage_assert_record stage.no_mismatch "$cls" "$val"
+    val="$(p19c_conflict_count)"; [ "$val" = 0 ] && cls=PASS || cls=FAIL
+    p19c_stage_assert_record stage.no_conflicts "$cls" "$val"
+  else
+    if grep -aq 'P19C-CHECKPOINT-VERIFIED stage=3' "$EVIDENCE_DIR/stage3-input-precheck.txt" 2>/dev/null; then
+      p19c_stage_assert_record input_checkpoint_verified PASS "${P19C_INPUT_CHECKPOINT_SHA}"
+    else
+      p19c_stage_assert_record input_checkpoint_verified FAIL missing
+    fi
+    if grep -aq 'P19C-CHECKPOINT-VERIFIED stage=3' "$EVIDENCE_DIR/stage3-input-verification.txt" 2>/dev/null; then
+      p19c_stage_assert_record v.kept_composition_reconstructed PASS "$(cat "$STATE_DIR/p19c-stage3-starting-policy-sha" 2>/dev/null || echo missing)"
+    else
+      p19c_stage_assert_record v.kept_composition_reconstructed FAIL missing
+    fi
+    p19c_stage_assert_eq v.canonical_build_rc 0 "$(p19c_arm_rc_safe v-final-canon)"
+    p19c_stage_assert_eq v.execprobe_build_rc 0 "$(p19c_arm_rc_safe v-execprobe)"
+    p19c_stage_assert_eq v.observer_build_rc 0 "$(p19c_arm_rc_safe v-observer)"
+    if ! p18_module_listed "$M_WLOBS" && [ "$(p19c_mis_result v.observer-removal-policy-sha)" = MATCH ] \
+       && [ "$(p19c_mis_result v.no-wlbs-after-observer-removal)" = MATCH ]; then
+      p19c_stage_assert_record v.observer_removed_restored PASS restored
+    else
+      p19c_stage_assert_record v.observer_removed_restored FAIL not-restored
+    fi
+    p19c_stage_assert_eq z.deny_again_gate_ctx ctx "$(p19c_ev_safe z.deny-again-gate)"
+    if grep -aq '^state-z-status=success' "$EVIDENCE_DIR/z-status.txt" 2>/dev/null \
+       && [ "$(p19c_mis_result z.policy-restored-to-base)" = MATCH ] \
+       && [ "$(p19c_mis_result z.two-product-modules)" = MATCH ] \
+       && [ "$(p19c_mis_result z.no-diagnostic-modules)" = MATCH ] \
+       && [ "$(p19c_mis_result z.fifo-constraint-canonical)" = MATCH ]; then
+      p19c_stage_assert_record z.pure_policy_restored PASS "$(cat "$STATE_DIR/policy-sha-base" 2>/dev/null || echo missing)"
+    else
+      p19c_stage_assert_record z.pure_policy_restored FAIL missing
+    fi
+    val="$(p19c_mis_count)"; [ "$val" = 0 ] && cls=PASS || cls=FAIL
+    p19c_stage_assert_record stage.no_mismatch "$cls" "$val"
+    val="$(p19c_conflict_count)"; [ "$val" = 0 ] && cls=PASS || cls=FAIL
+    p19c_stage_assert_record stage.no_conflicts "$cls" "$val"
+  fi
+  local assessment="$EVIDENCE_DIR/stage${stage}-assessment.txt"
+  {
+    printf 'stage=%s\n' "$stage"
+    printf 'name\tresult\tvalue\n'
+    cat "$STATE_DIR/stage${stage}-assertions.tsv"
+  } > "$assessment"
+}
+p19c_stage_restore_verify() { # reason
+  local reason="${1:-stage-restore}" rc=0 m mods=() diag=() policy modules_sha count enforcing residue residue_ok=1 product_ok=1 constraint_ok=0 deadline_ok=1 policy_ok=0 modules_ok=0 enforcing_ok=0 now status
+  if [ -f "$P19C_DONTAUDIT_FLAG" ]; then
+    semodule -B > "$EVIDENCE_DIR/stage${P19C_STAGE}-restoration-B.log" 2>&1 || rc=1
+    if [ "$rc" = 0 ]; then rm -f "$P19C_DONTAUDIT_FLAG"; fi
+  fi
+  while IFS= read -r m; do [ -n "$m" ] && mods+=("$m"); done < <(semodule -l 2>/dev/null | awk '$1 ~ /^docker_helper_diag_f12p19c_/ {print $1}' | LC_ALL=C sort -u)
+  if [ "${#mods[@]}" -gt 0 ]; then
+    semodule -r "${mods[@]}" > "$EVIDENCE_DIR/stage${P19C_STAGE}-restoration-remove-p19c.log" 2>&1 || {
+      for m in "${mods[@]}"; do
+        if p18_module_listed "$m"; then semodule -r "$m" >> "$EVIDENCE_DIR/stage${P19C_STAGE}-restoration-remove-p19c.log" 2>&1 || rc=1; fi
+      done
+    }
+  fi
+  for m in "$M_WLNET" "$M_SNAPCONT" "$M_SNAPEXEC" "$M_WLOBS" "$M_MINREAD" "$M_SNAPMGR" "$M_SNAPBK" "$M_SNAPTYPE" \
+           "$M_NULL" "$M_W7" "$M_SELFCH" "$M_FORK" "$M_KSP" "$M_KV" "$M_KS" "$M_KC" "$V_MIN" "$CARRIER" "$M_CAP"; do
+    if p18_module_listed "$m"; then diag+=("$m"); fi
+  done
+  if [ "${#diag[@]}" -gt 0 ]; then
+    semodule -r "${diag[@]}" > "$EVIDENCE_DIR/stage${P19C_STAGE}-restoration-remove-diag.log" 2>&1 || {
+      for m in "${diag[@]}"; do
+        if p18_module_listed "$m"; then semodule -r "$m" >> "$EVIDENCE_DIR/stage${P19C_STAGE}-restoration-remove-diag.log" 2>&1 || rc=1; fi
+      done
+    }
+  fi
+  if ! semodule -l 2>/dev/null | awk -v m="$CONSTRAINT_MODULE" '$1 == m {found=1} END {exit(found ? 0 : 1)}'; then
+    semodule -X 400 -i "$CONSTRAINT_CIL" > "$EVIDENCE_DIR/stage${P19C_STAGE}-restoration-constraint.log" 2>&1 || rc=1
+  fi
+  semodule -B > "$EVIDENCE_DIR/stage${P19C_STAGE}-restoration-semodule-B.log" 2>&1 || rc=1
+  local modf="$STATE_DIR/stage${P19C_STAGE}-restoration-modules.txt"
+  if semodule -l 2>/dev/null | LC_ALL=C sort > "$modf"; then :; else rc=1; : > "$modf"; fi
+  policy="$(policy_sha 2>/dev/null || echo missing)"
+  modules_sha="$(sha256sum "$modf" 2>/dev/null | awk '{print $1}')"
+  count="$(wc -l < "$modf" 2>/dev/null | tr -d ' ')"
+  enforcing="$(getenforce 2>/dev/null || true)"
+  residue="$(diag_modules_present 2>/dev/null || true)"
+  if [ -z "$residue" ]; then residue=none; residue_ok=1; else residue_ok=0; fi
+  if awk -v a='docker_helper' -v b="$CONSTRAINT_MODULE" '$1 == a {x=1} $1 == b {y=1} END {exit((x && y) ? 0 : 1)}' "$modf"; then product_ok=1; else product_ok=0; fi
+  if { seinfo --constrain fifo_file "$POLICYPATH" 2>/dev/null || true; } | sed 's/^[[:space:]]*//' \
+      | { grep -Fx "$CONSTRAINT_STATEMENT" || true; } | grep -aq .; then constraint_ok=1; fi
+  if [ "$policy" = "$P18_POLICY_SHA" ]; then policy_ok=1; fi
+  if [ "$product_ok" = 1 ] && [ "$count" -gt 0 ]; then modules_ok=1; fi
+  if [ "$enforcing" = Enforcing ]; then enforcing_ok=1; fi
+  printf -v now '%(%s)T' -1
+  if [ "$now" -ge "$P19C_RESTORATION_DEADLINE_EPOCH" ]; then deadline_ok=0; fi
+  status="$(p19c_stage_restoration_classify "$rc" "$policy_ok" "$modules_ok" "$residue_ok" "$enforcing_ok" "$constraint_ok" "$deadline_ok")"
+  python3 - "$EVIDENCE_DIR/stage${P19C_STAGE}-restoration.json" "$status" "$reason" "$policy" "$modules_sha" \
+    "$count" "$enforcing" "$residue" "$constraint_ok" "$deadline_ok" "$rc" "$product_ok" <<'P19CREST'
+import json, sys
+out, status, reason, policy, modules_sha, count, enforcing, residue, constraint_ok, deadline_ok, rc, product_ok = sys.argv[1:13]
+doc = {
+  "status": status, "reason": reason,
+  "policy_sha256": policy, "modules_sha256": modules_sha,
+  "modules_count": int(count) if count.isdigit() else 0,
+  "enforcing": enforcing, "diagnostic_residue": residue,
+  "constraint_canonical": bool(int(constraint_ok)), "deadline_ok": bool(int(deadline_ok)),
+  "cleanup_rc": int(rc), "product_modules_present": bool(int(product_ok)),
+  "restoration_deadline_epoch": int(sys.argv[13]) if len(sys.argv) > 13 else 0,
+}
+with open(out, "w", encoding="utf-8") as fh:
+    json.dump(doc, fh, sort_keys=True, indent=2)
+    fh.write("\n")
+P19CREST
+  printf 'R7-F12P19C-STAGE%s-RESTORATION=%s (reason=%s; policy_sha=%s; modules_count=%s; enforcing=%s; residue=%s; constraint=%s; deadline_ok=%s; cleanup_rc=%s)\n' \
+    "$P19C_STAGE" "$status" "$reason" "$policy" "$count" "$enforcing" "$residue" "$constraint_ok" "$deadline_ok" "$rc"
+  [ "$status" = VERIFIED ]
+}
+p19c_stage_write_metadata_and_checkpoint() {
+  local stage="$P19C_STAGE" assessment="$EVIDENCE_DIR/stage${P19C_STAGE}-assessment.txt"
+  local comp_json="$EVIDENCE_DIR/stage${stage}-composition.json"
+  local retained=""
+  case "$stage" in 2|3) retained="$EVIDENCE_DIR/stage2-retained-composition.json" ;; esac
+  p19c_stage_write_composition_metadata "$stage" "$comp_json" "$retained"
+  local script; script="$(p19c_checkpoint_script)"
+  local meta="$STATE_DIR/stage${stage}-checkpoint-metadata.json"
+  python3 - "$stage" "$EVIDENCE_DIR" "$STATE_DIR" "$comp_json" "$assessment" "$P19C_INPUT_CHECKPOINT_PATH" "$P19C_INPUT_CHECKPOINT_SHA" "$meta" <<'P19CMETA'
+import json, os, re, sys
+stage, ev, state_dir, comp_path, assessment, input_cp, input_sha, out = sys.argv[1:9]
+stage = int(stage)
+identity = json.load(open(os.path.join(ev, f"stage{stage}-identity.json"), encoding="utf-8"))
+comp = json.load(open(comp_path, encoding="utf-8"))
+rest_path = os.path.join(ev, f"stage{stage}-restoration.json")
+if os.path.isfile(rest_path):
+    restoration = json.load(open(rest_path, encoding="utf-8"))
+else:
+    restoration = {"status": "UNRESOLVED", "reason": "restoration-evidence-missing", "deadline_ok": False}
+assertions = {}
+for line in open(os.path.join(state_dir, f"stage{stage}-assertions.tsv"), encoding="utf-8"):
+    parts = line.rstrip("\n").split("\t")
+    if len(parts) == 3:
+        assertions[parts[0]] = {"result": parts[1], "value": parts[2] or "missing",
+                                "evidence": os.path.basename(assessment)}
+def read_file(path, default=""):
+    try:
+        return open(path, encoding="utf-8").read().strip()
+    except Exception:
+        return default
+def state_key_file(name, default=""):
+    return read_file(os.path.join(state_dir, name), default)
+def ev_file(name, default=""):
+    return read_file(os.path.join(ev, name), default)
+state = {}
+state["policy_sha_base"] = state_key_file("policy-sha-base")
+state["p19c_b_prospective_policy_sha"] = state_key_file("p19c-b-prospective-policy-sha")
+state["p19c_c_prospective_policy_sha"] = state_key_file("p19c-c-prospective-policy-sha")
+state["candidate_binary_sha256"] = ev_file("p19c-installed-binary-new.sha256")
+if stage == 1:
+    state["baseline_rpm_sha256"] = state_key_file("p19c-baseline-rpm-sha256",
+        os.environ.get("F12P19C_BASELINE_RPM_SHA256", ""))
+    state["baseline_binary_sha256"] = state_key_file("p19c-baseline-binary-sha256",
+        ev_file("p19c-installed-binary-baseline.sha256"))
+else:
+    state["kept_rows"] = "\n".join(x.strip() for x in state_key_file("p19c-kept.txt").splitlines() if x.strip())
+    state["w_kept_policy_sha256"] = state_key_file("p19c-w-kept-policy-sha")
+    wstatus = ev_file("w-status.txt")
+    m = re.search(r"^state-w-status=(.+)$", wstatus, re.M)
+    state["w_status"] = m.group(1) if m else wstatus
+    cstatus = ev_file("c-status.txt")
+    m = re.search(r"^state-c-status=(.+)$", cstatus, re.M)
+    state["c_status"] = m.group(1) if m else cstatus
+if stage == 3:
+    try:
+        state["final_policy_sha"] = open("/sys/fs/selinux/policy", "rb").read() and ""
+    except Exception:
+        state["final_policy_sha"] = ""
+    # filled by caller via environment after restoration
+    state["final_policy_sha"] = os.environ.get("P19C_FINAL_POLICY_SHA", state["final_policy_sha"])
+lineage = []
+if stage == 1:
+    ic = {"stage": 0, "sha256": "none", "path": "none"}
+else:
+    prev = stage - 1
+    ic = {"stage": prev, "sha256": input_sha, "path": f"p19c-checkpoint-stage{prev}.json"}
+    if stage == 2:
+        lineage = [{"stage": 1, "sha256": input_sha}]
+    else:
+        prev_doc = json.load(open(input_cp, encoding="utf-8"))
+        lineage = list(prev_doc.get("lineage", [])) + [{"stage": 2, "sha256": input_sha}]
+mismatch_path = os.path.join(ev, "expectation-mismatches.txt")
+mis = sum(1 for l in open(mismatch_path, encoding="utf-8", errors="replace") if " MISMATCH" in l) if os.path.isfile(mismatch_path) else 0
+conf_path = os.path.join(ev, "conflicts.txt")
+conf = sum(1 for _ in open(conf_path, encoding="utf-8", errors="replace")) if os.path.isfile(conf_path) else 0
+all_assert_pass = all(v["result"] == "PASS" for v in assertions.values())
+result = "PASS" if (mis == 0 and conf == 0 and all_assert_pass) else "FAIL"
+rest_status = restoration.get("status", "UNRESOLVED")
+if rest_status != "VERIFIED":
+    status = "RESTORATION_FAILED"
+elif result == "PASS":
+    status = "STAGE_PASS"
+else:
+    status = "STAGE_FAIL"
+doc = {
+  "schema": "r7-f12p19c-checkpoint/v1",
+  "stage": stage,
+  "stage_name": {1: "P0/A/B/C", 2: "W", 3: "V/Z"}[stage],
+  "status": status,
+  "source_commit": identity["source_commit"],
+  "diagnostic_contract": identity["diagnostic_contract"],
+  "reference": identity["reference"],
+  "candidates": identity["candidates"],
+  "input_checkpoint": ic,
+  "lineage": lineage,
+  "composition": comp,
+  "mandatory_assertions": assertions,
+  "stage_result": {"result": result, "mismatches": mis, "conflicts": conf,
+                   "notes": "stage result only; not an overall P19c verdict"},
+  "restoration": restoration,
+  "state": state,
+}
+with open(out, "w", encoding="utf-8") as fh:
+    json.dump(doc, fh, sort_keys=True, indent=2)
+    fh.write("\n")
+P19CMETA
+  python3 "$script" create --metadata "$meta" --evidence-dir "$EVIDENCE_DIR" \
+    --output "$EVIDENCE_DIR/p19c-checkpoint-stage${stage}.json" > "$STATE_DIR/stage${stage}-checkpoint-create.txt" 2>&1
+  local __crc=$?
+  cat "$STATE_DIR/stage${stage}-checkpoint-create.txt"
+  return "$__crc"
+}
+p19c_stage_finalize() { # reason
+  local reason="${1:-stage-success}" restore_rc=0 create_rc=0 final_rc=0 status="" stage_verdict=""
+  trap - EXIT
+  P19C_RESTORING=1
+  p19c_stage_restore_verify "$reason" || restore_rc=$?
+  P19C_RESTORING=0
+  p19c_stage_eval_assertions
+  P19C_FINAL_POLICY_SHA="$(policy_sha 2>/dev/null || echo missing)"
+  export P19C_FINAL_POLICY_SHA
+  p19c_stage_write_metadata_and_checkpoint || create_rc=$?
+  if [ -f "$EVIDENCE_DIR/p19c-checkpoint-stage${P19C_STAGE}.json" ]; then
+    status="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("status",""))' \
+      "$EVIDENCE_DIR/p19c-checkpoint-stage${P19C_STAGE}.json" 2>/dev/null || true)"
+  fi
+  if [ "$P19C_STAGE" = 3 ]; then
+    if [ "$status" = STAGE_PASS ]; then
+      local script sha3
+      script="$(p19c_checkpoint_script)"
+      sha3="$(sha256sum "$EVIDENCE_DIR/p19c-checkpoint-stage3.json" | awk '{print $1}')"
+      python3 "$script" aggregate --checkpoint "$EVIDENCE_DIR/p19c-checkpoint-stage3.json" \
+        --expected-sha "$sha3" --chain-dir "$EVIDENCE_DIR/p19c-checkpoint-chain" \
+        --output "$EVIDENCE_DIR/p19c-final-verdict.json" > "$EVIDENCE_DIR/stage3-final-aggregate.txt" 2>&1 || final_rc=$?
+    else
+      final_rc=1
+    fi
+  fi
+  if [ "$status" = STAGE_PASS ]; then stage_verdict=PASS; else stage_verdict="FAILED (stage-status=${status:-CHECKPOINT_FAILED})"; fi
+  printf 'R7-F12P19C-STAGE%s-VERDICT=%s (stage-only result; not overall P19c PASS)\n' "$P19C_STAGE" "$stage_verdict"
+  if [ "$P19C_STAGE" = 3 ]; then
+    if [ "$status" = STAGE_PASS ] && [ "$final_rc" = 0 ]; then
+      printf 'R7-F12P19C-VERDICT=PASS (staged P19c final aggregation: stages 1-3 PASS; reference policy restored; checkpoint chain verified)\n'
+    else
+      printf 'R7-F12P19C-VERDICT=FAILED (staged P19c final aggregation failed: stage3_status=%s aggregate_rc=%s; raw evidence retained)\n' \
+        "$status" "$final_rc"
+    fi
+  fi
+  P19C_STAGE_ACTIVE=0
+  P19C_STAGE_FINALIZED=1
+  [ "$create_rc" = 0 ] && [ "$status" = STAGE_PASS ] && [ "$final_rc" = 0 ]
+}
+p19c_stage_exit_trap() {
+  local rc=$?
+  trap - EXIT
+  if [ "${P19C_STAGE_FINALIZED:-0}" = 1 ]; then return 0; fi
+  if [ "${P19C_STAGE_ACTIVE:-0}" != 1 ]; then
+    p19c_cleanup_trap || true
+    return 0
+  fi
+  printf 'stage_exit_rc=%s\n' "$rc" > "$EVIDENCE_DIR/stage${P19C_STAGE}-failure.txt"
+  p19c_stage_finalize "stage-failure-exit-rc-${rc}" || true
+  exit "$rc"
+}
+p19c_stage_control_selftest() {
+  local tmp exp rest res rc
+  tmp="$(mktemp -d /tmp/p19c-stage-control-selftest.XXXXXX)"
+  mkdir -p "$tmp/ev"
+  read -r exp rest < <(p19c_stage_deadline_calc 1000 660 90 20)
+  [ "$exp" = 1550 ] && [ "$rest" = 1640 ] || { rm -rf "$tmp"; fail "stage deadline arithmetic mismatch exp=$exp rest=$rest"; }
+  res="$(p19c_stage_restoration_classify 0 1 1 1 1 1 1)"
+  [ "$res" = VERIFIED ] || { rm -rf "$tmp"; fail "restoration classification expected VERIFIED got $res"; }
+  res="$(p19c_stage_restoration_classify 0 1 1 1 1 1 0)"
+  [ "$res" = UNRESOLVED ] || { rm -rf "$tmp"; fail "restoration deadline failure was not classified UNRESOLVED"; }
+  res="$(p19c_stage_restoration_classify 0 0 1 1 1 1 1)"
+  [ "$res" = UNRESOLVED ] || { rm -rf "$tmp"; fail "restoration policy mismatch was not classified UNRESOLVED"; }
+  local save_ev="${EVIDENCE_DIR:-}" save_deadline="${P19C_EXPERIMENT_DEADLINE_EPOCH:-0}" save_restore_deadline="${P19C_RESTORATION_DEADLINE_EPOCH:-0}" save_restoring="${P19C_RESTORING:-0}"
+  EVIDENCE_DIR="$tmp/ev"
+  P19C_RESTORING=0
+  P19C_EXPERIMENT_DEADLINE_EPOCH=1
+  rc=0
+  ( p19c_stage_check_deadline test-expired ) 2>/dev/null || rc=$?
+  [ "$rc" != 0 ] && grep -aq 'point=test-expired' "$EVIDENCE_DIR/stage-deadline-failure.txt" \
+    || { EVIDENCE_DIR="$save_ev"; P19C_EXPERIMENT_DEADLINE_EPOCH="$save_deadline"; P19C_RESTORATION_DEADLINE_EPOCH="$save_restore_deadline"; P19C_RESTORING="$save_restoring"; rm -rf "$tmp"; fail "experiment deadline was not enforced"; }
+  P19C_RESTORING=1
+  P19C_RESTORATION_DEADLINE_EPOCH=9999999999
+  p19c_stage_check_deadline test-restoration-ok || { EVIDENCE_DIR="$save_ev"; P19C_EXPERIMENT_DEADLINE_EPOCH="$save_deadline"; P19C_RESTORATION_DEADLINE_EPOCH="$save_restore_deadline"; P19C_RESTORING="$save_restoring"; rm -rf "$tmp"; fail "restoration window rejected a valid call"; }
+  EVIDENCE_DIR="$save_ev"; P19C_EXPERIMENT_DEADLINE_EPOCH="$save_deadline"; P19C_RESTORATION_DEADLINE_EPOCH="$save_restore_deadline"; P19C_RESTORING="$save_restoring"
+  rm -rf "$tmp"
+  printf 'P19C-STAGE-CONTROL-SELFTEST=PASS\n'
+}
 # ---- P19c phase driver ----
 if [ "$P19C_EMIT_COMPOSITION" = 1 ]; then
   trap - EXIT
@@ -5736,6 +6558,11 @@ if [ "$P19C_BATCH_SELFTEST" = 1 ]; then
   p19c_batch_selftest
   exit 0
 fi
+if [ "$P19C_STAGE_CONTROL_SELFTEST" = 1 ]; then
+  trap - EXIT
+  p19c_stage_control_selftest
+  exit 0
+fi
 if [ "$P19C_SELFTEST" = 1 ]; then
   p19c_write_files
   p19c_verify_files
@@ -5744,12 +6571,28 @@ if [ "$P19C_SELFTEST" = 1 ]; then
 fi
 p19c_write_files
 p19c_query_prereq_script >/dev/null
-trap 'p19c_cleanup_trap' EXIT
+p19c_checkpoint_script >/dev/null
+p19c_stage_persist_input
+trap 'p19c_stage_exit_trap' EXIT
 p19c_ref_restore_environment
 heal_marks
-for PHASE_FN in phase_p0 p19c_phase_a p19c_phase_b p19c_phase_c p19c_phase_w p19c_phase_v p19c_phase_z; do
-  r7_boundary phase-start "phase=$PHASE_FN"
+p19c_stage_setup
+declare -a P19C_STAGE_PHASES=()
+case "$P19C_STAGE" in
+  1) P19C_STAGE_PHASES=(phase_p0 p19c_phase_a p19c_phase_b p19c_phase_c) ;;
+  2) P19C_STAGE_PHASES=(p19c_phase_w) ;;
+  3) P19C_STAGE_PHASES=(p19c_phase_v p19c_phase_z) ;;
+esac
+for PHASE_FN in "${P19C_STAGE_PHASES[@]}"; do
+  p19c_stage_check_deadline "before-$PHASE_FN"
+  r7_boundary phase-start "phase=$PHASE_FN stage=${P19C_STAGE}"
   "$PHASE_FN"
-  r7_boundary phase-end "phase=$PHASE_FN"
+  r7_boundary phase-end "phase=$PHASE_FN stage=${P19C_STAGE}"
 done
-say 'R7-F12-P19c guest harness completed'
+if p19c_stage_finalize "stage${P19C_STAGE}-success"; then
+  say "R7-F12-P19c staged harness completed (stage ${P19C_STAGE})"
+  exit 0
+else
+  say "R7-F12-P19c staged harness failed (stage ${P19C_STAGE})"
+  exit 1
+fi

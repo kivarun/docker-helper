@@ -584,6 +584,12 @@ source "$SCRIPT_DIR/release-2.4-r7-diag-bounded.sh"
 # A reference-restoration reboot is expected and is not charged to the
 # retry budget: its continuation reserves the retry budget and allocates
 # the remaining experiment budget after restoration/reboot.
+F12P19C_STAGE="${R7_F12P19C_STAGE:-1}"
+F12P19C_INPUT_ARTIFACT_DIR="${R7_F12P19C_INPUT_ARTIFACT_DIR:-}"
+F12P19C_INPUT_CHECKPOINT_SHA256="${R7_F12P19C_INPUT_CHECKPOINT_SHA256:-}"
+R7_SOURCE_COMMIT="${R7_SOURCE_COMMIT:-$(git -C "${UAT_REPO_DIR:-$PWD}" rev-parse HEAD 2>/dev/null || true)}"
+R7_F12P19C_RESTORATION_RESERVE_SECONDS="${R7_F12P19C_RESTORATION_RESERVE_SECONDS:-60}"
+R7_F12P19C_STAGE_SAFETY_SECONDS="${R7_F12P19C_STAGE_SAFETY_SECONDS:-20}"
 R7_WORKFLOW_TIMEOUT_SECONDS="${R7_WORKFLOW_TIMEOUT_SECONDS:-1200}"
 R7_WORKFLOW_POST_RESERVE_SECONDS="${R7_WORKFLOW_POST_RESERVE_SECONDS:-60}"
 R7_PROVISIONING_RESERVE_SECONDS="${R7_PROVISIONING_RESERVE_SECONDS:-180}"
@@ -735,10 +741,31 @@ if [ "$R7_MODE" = "mnb39" ]; then
   vm_scp "$SCRIPT_DIR/mnb39-probe.c" opc@127.0.0.1:/tmp/r7-diag/mnb39-probe.c
 fi
 if [ "$R7_MODE" = "f12p19c" ]; then
-  # Metadata-only query prerequisite validator (SETools metadata load; no
-  # allow-rule query engine). Strict sesearch remains the assertion oracle.
+  # Metadata-only query prerequisite validator and staged checkpoint helper.
   vm_scp "$SCRIPT_DIR/release-2.4-p19c-query-prereq.py" \
     opc@127.0.0.1:/tmp/r7-diag/release-2.4-p19c-query-prereq.py
+  vm_scp "$SCRIPT_DIR/release-2.4-p19c-checkpoint.py" \
+    opc@127.0.0.1:/tmp/r7-diag/release-2.4-p19c-checkpoint.py
+  case "$F12P19C_STAGE" in 1|2|3) ;; *) fail "F12P19C_STAGE must be 1, 2, or 3 (got '$F12P19C_STAGE')" ;; esac
+  if [ "$F12P19C_STAGE" != 1 ]; then
+    [ -n "$F12P19C_INPUT_ARTIFACT_DIR" ] || fail "F12P19C stage $F12P19C_STAGE requires an input checkpoint artifact directory"
+    [ -d "$F12P19C_INPUT_ARTIFACT_DIR" ] || fail "F12P19C input checkpoint artifact directory missing: $F12P19C_INPUT_ARTIFACT_DIR"
+    [[ "$F12P19C_INPUT_CHECKPOINT_SHA256" =~ ^[0-9a-f]{64}$ ]] || fail "F12P19C input checkpoint sha256 invalid/missing"
+    prev=$((F12P19C_STAGE - 1))
+    mapfile -t cp_files < <(find "$F12P19C_INPUT_ARTIFACT_DIR" -type f -name "p19c-checkpoint-stage${prev}.json" | sort)
+    [ "${#cp_files[@]}" = 1 ] || fail "expected exactly one input checkpoint stage${prev}.json; found ${#cp_files[@]}"
+    mapfile -t all_cp < <(find "$F12P19C_INPUT_ARTIFACT_DIR" -type f -name 'p19c-checkpoint-stage*.json' | sort)
+    [ "${#all_cp[@]}" = 1 ] || fail "duplicate/inconsistent stage checkpoints in input artifact: ${#all_cp[@]}"
+    [ -f "${cp_files[0]}.sha256" ] || fail "input checkpoint companion digest missing: ${cp_files[0]}.sha256"
+    got_sha="$(sha256sum "${cp_files[0]}" | awk '{print $1}')"
+    [ "$got_sha" = "$F12P19C_INPUT_CHECKPOINT_SHA256" ] || fail "input checkpoint sha mismatch: expected=$F12P19C_INPUT_CHECKPOINT_SHA256 actual=$got_sha"
+    input_evidence_dir="$(dirname "${cp_files[0]}")"
+    input_tar="$RUNNER_TEMP/f12p19c-input-stage${prev}.tar.gz"
+    tar --no-same-owner --no-same-permissions -C "$input_evidence_dir" -czf "$input_tar" .
+    vm_scp "$input_tar" "opc@127.0.0.1:/tmp/r7-diag/f12p19c-input-stage${prev}.tar.gz"
+  elif [ -n "$F12P19C_INPUT_CHECKPOINT_SHA256" ]; then
+    fail "F12P19C stage 1 must not receive an input checkpoint digest"
+  fi
 fi
 if [ "$R7_MODE" = "refopt" ]; then
   # The exact authorized P19c diagnostic composition is owned by the P19c
@@ -956,6 +983,15 @@ export F12P19A_EXPECTED_PP_SHA256="${F12P19A_EXPECTED_PP_SHA256:-${F12P1_EXPECTE
 export F12P19C_EXPECTED_PP_SHA256="${F12P19C_EXPECTED_PP_SHA256:-${F12P19A_EXPECTED_PP_SHA256:-${F12P1_EXPECTED_PP_SHA256:-${MNB41_EXPECTED_PP_SHA256:-}}}}"
 export F12P19C_BASELINE_RPM='/opt/uat-import/docker-helper-baseline.rpm'
 export F12P19C_BASELINE_RPM_SHA256="${F12P19C_BASELINE_RPM_SHA256:-}"
+export R7_F12P19C_STAGE='$F12P19C_STAGE'
+export R7_F12P19C_INPUT_CHECKPOINT_SHA256='$F12P19C_INPUT_CHECKPOINT_SHA256'
+export R7_F12P19C_OUTER_TIMEOUT_SECONDS="$R7_ATTEMPT_TIMEOUT_SECONDS"
+export R7_F12P19C_RESTORATION_RESERVE_SECONDS="$R7_F12P19C_RESTORATION_RESERVE_SECONDS"
+export R7_F12P19C_STAGE_SAFETY_SECONDS="$R7_F12P19C_STAGE_SAFETY_SECONDS"
+export R7_SOURCE_COMMIT='$R7_SOURCE_COMMIT'
+if [ "$F12P19C_STAGE" != "1" ]; then
+  export R7_F12P19C_INPUT_EVIDENCE_TAR="/tmp/r7-diag/f12p19c-input-stage$((F12P19C_STAGE - 1)).tar.gz"
+fi
 # the F12P14A reference-environment contract: the guest's identity gate
 # reads the checked-in manifest (transferred to the guest above) and,
 # with restoration enabled, restores the accepted environment ONLY from
@@ -1447,7 +1483,11 @@ RMT
         ;;
     esac
   elif [ "$R7_MODE" = "f12p19a" ] || [ "$R7_MODE" = "f12p19c" ]; then
-    if [ "$R7_MODE" = "f12p19c" ]; then P19_VERDICT_PREFIX='R7-F12P19C-VERDICT='; P19_NAME='F12p19c'; else P19_VERDICT_PREFIX='R7-F12P19A-VERDICT='; P19_NAME='F12p19a'; fi
+    if [ "$R7_MODE" = "f12p19c" ]; then
+      P19_VERDICT_PREFIX="R7-F12P19C-STAGE${F12P19C_STAGE}-VERDICT="; P19_NAME="F12p19c-stage${F12P19C_STAGE}"
+    else
+      P19_VERDICT_PREFIX='R7-F12P19A-VERDICT='; P19_NAME='F12p19a'
+    fi
     VERDICT="$(grep -aoE "$P19_VERDICT_PREFIX"'(PASS|UNRESOLVED-CONFLICT|UNRESOLVED|FAILED)([^[:cntrl:]]*)' "$RUNNER_TEMP/r7-diag-guest.log" | tail -1 || true)"
     DECISION="$(r7_diag_retry_decision "$VERDICT" "$attempt" "$ATTEMPTS" "$RUNNER_TEMP/r7-diag-guest.log")"
     case "$DECISION" in
@@ -1562,7 +1602,9 @@ if [ "${LIFECYCLE_FAILURE:-0}" = 1 ]; then
 fi
 
 if [ "$R7_MODE" = "f12p19a" ] || [ "$R7_MODE" = "f12p19c" ] || [ "$R7_MODE" = "refpreflight" ] || [ "$R7_MODE" = "refopt" ]; then
-  if [ "$R7_MODE" = "f12p19c" ]; then FINAL_TAG='R7-F12P19C-VERDICT='; FINAL_NAME='F12p19c';
+  if [ "$R7_MODE" = "f12p19c" ]; then
+    if [ "$F12P19C_STAGE" = "3" ]; then FINAL_TAG='R7-F12P19C-VERDICT='; FINAL_NAME='F12p19c-final';
+    else FINAL_TAG="R7-F12P19C-STAGE${F12P19C_STAGE}-VERDICT="; FINAL_NAME="F12p19c-stage${F12P19C_STAGE}"; fi
   elif [ "$R7_MODE" = "refpreflight" ]; then FINAL_TAG='R7-REF-PREFLIGHT-VERDICT='; FINAL_NAME='Refpreflight';
   elif [ "$R7_MODE" = "refopt" ]; then FINAL_TAG='R7-REF-PREFLIGHT-VERDICT='; FINAL_NAME='Refopt';
   else FINAL_TAG='R7-F12P19A-VERDICT='; FINAL_NAME='F12p19a'; fi
