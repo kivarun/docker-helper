@@ -188,21 +188,18 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ inputs.historical_source_sha }}
-          path: source
 
       - name: Install build dependencies (canonical producer environment)
         run: |
-          cd source
           sudo -E env "PATH=$PATH" UAT_PLATFORM=ubuntu scripts/uat-blackbox.sh install-deps
 
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
         with:
-          go-version-file: source/go.mod
+          go-version-file: go.mod
           cache: true
 
       - name: Install nFPM (pinned, single owner)
         run: |
-          cd source
           scripts/install-nfpm.sh
 
       - name: Install rpm + cpio (RPM identity + shared-payload extraction)
@@ -211,12 +208,10 @@ jobs:
 
       - name: Build + stage the historical candidate set (canonical producer)
         run: |
-          cd source
           scripts/release-candidate.sh "${{ inputs.historical_uat_version }}" "${{ inputs.historical_source_sha }}"
 
       - name: Record build provenance
         run: |
-          cd source
           {
             echo "source_sha=${{ inputs.historical_source_sha }}"
             echo "uat_version=${{ inputs.historical_uat_version }}"
@@ -239,7 +234,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: docker-helper-historical-candidate-${{ github.run_id }}-1
-          path: source/dist/candidate
+          path: dist/candidate
           retention-days: 90
           if-no-files-found: error
 
