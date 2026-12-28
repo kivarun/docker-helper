@@ -273,6 +273,16 @@ jobs:
 
       - name: Resolve the historical baseline candidate RPM (F12P19C)
         if: inputs.mode == 'f12p19c' || inputs.mode == 'refpreflight' || inputs.mode == 'refopt'
+        run: |
+          read -r path sha < <(scripts/release-candidate-artifact.sh /tmp/baseline rpm)
+          WANT="${{ inputs.f12p19c_baseline_rpm_sha256 }}"
+          if [ -n "$WANT" ] && [ "$WANT" != "$sha" ]; then
+            echo "error: historical baseline RPM sha mismatch: input=$WANT resolved=$sha" >&2
+            exit 1
+          fi
+          echo "F12P19C_BASELINE_RPM=$path" >> "$GITHUB_ENV"
+          echo "F12P19C_BASELINE_RPM_SHA256=$sha" >> "$GITHUB_ENV"
+
       - name: Validate F12P19C staged dispatch inputs
         if: inputs.mode == 'f12p19c'
         run: |
@@ -292,16 +302,6 @@ jobs:
           run-id: ${{ inputs.f12p19c_input_run_id }}
           github-token: ${{ github.token }}
           path: /tmp/f12p19c-input
-
-        run: |
-          read -r path sha < <(scripts/release-candidate-artifact.sh /tmp/baseline rpm)
-          WANT="${{ inputs.f12p19c_baseline_rpm_sha256 }}"
-          if [ -n "$WANT" ] && [ "$WANT" != "$sha" ]; then
-            echo "error: historical baseline RPM sha mismatch: input=$WANT resolved=$sha" >&2
-            exit 1
-          fi
-          echo "F12P19C_BASELINE_RPM=$path" >> "$GITHUB_ENV"
-          echo "F12P19C_BASELINE_RPM_SHA256=$sha" >> "$GITHUB_ENV"
 
       - name: Resolve the accepted promoted .pp digest (F12P1, F12P2)
         if: inputs.mode == 'f12p1' || inputs.mode == 'f12p2' || inputs.mode == 'f12p3' || inputs.mode == 'f12p4' || inputs.mode == 'f12p5' || inputs.mode == 'f12p6' || inputs.mode == 'f12p6a' || inputs.mode == 'f12p7' || inputs.mode == 'f12p8' || inputs.mode == 'f12p8' || inputs.mode == 'f12p9' || inputs.mode == 'f12p10' || inputs.mode == 'f12p12' || inputs.mode == 'f12p14' || inputs.mode == 'f12p14a' || inputs.mode == 'f12p14r3' || inputs.mode == 'f12p15' || inputs.mode == 'f12p17' || inputs.mode == 'f12p17b' || inputs.mode == 'f12p18' || inputs.mode == 'f12p19a' || inputs.mode == 'f12p19c' || inputs.mode == 'refpreflight' || inputs.mode == 'refopt'
