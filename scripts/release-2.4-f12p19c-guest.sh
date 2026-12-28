@@ -123,7 +123,7 @@ M19A_ROW_PREFIX=docker_helper_diag_f12p19c_row
 P18_SNAPSHOT=20261219
 P18_KERNEL='7.3.9-1-default'
 P18_POLICY_SHA='64d13615dd9dda59d10dd592c5b769a0308166b9ca0aeeab44a7b2837265372c'
-P18_RPM_SHA='b94395b07c2e7986063be9b240689c7496fbcc3c013ab561178d97b27acfece1'
+P18_RPM_SHA='0df06f49225e2ba25402b7adbdd6926fe404e66ea8ff511a2a2ad26b8516ebc9'
 P18_PP_SHA='83eb08a7280a5ddc38f307a333a3ad09118f3375eeb3905bf6b390fa19f91fb7'
 P18_WRAPPER_SHA='a85f1cd5dda8d16d3fc1a82f9f2a14f2758744bd39ab255523218664d9279c8d'
 P18_RUNTIME_SHA='f0165f1dbec2f1f7b1fc7e4b55a33e3742fa70e416ea6651f2274e98a7195b33'
@@ -2283,6 +2283,9 @@ phase_p0() {
   semodule -l 2>/dev/null | grep -aq "^$CONSTRAINT_MODULE" || fail "shipped FIFO constraint module not loaded"
   [ -z "$(diag_modules_present)" ] || conflict "diagnostic module present at p0: $(diag_modules_present | tr '\n' ' ')"
   ev p0.pure-store-listing "$(semodule -l 2>/dev/null | sort | tr '\n' ';')"
+  semodule -l 2>/dev/null | LC_ALL=C sort > "$EVIDENCE_DIR/p0-pure-modules.txt"
+  printf '%s\n' "$(sha256sum "$EVIDENCE_DIR/p0-pure-modules.txt" | awk '{print $1}')" \
+    > "$STATE_DIR/base-modules-sha256"
   printf '%s\n' "$(policy_sha)" > "$STATE_DIR/policy-sha-base"
   ev p0.policy-sha-base "$(cat "$STATE_DIR/policy-sha-base")"
   [ "$(cat "$STATE_DIR/policy-sha-base")" = "$P18_POLICY_SHA" ] \
@@ -4913,6 +4916,8 @@ p19c_rebuild_composition() { # rows-file (may be empty) -> batch composition bou
 P19C_CONFIG_SHA='ba70cbb1968fd0f825c3d4901958e79f4e82bbdfbed61e7d74c3909f3b0aaa89'
 P19C_CONFIG_HEX='5b686973746f72795d0a6d6178456e7472696573203d20300a'
 P19C_PROMOTION_IDS=(A-02 A-03 B-01 B-02 B-03 C-06 C-08 C-09 C-10 C-13 C-15 C-17 C-19 C-20 C-21 C-22 C-23 C-24 C-27 C-28 C-29)
+P19C_W_FIRST10_IDS=(A-02 A-03 B-01 B-02 B-03 C-06 C-08 C-09 C-10 C-13)
+P19C_W_REMAINING_IDS=(C-15 C-17 C-19 C-20 C-21 C-22 C-23 C-24 C-27 C-28 C-29)
 P19C_OMITTED_IDS=(A-01 C-01 C-02 C-03 C-04 C-05 C-14 C-16 C-18 C-26)
 
 p19c_write_lists() {
@@ -5260,6 +5265,7 @@ p19c_phase_a() {
   p18_load_full12
   local comp_sha; comp_sha="$(policy_sha)"
   ev a.composition-policy-sha "$comp_sha"
+  printf '%s\n' "$comp_sha" > "$STATE_DIR/accepted-r3-policy-sha256"
   expect_eq 'a.composition-policy-sha' 'f1f9a28e3d5fa91f566602e791f700c75e9266ded2cb31c821ec7e7501e4b8a3' "$comp_sha"
   p19c_capture_allow a
   p18_verify_net_inventory a
@@ -5288,6 +5294,7 @@ p19c_phase_b() {
   p19c_verify_files
   p19c_write_lists
   p19c_rebuild_composition "$STATE_DIR/p19c-promotion-candidates.txt"
+  p19c_stage_verify_starting_composition 1b "$STATE_DIR/p19c-promotion-candidates.txt"
   p19c_capture_allow b-prospective
   p19c_verify_prospective b-prospective
   local sha; sha="$(policy_sha)"
@@ -5389,59 +5396,104 @@ p19c_phase_c() {
   say 'C: complete (corrected canonical BUILD passed)'
 }
 
-p19c_phase_w() {
-  done_phase w && { say 'W: already complete'; return 0; }
+p19c_w_validate_partition() {
+  local combined
+  combined="$(printf '%s\n' "${P19C_W_FIRST10_IDS[@]}" "${P19C_W_REMAINING_IDS[@]}")"
+  [ "$combined" = "$(printf '%s\n' "${P19C_PROMOTION_IDS[@]}")" ] \
+    || conflict "W withdrawal partition does not equal the promotion candidate ledger"
+  [ "${#P19C_W_FIRST10_IDS[@]}" = 10 ] && [ "${#P19C_W_REMAINING_IDS[@]}" = 11 ] \
+    || conflict "W withdrawal partition must be 10 + 11"
+}
+p19c_w_withdraw_arm() { # id
+  local id="$1" m rc bid cls
+  p19c_stage_check_deadline "before-w-arm-$id"
+  m="$(p19c_row_module "$id")"
+  unload_verified "$m"
+  grep -vx "$id" "$STATE_DIR/p19c-loaded-rows.txt" > "$STATE_DIR/p19c-loaded-rows.tmp" 2>/dev/null || : > "$STATE_DIR/p19c-loaded-rows.tmp"
+  mv "$STATE_DIR/p19c-loaded-rows.tmp" "$STATE_DIR/p19c-loaded-rows.txt"
+  p19c_build_arm "w-$id" f12canon
+  rc="$(arm_rc "w-$id")"
+  bid="$(p19c_first_boundary "w-$id" || true)"
+  p19c_load_row "$id"
+  printf '%s\n' "$id" >> "$STATE_DIR/p19c-loaded-rows.txt"
+  if [ "$rc" = 0 ]; then
+    cls='redundant'
+    printf '%s\n' "$id" >> "$STATE_DIR/p19c-removable.txt"
+  elif [ "$bid" = "$id" ]; then
+    cls='individually-required'
+    printf '%s\n' "$id" >> "$STATE_DIR/p19c-kept.txt"
+  else
+    cls='conditionally-required-or-unattributed'
+    printf '%s\n' "$id" >> "$STATE_DIR/p19c-conditional.txt"
+    printf '%s\n' "$id" >> "$STATE_DIR/p19c-kept.txt"
+  fi
+  printf '%s\t%s\t%s\t%s\n' "$id" "$rc" "${bid:-none}" "$cls" >> "$EVIDENCE_DIR/w-withdrawal-ledger.tsv"
+}
+p19c_phase_w_full() {
+  done_phase w && { say 'W(2a): already complete'; return 0; }
   ledger_purge_phase w
-  say 'W: individual withdrawal controls and measured subset'
+  say 'W(2a): full composition and the first ten individual withdrawal arms'
   ensure_session
   if ! grep -qx 'state-c-status=success' "$EVIDENCE_DIR/c-status.txt" 2>/dev/null; then
     cp "$EVIDENCE_DIR/c-status.txt" "$EVIDENCE_DIR/w-status.txt" 2>/dev/null || printf 'state-w-status=skipped-state-c-not-success\n' > "$EVIDENCE_DIR/w-status.txt"
     mark w
-    say 'W: skipped (State C not functionally successful)'
+    say 'W(2a): skipped (State C not functionally successful)'
     return 0
   fi
+  p19c_w_validate_partition
   p19c_normalize w
   p19c_verify_files
   p19c_write_lists
   cp "$STATE_DIR/p19c-promotion-candidates.txt" "$STATE_DIR/p19c-added.txt"
   p19c_rebuild_composition "$STATE_DIR/p19c-promotion-candidates.txt"
   cp "$STATE_DIR/p19c-promotion-candidates.txt" "$STATE_DIR/p19c-loaded-rows.txt"
-  p19c_stage_verify_starting_composition 2 "$STATE_DIR/p19c-promotion-candidates.txt"
+  p19c_stage_verify_starting_composition 2a "$STATE_DIR/p19c-promotion-candidates.txt"
   p19c_capture_allow w-full
   p19c_verify_prospective w-full
   p19c_release_dontaudit w
   p19c_build_arm w-full f12canon
-  [ "$(arm_rc w-full)" = 0 ] || conflict "w: full 21-candidate composition did not reproduce success"
+  [ "$(arm_rc w-full)" = 0 ] || conflict "w(2a): full 21-candidate composition did not reproduce success"
   : > "$EVIDENCE_DIR/w-withdrawal-ledger.tsv"
   : > "$STATE_DIR/p19c-kept.txt"
   : > "$STATE_DIR/p19c-removable.txt"
   : > "$STATE_DIR/p19c-conditional.txt"
-  local id m rc bid cls
-  while IFS= read -r id; do
-    [ -n "$id" ] || continue
-    p19c_stage_check_deadline "before-w-arm-$id"
-    m="$(p19c_row_module "$id")"
-    unload_verified "$m"
-    grep -vx "$id" "$STATE_DIR/p19c-loaded-rows.txt" > "$STATE_DIR/p19c-loaded-rows.tmp" 2>/dev/null || : > "$STATE_DIR/p19c-loaded-rows.tmp"
-    mv "$STATE_DIR/p19c-loaded-rows.tmp" "$STATE_DIR/p19c-loaded-rows.txt"
-    p19c_build_arm "w-$id" f12canon
-    rc="$(arm_rc "w-$id")"
-    bid="$(p19c_first_boundary "w-$id" || true)"
-    p19c_load_row "$id"
-    printf '%s\n' "$id" >> "$STATE_DIR/p19c-loaded-rows.txt"
-    if [ "$rc" = 0 ]; then
-      cls='redundant'
-      printf '%s\n' "$id" >> "$STATE_DIR/p19c-removable.txt"
-    elif [ "$bid" = "$id" ]; then
-      cls='individually-required'
-      printf '%s\n' "$id" >> "$STATE_DIR/p19c-kept.txt"
-    else
-      cls='conditionally-required-or-unattributed'
-      printf '%s\n' "$id" >> "$STATE_DIR/p19c-conditional.txt"
-      printf '%s\n' "$id" >> "$STATE_DIR/p19c-kept.txt"
-    fi
-    printf '%s\t%s\t%s\t%s\n' "$id" "$rc" "${bid:-none}" "$cls" >> "$EVIDENCE_DIR/w-withdrawal-ledger.tsv"
-  done < "$STATE_DIR/p19c-promotion-candidates.txt"
+  local id
+  for id in "${P19C_W_FIRST10_IDS[@]}"; do p19c_w_withdraw_arm "$id"; done
+  cp "$STATE_DIR/p19c-kept.txt" "$EVIDENCE_DIR/w-kept-rows.txt"
+  cp "$STATE_DIR/p19c-removable.txt" "$EVIDENCE_DIR/w-removable-rows.txt"
+  cp "$STATE_DIR/p19c-conditional.txt" "$EVIDENCE_DIR/w-conditional-rows.txt"
+  mark w
+  say "W(2a): complete (first 10 arms; $(grep -ac . "$EVIDENCE_DIR/w-withdrawal-ledger.tsv") rows)"
+}
+p19c_phase_w_remaining() {
+  done_phase w && { say 'W(2b): already complete'; return 0; }
+  ledger_purge_phase w
+  say 'W(2b): remaining eleven individual withdrawal arms and retained composition'
+  ensure_session
+  if ! grep -qx 'state-c-status=success' "$EVIDENCE_DIR/c-status.txt" 2>/dev/null; then
+    cp "$EVIDENCE_DIR/c-status.txt" "$EVIDENCE_DIR/w-status.txt" 2>/dev/null || printf 'state-w-status=skipped-state-c-not-success\n' > "$EVIDENCE_DIR/w-status.txt"
+    mark w
+    say 'W(2b): skipped (State C not functionally successful)'
+    return 0
+  fi
+  p19c_w_validate_partition
+  p19c_normalize w
+  p19c_verify_files
+  p19c_write_lists
+  local id rows unique sorted_expected
+  rows="$(grep -ac . "$EVIDENCE_DIR/w-withdrawal-ledger.tsv" 2>/dev/null || true)"
+  unique="$(cut -f1 "$EVIDENCE_DIR/w-withdrawal-ledger.tsv" 2>/dev/null | sort -u | grep -ac . || true)"
+  sorted_expected="$(printf '%s\n' "${P19C_W_FIRST10_IDS[@]}" | LC_ALL=C sort)"
+  [ "$rows" = 10 ] && [ "$unique" = 10 ] \
+    && [ "$(cut -f1 "$EVIDENCE_DIR/w-withdrawal-ledger.tsv" | LC_ALL=C sort)" = "$sorted_expected" ] \
+    || conflict "w(2b): carried first-ten ledger is incomplete or inconsistent"
+  for id in "${P19C_W_FIRST10_IDS[@]}"; do
+    [ -f "$EVIDENCE_DIR/w-$id.rc" ] || conflict "w(2b): carried first-ten arm evidence missing: $id"
+  done
+  cp "$STATE_DIR/p19c-promotion-candidates.txt" "$STATE_DIR/p19c-loaded-rows.txt"
+  p19c_rebuild_composition "$STATE_DIR/p19c-promotion-candidates.txt"
+  p19c_stage_verify_starting_composition 2b "$STATE_DIR/p19c-promotion-candidates.txt"
+  for id in "${P19C_W_REMAINING_IDS[@]}"; do p19c_w_withdraw_arm "$id"; done
   cp "$STATE_DIR/p19c-kept.txt" "$EVIDENCE_DIR/w-kept-rows.txt"
   cp "$STATE_DIR/p19c-removable.txt" "$EVIDENCE_DIR/w-removable-rows.txt"
   cp "$STATE_DIR/p19c-conditional.txt" "$EVIDENCE_DIR/w-conditional-rows.txt"
@@ -5449,7 +5501,7 @@ p19c_phase_w() {
   p19c_verify_files
   p19c_write_lists
   p19c_rebuild_composition "$STATE_DIR/p19c-kept.txt"
-  p19c_stage_capture_retained_composition 2 "$STATE_DIR/p19c-kept.txt"
+  p19c_stage_capture_retained_composition 2b "$STATE_DIR/p19c-kept.txt"
   p19c_release_dontaudit w-kept
   p19c_build_arm w-kept f12canon
   if [ "$(arm_rc w-kept)" = 0 ]; then
@@ -5464,7 +5516,7 @@ p19c_phase_w() {
   cp "$EVIDENCE_DIR/w-status.txt" "$STATE_DIR/p19c-w-status.txt"
   p19c_assert_cleanup w-kept
   mark w
-  say "W: complete ($(tr '\n' ' ' < "$EVIDENCE_DIR/w-status.txt"))"
+  say "W(2b): complete ($(tr '\n' ' ' < "$EVIDENCE_DIR/w-status.txt"))"
 }
 
 p19c_meta_sampler_start() { # outfile
@@ -5727,10 +5779,20 @@ p19c_checkpoint_script() {
   [ -r "$dst" ] || conflict "staged checkpoint helper missing"
   printf '%s\n' "$dst"
 }
+p19c_stage_prev() {
+  case "$1" in
+    1b) printf '1a\n' ;;
+    2a) printf '1b\n' ;;
+    2b) printf '2a\n' ;;
+    3) printf '2b\n' ;;
+    *) return 1 ;;
+  esac
+}
 p19c_stage_persist_input() {
-  case "${P19C_STAGE:-}" in 2|3) ;; *) return 0 ;; esac
+  [ "${P19C_STAGE:-}" != 1a ] || return 0
   local prev src dst
-  prev=$((P19C_STAGE - 1))
+  prev="$(p19c_stage_prev "$P19C_STAGE" 2>/dev/null || true)"
+  [ -n "$prev" ] || return 0
   src="/tmp/r7-diag/f12p19c-input-stage$prev.tar.gz"
   dst="$STATE_DIR/p19c-input-stage$prev.tar.gz"
   if [ -r "$src" ]; then cp "$src" "$dst"; fi
@@ -5740,7 +5802,7 @@ p19c_stage_contract_sha() {
     "$P19C_BASE_SHA" "$P19C_INVENTORY_SHA" "$P18_POLICY_SHA" "$P18_PP_SHA" "$P18_RPM_SHA" | sha256sum | awk '{print $1}'
 }
 p19c_stage_validate_selection() {
-  case "$P19C_STAGE" in 1|2|3) ;; *) conflict "staged P19c requires R7_F12P19C_STAGE=1|2|3 (got '${P19C_STAGE:-}')" ;; esac
+  case "$P19C_STAGE" in 1a|1b|2a|2b|3) ;; *) conflict "staged P19c requires R7_F12P19C_STAGE=1a|1b|2a|2b|3 (got '${P19C_STAGE:-}')" ;; esac
   [[ "$P19C_SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]] || conflict "R7_SOURCE_COMMIT missing/invalid for staged P19c"
   local d exp rest
   for d in "$P19C_OUTER_TIMEOUT" "$P19C_RESTORATION_RESERVE" "$P19C_STAGE_SAFETY"; do
@@ -5764,7 +5826,7 @@ p19c_stage_write_identity_json() { # outfile stage [starting-composition-json]
 import json, os, sys
 out, stage, source_commit, cid, guest_sha, contract_sha, manifest, manifest_sha, kernel, policy, repomd, new_sha, base_sha, pp_sha, comp = sys.argv[1:16]
 doc = {
-  "stage": int(stage),
+  "stage": stage,
   "source_commit": source_commit,
   "diagnostic_contract": {"id": cid, "guest_script_sha256": guest_sha, "contract_sha256": contract_sha},
   "reference": {"manifest_sha256": manifest_sha, "kernel_release": kernel, "policy_sha256": policy, "repo_repomd_sha256": repomd},
@@ -5868,8 +5930,9 @@ p19c_stage_capture_retained_composition() { # stage rows-file
   printf '%s\n' "$psha" > "$EVIDENCE_DIR/w-kept-composition-policy.txt"
 }
 p19c_stage_verify_input_precheck() {
-  case "$P19C_STAGE" in 2|3) ;; *) return 0 ;; esac
-  local stage="$P19C_STAGE" prev=$((P19C_STAGE - 1))
+  [ "$P19C_STAGE" != 1a ] || return 0
+  local stage="$P19C_STAGE" prev
+  prev="$(p19c_stage_prev "$stage")" || conflict "stage $stage has no predecessor"
   local expected="${R7_F12P19C_INPUT_CHECKPOINT_SHA256:-}"
   [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || conflict "input checkpoint sha256 missing/invalid for stage $stage"
   local tar="${R7_F12P19C_INPUT_EVIDENCE_TAR:-/tmp/r7-diag/f12p19c-input-stage$prev.tar.gz}"
@@ -5896,43 +5959,72 @@ p19c_stage_verify_input_precheck() {
   P19C_INPUT_STAGE="$prev"
 }
 p19c_stage_apply_checkpoint_state() {
-  case "$P19C_STAGE" in 2|3) ;; *) return 0 ;; esac
+  [ "$P19C_STAGE" != 1a ] || return 0
   python3 - "$P19C_STAGE" "$P19C_INPUT_CHECKPOINT_PATH" "$P19C_INPUT_EVIDENCE_DIR" "$EVIDENCE_DIR" "$STATE_DIR" <<'P19CAPPLY'
-import json, os, shutil, sys
+import glob, json, os, shutil, sys
 stage, cp_path, input_dir, evidence_dir, state_dir = sys.argv[1:6]
-stage = int(stage)
+order = ["1a", "1b", "2a", "2b", "3"]
+prev = order[order.index(stage) - 1]
 doc = json.load(open(cp_path, encoding="utf-8"))
 state = doc["state"]
 def write_state(name, value):
     with open(os.path.join(state_dir, name), "w", encoding="utf-8") as fh:
         fh.write(str(value).rstrip("\n") + "\n")
-write_state("policy-sha-base", state["policy_sha_base"])
-write_state("p19c-b-prospective-policy-sha", state["p19c_b_prospective_policy_sha"])
-write_state("p19c-c-prospective-policy-sha", state["p19c_c_prospective_policy_sha"])
-write_state("p19c-candidate-binary-sha256", state["candidate_binary_sha256"])
-if stage == 3:
-    kept = [x.strip() for x in state["kept_rows"].splitlines() if x.strip()]
-    write_state("p19c-kept.txt", "\n".join(kept))
+scalar = [
+    ("policy_sha_base", "policy-sha-base"),
+    ("base_modules_sha256", "base-modules-sha256"),
+    ("accepted_r3_policy_sha256", "accepted-r3-policy-sha256"),
+    ("p19c_b_prospective_policy_sha", "p19c-b-prospective-policy-sha"),
+    ("p19c_c_prospective_policy_sha", "p19c-c-prospective-policy-sha"),
+    ("candidate_binary_sha256", "p19c-candidate-binary-sha256"),
+    ("baseline_binary_sha256", "p19c-baseline-binary-sha256"),
+    ("baseline_rpm_sha256", "p19c-baseline-rpm-sha256"),
+]
+for key, name in scalar:
+    if state.get(key):
+        write_state(name, state[key])
+def rows_from_state(key):
+    raw = str(state.get(key) or "").strip()
+    if not raw or raw == "none":
+        return []
+    return [x.strip() for x in raw.splitlines() if x.strip()]
+if stage == "2b":
+    for key, name in [
+        ("w_kept_rows", "p19c-kept.txt"),
+        ("w_removable_rows", "p19c-removable.txt"),
+        ("w_conditional_rows", "p19c-conditional.txt"),
+    ]:
+        write_state(name, "\n".join(rows_from_state(key)))
+    rows = rows_from_state("w_kept_rows")
+elif stage == "3":
+    write_state("p19c-kept.txt", "\n".join(rows_from_state("kept_rows")))
     write_state("p19c-w-kept-policy-sha", state["w_kept_policy_sha256"])
-required = ["c-status.txt", "c-added-rows.txt"]
-if stage == 3:
+    rows = rows_from_state("kept_rows")
+else:
+    rows = []
+required = []
+if stage in ("2a", "2b", "3"):
+    required += ["c-status.txt", "c-added-rows.txt"]
+if stage == "2b":
+    required += ["w-withdrawal-ledger.tsv"]
+elif stage == "3":
     required += ["w-status.txt", "w-kept-rows.txt", "w-removable-rows.txt", "w-conditional-rows.txt",
-                 "stage2-retained-composition.json"]
+                 "stage2b-retained-composition.json"]
 for name in required:
     src = os.path.join(input_dir, name)
     if not os.path.isfile(src):
         raise SystemExit(f"required prior-stage evidence missing: {name}")
     shutil.copy2(src, os.path.join(evidence_dir, name))
+if stage == "2b":
+    for src in sorted(glob.glob(os.path.join(input_dir, "w-*.rc"))):
+        shutil.copy2(src, os.path.join(evidence_dir, os.path.basename(src)))
 chain_dir = os.path.join(evidence_dir, "p19c-checkpoint-chain")
 os.makedirs(chain_dir, exist_ok=True)
-if stage == 2:
-    shutil.copy2(cp_path, os.path.join(chain_dir, "stage1.json"))
-else:
-    prev_chain = os.path.join(input_dir, "p19c-checkpoint-chain", "stage1.json")
-    if not os.path.isfile(prev_chain):
-        raise SystemExit("prior-stage chain checkpoint missing: stage1.json")
-    shutil.copy2(prev_chain, os.path.join(chain_dir, "stage1.json"))
-    shutil.copy2(cp_path, os.path.join(chain_dir, "stage2.json"))
+prior_chain = os.path.join(input_dir, "p19c-checkpoint-chain")
+if os.path.isdir(prior_chain):
+    for src in sorted(glob.glob(os.path.join(prior_chain, "stage*.json"))):
+        shutil.copy2(src, os.path.join(chain_dir, os.path.basename(src)))
+shutil.copy2(cp_path, os.path.join(chain_dir, f"stage{prev}.json"))
 P19CAPPLY
 }
 p19c_stage_verify_installed_candidate() {
@@ -5952,20 +6044,46 @@ p19c_stage_verify_installed_candidate() {
     echo "enforcing=$(getenforce 2>/dev/null || true)"
   } > "$EVIDENCE_DIR/stage${P19C_STAGE}-installed-candidate-check.txt"
 }
+p19c_stage_verify_installed_baseline() {
+  local expected actual rpm_sha policy_base current
+  expected="$(cat "$STATE_DIR/p19c-baseline-binary-sha256" 2>/dev/null || true)"
+  actual="$(sha256sum /usr/bin/docker-helper 2>/dev/null | awk '{print $1}')"
+  [ -n "$expected" ] && [ "$expected" = "$actual" ] \
+    || conflict "stage $P19C_STAGE installed baseline binary sha mismatch (expected=$expected actual=$actual)"
+  rpm_sha="$(cat "$STATE_DIR/p19c-baseline-rpm-sha256" 2>/dev/null || true)"
+  [ -n "$rpm_sha" ] && [ "$rpm_sha" = "$F12P19C_BASELINE_RPM_SHA256" ] \
+    || conflict "stage $P19C_STAGE baseline RPM identity mismatch"
+  policy_base="$(cat "$STATE_DIR/policy-sha-base" 2>/dev/null || true)"
+  current="$(policy_sha)"
+  [ -n "$policy_base" ] && [ "$policy_base" = "$current" ] \
+    || conflict "stage $P19C_STAGE starting pure-policy sha mismatch (expected=$policy_base actual=$current)"
+  p19c_verify_wrapper_identity "stage${P19C_STAGE}-baseline-setup"
+  {
+    echo "baseline_binary_sha256=$actual"
+    echo "baseline_rpm_sha256=$rpm_sha"
+    echo "pure_policy_sha256=$current"
+    echo "enforcing=$(getenforce 2>/dev/null || true)"
+  } > "$EVIDENCE_DIR/stage${P19C_STAGE}-installed-baseline-check.txt"
+}
 p19c_stage_setup() {
   p19c_stage_validate_selection
   p19c_stage_prepare_identities
-  if [ "$P19C_STAGE" = 1 ]; then
+  if [ "$P19C_STAGE" = 1a ]; then
     P19C_STAGE_ACTIVE=1
-    p19c_stage_check_deadline "before-stage1-phases"
+    p19c_stage_check_deadline "before-stage1a-phases"
     return 0
   fi
   p19c_stage_verify_input_precheck
   p19c_stage_apply_checkpoint_state
   P19C_STAGE_ACTIVE=1
   p19c_stage_check_deadline "before-stage${P19C_STAGE}-candidate-install"
-  p19c_install_candidate new "$RPM" "$R7_ARTIFACT_SHA256"
-  p19c_stage_verify_installed_candidate
+  if [ "$P19C_STAGE" = 1b ]; then
+    p19c_install_candidate baseline "$F12P19C_BASELINE_RPM" "$F12P19C_BASELINE_RPM_SHA256"
+    p19c_stage_verify_installed_baseline
+  else
+    p19c_install_candidate new "$RPM" "$R7_ARTIFACT_SHA256"
+    p19c_stage_verify_installed_candidate
+  fi
 }
 p19c_ev_safe() { { grep -a "^$1=" "$EVIDENCE_DIR/expectations.txt" 2>/dev/null || true; } | tail -1 | cut -d= -f2-; }
 p19c_mis_line() { { grep -a "^$1:" "$MISMATCH_FILE" 2>/dev/null || true; } | tail -1; }
@@ -6000,12 +6118,12 @@ p19c_stage_write_composition_metadata() { # stage outfile retained-json
   p19c_stage_write_aux_tsv "$aux"
   full_policy="$(cat "$STATE_DIR/p19c-c-prospective-policy-sha" 2>/dev/null || true)"
   if [ -z "$full_policy" ]; then full_policy="$(cat "$STATE_DIR/p19c-b-prospective-policy-sha" 2>/dev/null || true)"; fi
-  a_policy="$(p19c_ev_safe a.composition-policy-sha)"
+  a_policy="$(cat "$STATE_DIR/accepted-r3-policy-sha256" 2>/dev/null || true)"
+  if [ -z "$a_policy" ]; then a_policy="$(p19c_ev_safe a.composition-policy-sha)"; fi
   python3 - "$stage" "$STATE_DIR" "$out" "$aux" "$full_policy" "$a_policy" \
     "$retained" "${P19C_PROMOTION_IDS[*]}" <<'P19CCOMP'
 import hashlib, json, os, sys
 stage, state_dir, out, aux_file, full_policy, a_policy, retained_file, promotion_s = sys.argv[1:9]
-stage = int(stage)
 base_path = os.path.join(state_dir, "p19c-base.cil")
 base_bytes = open(base_path, "rb").read()
 base_sha = hashlib.sha256(base_bytes).hexdigest()
@@ -6079,7 +6197,7 @@ p19c_stage_assert_eq() { # name expected actual
 p19c_stage_eval_assertions() {
   local stage="$P19C_STAGE" a_rc b_rc c_rc val cls sha_b sha_c
   p19c_stage_assert_init
-  if [ "$stage" = 1 ]; then
+  if [ "$stage" = 1a ]; then
     if [[ "$P19C_SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]] && [ "$P19C_CONTRACT_ID" = 'r7-f12p19c-staged-v1' ]; then
       p19c_stage_assert_record source.identity PASS "${P19C_SOURCE_COMMIT:0:12}:$P19C_CONTRACT_ID"
     else
@@ -6111,6 +6229,21 @@ p19c_stage_eval_assertions() {
     p19c_stage_assert_eq a.canonical_image_verified yes "$(p19c_ev_safe a.image-verified)"
     val="$(sed -n 's/^config-user=//p' "$EVIDENCE_DIR/a-canonical-img-verify.txt" 2>/dev/null | head -1 | cut -d' ' -f1)"
     p19c_stage_assert_eq a.canonical_image_user 65534:65534 "$val"
+    val="$(p19c_mis_count)"; [ "$val" = 0 ] && cls=PASS || cls=FAIL
+    p19c_stage_assert_record stage.no_mismatch "$cls" "$val"
+    val="$(p19c_conflict_count)"; [ "$val" = 0 ] && cls=PASS || cls=FAIL
+    p19c_stage_assert_record stage.no_conflicts "$cls" "$val"
+  elif [ "$stage" = 1b ]; then
+    if grep -aq 'P19C-CHECKPOINT-VERIFIED stage=1b' "$EVIDENCE_DIR/stage1b-input-precheck.txt" 2>/dev/null; then
+      p19c_stage_assert_record input_checkpoint_verified PASS "${P19C_INPUT_CHECKPOINT_SHA}"
+    else
+      p19c_stage_assert_record input_checkpoint_verified FAIL missing
+    fi
+    if grep -aq 'P19C-CHECKPOINT-VERIFIED stage=1b' "$EVIDENCE_DIR/stage1b-input-verification.txt" 2>/dev/null; then
+      p19c_stage_assert_record b.starting_composition_verified PASS "$(cat "$STATE_DIR/p19c-stage1b-starting-policy-sha" 2>/dev/null || echo missing)"
+    else
+      p19c_stage_assert_record b.starting_composition_verified FAIL missing
+    fi
     sha_b="$(cat "$STATE_DIR/p19c-b-prospective-policy-sha" 2>/dev/null || true)"
     p19c_stage_assert_eq b.prospective_policy_sha true "$( [[ "$sha_b" =~ ^[0-9a-f]{64}$ ]] && echo true || echo false )"
     b_rc="$(p19c_arm_rc_safe b-prospective)"
@@ -6148,36 +6281,76 @@ p19c_stage_eval_assertions() {
     p19c_stage_assert_record stage.no_mismatch "$cls" "$val"
     val="$(p19c_conflict_count)"; [ "$val" = 0 ] && cls=PASS || cls=FAIL
     p19c_stage_assert_record stage.no_conflicts "$cls" "$val"
-  elif [ "$stage" = 2 ]; then
-    if grep -aq 'P19C-CHECKPOINT-VERIFIED stage=2' "$EVIDENCE_DIR/stage2-input-precheck.txt" 2>/dev/null; then
+  elif [ "$stage" = 2a ]; then
+    if grep -aq 'P19C-CHECKPOINT-VERIFIED stage=2a' "$EVIDENCE_DIR/stage2a-input-precheck.txt" 2>/dev/null; then
       p19c_stage_assert_record input_checkpoint_verified PASS "${P19C_INPUT_CHECKPOINT_SHA}"
     else
       p19c_stage_assert_record input_checkpoint_verified FAIL missing
     fi
-    if grep -aq 'P19C-CHECKPOINT-VERIFIED stage=2' "$EVIDENCE_DIR/stage2-input-verification.txt" 2>/dev/null; then
-      p19c_stage_assert_record w.starting_composition_verified PASS "$(cat "$STATE_DIR/p19c-stage2-starting-policy-sha" 2>/dev/null || echo missing)"
+    if grep -aq 'P19C-CHECKPOINT-VERIFIED stage=2a' "$EVIDENCE_DIR/stage2a-input-verification.txt" 2>/dev/null; then
+      p19c_stage_assert_record w.starting_composition_verified PASS "$(cat "$STATE_DIR/p19c-stage2a-starting-policy-sha" 2>/dev/null || echo missing)"
     else
       p19c_stage_assert_record w.starting_composition_verified FAIL missing
     fi
     p19c_stage_assert_eq w.full_build_rc 0 "$(p19c_arm_rc_safe w-full)"
-    local ledger_rows ledger_unique arm_files
+    local ledger_rows ledger_unique arm_files expected_ids
     ledger_rows="$(grep -ac . "$EVIDENCE_DIR/w-withdrawal-ledger.tsv" 2>/dev/null || true)"
     ledger_unique="$(cut -f1 "$EVIDENCE_DIR/w-withdrawal-ledger.tsv" 2>/dev/null | sort -u | grep -ac . || true)"
+    expected_ids="$(printf '%s\n' "${P19C_W_FIRST10_IDS[@]}" | LC_ALL=C sort)"
+    if [ "$ledger_rows" = 10 ] && [ "$ledger_unique" = 10 ] \
+       && [ "$(cut -f1 "$EVIDENCE_DIR/w-withdrawal-ledger.tsv" 2>/dev/null | LC_ALL=C sort)" = "$expected_ids" ]; then
+      p19c_stage_assert_record w.first_10_arms_complete PASS "rows=10 unique=10"
+    else
+      p19c_stage_assert_record w.first_10_arms_complete FAIL "rows=$ledger_rows unique=$ledger_unique"
+    fi
+    arm_files=0
+    for val in "${P19C_W_FIRST10_IDS[@]}"; do
+      [ -f "$EVIDENCE_DIR/w-$val.rc" ] && arm_files=$((arm_files + 1))
+    done
+    if [ "$arm_files" = 10 ] && [ "$ledger_rows" = 10 ]; then
+      p19c_stage_assert_record w.individual_withdrawal_transitions_first10 PASS "individual_arms=10"
+    else
+      p19c_stage_assert_record w.individual_withdrawal_transitions_first10 FAIL "individual_arms=$arm_files"
+    fi
+    val="$(p19c_mis_count)"; [ "$val" = 0 ] && cls=PASS || cls=FAIL
+    p19c_stage_assert_record stage.no_mismatch "$cls" "$val"
+    val="$(p19c_conflict_count)"; [ "$val" = 0 ] && cls=PASS || cls=FAIL
+    p19c_stage_assert_record stage.no_conflicts "$cls" "$val"
+  elif [ "$stage" = 2b ]; then
+    if grep -aq 'P19C-CHECKPOINT-VERIFIED stage=2b' "$EVIDENCE_DIR/stage2b-input-precheck.txt" 2>/dev/null; then
+      p19c_stage_assert_record input_checkpoint_verified PASS "${P19C_INPUT_CHECKPOINT_SHA}"
+    else
+      p19c_stage_assert_record input_checkpoint_verified FAIL missing
+    fi
+    if grep -aq 'P19C-CHECKPOINT-VERIFIED stage=2b' "$EVIDENCE_DIR/stage2b-input-verification.txt" 2>/dev/null; then
+      p19c_stage_assert_record w.starting_composition_verified PASS "$(cat "$STATE_DIR/p19c-stage2b-starting-policy-sha" 2>/dev/null || echo missing)"
+    else
+      p19c_stage_assert_record w.starting_composition_verified FAIL missing
+    fi
+    local ledger_rows ledger_unique arm_files remaining_expected all_expected
+    ledger_rows="$(grep -ac . "$EVIDENCE_DIR/w-withdrawal-ledger.tsv" 2>/dev/null || true)"
+    ledger_unique="$(cut -f1 "$EVIDENCE_DIR/w-withdrawal-ledger.tsv" 2>/dev/null | sort -u | grep -ac . || true)"
+    remaining_expected="$(printf '%s\n' "${P19C_W_REMAINING_IDS[@]}" | LC_ALL=C sort)"
+    all_expected="$(printf '%s\n' "${P19C_PROMOTION_IDS[@]}" | LC_ALL=C sort)"
     if [ "$ledger_rows" = 21 ] && [ "$ledger_unique" = 21 ] \
-       && cmp -s <(cut -f1 "$EVIDENCE_DIR/w-withdrawal-ledger.tsv" 2>/dev/null | sort) <(LC_ALL=C sort "$STATE_DIR/p19c-promotion-candidates.txt"); then
+       && [ "$(cut -f1 "$EVIDENCE_DIR/w-withdrawal-ledger.tsv" 2>/dev/null | LC_ALL=C sort)" = "$all_expected" ]; then
       p19c_stage_assert_record w.full_withdrawal_ledger_complete PASS "rows=21 unique=21"
     else
       p19c_stage_assert_record w.full_withdrawal_ledger_complete FAIL "rows=$ledger_rows unique=$ledger_unique"
     fi
-    arm_files=0
-    while IFS= read -r val; do
-      [ -n "$val" ] || continue
-      [ -f "$EVIDENCE_DIR/w-$val.rc" ] && arm_files=$((arm_files + 1))
-    done < "$STATE_DIR/p19c-promotion-candidates.txt"
-    if [ "$arm_files" = 21 ] && [ "$ledger_rows" = 21 ]; then
-      p19c_stage_assert_record w.individual_withdrawal_transitions PASS "individual_arms=21"
+    if [ "$(grep -Fxf <(printf '%s\n' "${P19C_W_REMAINING_IDS[@]}") <(cut -f1 "$EVIDENCE_DIR/w-withdrawal-ledger.tsv" 2>/dev/null) | LC_ALL=C sort -u)" = "$remaining_expected" ]; then
+      p19c_stage_assert_record w.remaining_11_arms_complete PASS "remaining=11"
     else
-      p19c_stage_assert_record w.individual_withdrawal_transitions FAIL "individual_arms=$arm_files"
+      p19c_stage_assert_record w.remaining_11_arms_complete FAIL "remaining=missing"
+    fi
+    arm_files=0
+    for val in "${P19C_W_REMAINING_IDS[@]}"; do
+      [ -f "$EVIDENCE_DIR/w-$val.rc" ] && arm_files=$((arm_files + 1))
+    done
+    if [ "$arm_files" = 11 ]; then
+      p19c_stage_assert_record w.individual_withdrawal_transitions_remaining11 PASS "individual_arms=11"
+    else
+      p19c_stage_assert_record w.individual_withdrawal_transitions_remaining11 FAIL "individual_arms=$arm_files"
     fi
     val="$(cat "$STATE_DIR/p19c-w-kept-policy-sha" 2>/dev/null || true)"
     p19c_stage_assert_eq w.kept_composition_policy_sha true "$( [[ "$val" =~ ^[0-9a-f]{64}$ ]] && echo true || echo false )"
@@ -6300,14 +6473,15 @@ p19c_stage_write_metadata_and_checkpoint() {
   local stage="$P19C_STAGE" assessment="$EVIDENCE_DIR/stage${P19C_STAGE}-assessment.txt"
   local comp_json="$EVIDENCE_DIR/stage${stage}-composition.json"
   local retained=""
-  case "$stage" in 2|3) retained="$EVIDENCE_DIR/stage2-retained-composition.json" ;; esac
+  case "$stage" in 2b|3) retained="$EVIDENCE_DIR/stage2b-retained-composition.json" ;; esac
   p19c_stage_write_composition_metadata "$stage" "$comp_json" "$retained"
   local script; script="$(p19c_checkpoint_script)"
   local meta="$STATE_DIR/stage${stage}-checkpoint-metadata.json"
   python3 - "$stage" "$EVIDENCE_DIR" "$STATE_DIR" "$comp_json" "$assessment" "$P19C_INPUT_CHECKPOINT_PATH" "$P19C_INPUT_CHECKPOINT_SHA" "$meta" <<'P19CMETA'
 import json, os, re, sys
 stage, ev, state_dir, comp_path, assessment, input_cp, input_sha, out = sys.argv[1:9]
-stage = int(stage)
+order = ["1a", "1b", "2a", "2b", "3"]
+idx = order.index(stage)
 identity = json.load(open(os.path.join(ev, f"stage{stage}-identity.json"), encoding="utf-8"))
 comp = json.load(open(comp_path, encoding="utf-8"))
 rest_path = os.path.join(ev, f"stage{stage}-restoration.json")
@@ -6330,43 +6504,59 @@ def state_key_file(name, default=""):
     return read_file(os.path.join(state_dir, name), default)
 def ev_file(name, default=""):
     return read_file(os.path.join(ev, name), default)
-state = {}
-state["policy_sha_base"] = state_key_file("policy-sha-base")
-state["p19c_b_prospective_policy_sha"] = state_key_file("p19c-b-prospective-policy-sha")
-state["p19c_c_prospective_policy_sha"] = state_key_file("p19c-c-prospective-policy-sha")
-state["candidate_binary_sha256"] = ev_file("p19c-installed-binary-new.sha256")
-if stage == 1:
+def nonempty_or_none(value):
+    return value if value else "none"
+def status_value(text):
+    m = re.search(r"^state-(?:w|c)-status=(.+)$", text, re.M)
+    return m.group(1) if m else text
+base_modules = state_key_file("base-modules-sha256") or restoration.get("modules_sha256", "")
+state = {
+    "policy_sha_base": state_key_file("policy-sha-base"),
+    "base_modules_sha256": base_modules,
+    "accepted_r3_policy_sha256": state_key_file("accepted-r3-policy-sha256"),
+}
+if stage != "1a":
+    state["p19c_b_prospective_policy_sha"] = state_key_file("p19c-b-prospective-policy-sha")
+    state["p19c_c_prospective_policy_sha"] = state_key_file("p19c-c-prospective-policy-sha")
+    state["candidate_binary_sha256"] = state_key_file("p19c-candidate-binary-sha256") \
+        or ev_file("p19c-installed-binary-new.sha256")
+if stage in ("1a", "1b"):
     state["baseline_rpm_sha256"] = state_key_file("p19c-baseline-rpm-sha256",
         os.environ.get("F12P19C_BASELINE_RPM_SHA256", ""))
     state["baseline_binary_sha256"] = state_key_file("p19c-baseline-binary-sha256",
         ev_file("p19c-installed-binary-baseline.sha256"))
-else:
-    state["kept_rows"] = "\n".join(x.strip() for x in state_key_file("p19c-kept.txt").splitlines() if x.strip())
+if stage == "1b":
+    state["c_status"] = status_value(ev_file("c-status.txt"))
+if stage in ("2a", "2b", "3"):
+    state["c_status"] = status_value(ev_file("c-status.txt"))
+if stage == "2a":
+    ledger = ev_file("w-withdrawal-ledger.tsv")
+    ids = [line.split("\t", 1)[0] for line in ledger.splitlines() if line.strip()]
+    state["w_completed_arms"] = ",".join(ids)
+    state["w_ledger_rows"] = ledger
+    state["w_kept_rows"] = nonempty_or_none(state_key_file("p19c-kept.txt"))
+    state["w_removable_rows"] = nonempty_or_none(state_key_file("p19c-removable.txt"))
+    state["w_conditional_rows"] = nonempty_or_none(state_key_file("p19c-conditional.txt"))
+if stage == "2b":
+    ledger = ev_file("w-withdrawal-ledger.tsv")
+    ids = [line.split("\t", 1)[0] for line in ledger.splitlines() if line.strip()]
+    state["w_completed_arms"] = ",".join(ids)
+    state["w_ledger_rows"] = ledger
+    state["kept_rows"] = nonempty_or_none(state_key_file("p19c-kept.txt"))
     state["w_kept_policy_sha256"] = state_key_file("p19c-w-kept-policy-sha")
-    wstatus = ev_file("w-status.txt")
-    m = re.search(r"^state-w-status=(.+)$", wstatus, re.M)
-    state["w_status"] = m.group(1) if m else wstatus
-    cstatus = ev_file("c-status.txt")
-    m = re.search(r"^state-c-status=(.+)$", cstatus, re.M)
-    state["c_status"] = m.group(1) if m else cstatus
-if stage == 3:
-    try:
-        state["final_policy_sha"] = open("/sys/fs/selinux/policy", "rb").read() and ""
-    except Exception:
-        state["final_policy_sha"] = ""
-    # filled by caller via environment after restoration
-    state["final_policy_sha"] = os.environ.get("P19C_FINAL_POLICY_SHA", state["final_policy_sha"])
-lineage = []
-if stage == 1:
-    ic = {"stage": 0, "sha256": "none", "path": "none"}
+    state["w_status"] = status_value(ev_file("w-status.txt"))
+if stage == "3":
+    state["kept_rows"] = nonempty_or_none(state_key_file("p19c-kept.txt"))
+    state["w_status"] = status_value(ev_file("w-status.txt"))
+    state["final_policy_sha"] = os.environ.get("P19C_FINAL_POLICY_SHA", "")
+if idx == 0:
+    ic = {"stage": "none", "sha256": "none", "path": "none"}
+    lineage = []
 else:
-    prev = stage - 1
+    prev = order[idx - 1]
     ic = {"stage": prev, "sha256": input_sha, "path": f"p19c-checkpoint-stage{prev}.json"}
-    if stage == 2:
-        lineage = [{"stage": 1, "sha256": input_sha}]
-    else:
-        prev_doc = json.load(open(input_cp, encoding="utf-8"))
-        lineage = list(prev_doc.get("lineage", [])) + [{"stage": 2, "sha256": input_sha}]
+    prev_doc = json.load(open(input_cp, encoding="utf-8"))
+    lineage = list(prev_doc.get("lineage", [])) + [{"stage": prev, "sha256": input_sha}]
 mismatch_path = os.path.join(ev, "expectation-mismatches.txt")
 mis = sum(1 for l in open(mismatch_path, encoding="utf-8", errors="replace") if " MISMATCH" in l) if os.path.isfile(mismatch_path) else 0
 conf_path = os.path.join(ev, "conflicts.txt")
@@ -6381,9 +6571,10 @@ elif result == "PASS":
 else:
     status = "STAGE_FAIL"
 doc = {
-  "schema": "r7-f12p19c-checkpoint/v1",
+  "schema": "r7-f12p19c-checkpoint/v2",
   "stage": stage,
-  "stage_name": {1: "P0/A/B/C", 2: "W", 3: "V/Z"}[stage],
+  "stage_name": {"1a": "P0/A", "1b": "B/C", "2a": "W arms 1-10",
+                 "2b": "W arms 11-21 + retained", "3": "V/Z"}[stage],
   "status": status,
   "source_commit": identity["source_commit"],
   "diagnostic_contract": identity["diagnostic_contract"],
@@ -6438,7 +6629,7 @@ p19c_stage_finalize() { # reason
   printf 'R7-F12P19C-STAGE%s-VERDICT=%s (stage-only result; not overall P19c PASS)\n' "$P19C_STAGE" "$stage_verdict"
   if [ "$P19C_STAGE" = 3 ]; then
     if [ "$status" = STAGE_PASS ] && [ "$final_rc" = 0 ]; then
-      printf 'R7-F12P19C-VERDICT=PASS (staged P19c final aggregation: stages 1-3 PASS; reference policy restored; checkpoint chain verified)\n'
+      printf 'R7-F12P19C-VERDICT=PASS (staged P19c final aggregation: stages 1a,1b,2a,2b,3 PASS; reference policy restored; checkpoint chain verified)\n'
     else
       printf 'R7-F12P19C-VERDICT=FAILED (staged P19c final aggregation failed: stage3_status=%s aggregate_rc=%s; raw evidence retained)\n' \
         "$status" "$final_rc"
@@ -6472,6 +6663,11 @@ p19c_stage_control_selftest() {
   [ "$res" = UNRESOLVED ] || { rm -rf "$tmp"; fail "restoration deadline failure was not classified UNRESOLVED"; }
   res="$(p19c_stage_restoration_classify 0 0 1 1 1 1 1)"
   [ "$res" = UNRESOLVED ] || { rm -rf "$tmp"; fail "restoration policy mismatch was not classified UNRESOLVED"; }
+  [ "$(p19c_stage_prev 1b)" = 1a ] && [ "$(p19c_stage_prev 2a)" = 1b ] \
+    && [ "$(p19c_stage_prev 2b)" = 2a ] && [ "$(p19c_stage_prev 3)" = 2b ] \
+    || { rm -rf "$tmp"; fail "five-stage predecessor order is inconsistent"; }
+  ! p19c_stage_prev 1a 2>/dev/null \
+    || { rm -rf "$tmp"; fail "stage 1a unexpectedly has a predecessor"; }
   local save_ev="${EVIDENCE_DIR:-}" save_deadline="${P19C_EXPERIMENT_DEADLINE_EPOCH:-0}" save_restore_deadline="${P19C_RESTORATION_DEADLINE_EPOCH:-0}" save_restoring="${P19C_RESTORING:-0}"
   EVIDENCE_DIR="$tmp/ev"
   P19C_RESTORING=0
@@ -6833,8 +7029,10 @@ fi
 p19c_stage_setup
 declare -a P19C_STAGE_PHASES=()
 case "$P19C_STAGE" in
-  1) P19C_STAGE_PHASES=(phase_p0 p19c_phase_a p19c_phase_b p19c_phase_c) ;;
-  2) P19C_STAGE_PHASES=(p19c_phase_w) ;;
+  1a) P19C_STAGE_PHASES=(phase_p0 p19c_phase_a) ;;
+  1b) P19C_STAGE_PHASES=(p19c_phase_b p19c_phase_c) ;;
+  2a) P19C_STAGE_PHASES=(p19c_phase_w_full) ;;
+  2b) P19C_STAGE_PHASES=(p19c_phase_w_remaining) ;;
   3) P19C_STAGE_PHASES=(p19c_phase_v p19c_phase_z) ;;
 esac
 for PHASE_FN in "${P19C_STAGE_PHASES[@]}"; do

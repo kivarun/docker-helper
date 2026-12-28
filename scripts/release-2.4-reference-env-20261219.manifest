@@ -58,8 +58,18 @@
 # these accepted values.
 # (live values measured verbatim by the p0 identity gate, run
 # 50768429014, candidate 50767718971-1)
+#
+# Roll history 3: the original candidate RPM artifact
+# docker-helper-candidate-50767718971-1 expired under Actions retention.
+# A historical-control candidate was rebuilt from the exact source commit
+# 32d38a157a787bdca6ed68495b8df142758086a6 by the canonical producer and
+# requalified in run 52281095677 (PASS; all other reference anchors matched
+# byte-exactly). The candidate RPM digest below is replaced by the requalified
+# reconstructed candidate digest; the original pin and all provenance/evidence
+# are preserved in the R7-F12-P19c durable candidate store and requalification
+# bundle. No other reference or runtime anchor changed.
 
-reference.candidate.rpm.sha256=b94395b07c2e7986063be9b240689c7496fbcc3c013ab561178d97b27acfece1
+reference.candidate.rpm.sha256=0df06f49225e2ba25402b7adbdd6926fe404e66ea8ff511a2a2ad26b8516ebc9
 reference.pp.sha256=83eb08a7280a5ddc38f307a333a3ad09118f3375eeb3905bf6b390fa19f91fb7
 reference.wrapper.sha256=a85f1cd5dda8d16d3fc1a82f9f2a14f2758744bd39ab255523218664d9279c8d
 reference.pinned-runtime.sha256=f0165f1dbec2f1f7b1fc7e4b55a33e3742fa70e416ea6651f2274e98a7195b33

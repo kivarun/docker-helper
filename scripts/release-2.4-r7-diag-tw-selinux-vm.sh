@@ -585,7 +585,16 @@ source "$SCRIPT_DIR/release-2.4-r7-diag-bounded.sh"
 # A reference-restoration reboot is expected and is not charged to the
 # retry budget: its continuation reserves the retry budget and allocates
 # the remaining experiment budget after restoration/reboot.
-F12P19C_STAGE="${R7_F12P19C_STAGE:-1}"
+F12P19C_STAGE="${R7_F12P19C_STAGE:-1a}"
+f12p19c_stage_prev() {
+  case "$1" in
+    1b) printf '1a\n' ;;
+    2a) printf '1b\n' ;;
+    2b) printf '2a\n' ;;
+    3) printf '2b\n' ;;
+    *) return 1 ;;
+  esac
+}
 F12P19C_INPUT_ARTIFACT_DIR="${R7_F12P19C_INPUT_ARTIFACT_DIR:-}"
 F12P19C_INPUT_CHECKPOINT_SHA256="${R7_F12P19C_INPUT_CHECKPOINT_SHA256:-}"
 R7_SOURCE_COMMIT="${R7_SOURCE_COMMIT:-$(git -C "${UAT_REPO_DIR:-$PWD}" rev-parse HEAD 2>/dev/null || true)}"
@@ -749,12 +758,12 @@ if [ "$R7_MODE" = "f12p19c" ] || [ "$R7_MODE" = "f12p19c-qualify" ]; then
     opc@127.0.0.1:/tmp/r7-diag/release-2.4-p19c-checkpoint.py
 fi
 if [ "$R7_MODE" = "f12p19c" ]; then
-  case "$F12P19C_STAGE" in 1|2|3) ;; *) fail "F12P19C_STAGE must be 1, 2, or 3 (got '$F12P19C_STAGE')" ;; esac
-  if [ "$F12P19C_STAGE" != 1 ]; then
+  case "$F12P19C_STAGE" in 1a|1b|2a|2b|3) ;; *) fail "F12P19C_STAGE must be 1a, 1b, 2a, 2b, or 3 (got '$F12P19C_STAGE')" ;; esac
+  if [ "$F12P19C_STAGE" != 1a ]; then
     [ -n "$F12P19C_INPUT_ARTIFACT_DIR" ] || fail "F12P19C stage $F12P19C_STAGE requires an input checkpoint artifact directory"
     [ -d "$F12P19C_INPUT_ARTIFACT_DIR" ] || fail "F12P19C input checkpoint artifact directory missing: $F12P19C_INPUT_ARTIFACT_DIR"
     [[ "$F12P19C_INPUT_CHECKPOINT_SHA256" =~ ^[0-9a-f]{64}$ ]] || fail "F12P19C input checkpoint sha256 invalid/missing"
-    prev=$((F12P19C_STAGE - 1))
+    prev="$(f12p19c_stage_prev "$F12P19C_STAGE")" || fail "F12P19C stage $F12P19C_STAGE has no predecessor"
     mapfile -t cp_files < <(find "$F12P19C_INPUT_ARTIFACT_DIR" -type f -name "p19c-checkpoint-stage${prev}.json" | sort)
     [ "${#cp_files[@]}" = 1 ] || fail "expected exactly one input checkpoint stage${prev}.json; found ${#cp_files[@]}"
     mapfile -t all_cp < <(find "$F12P19C_INPUT_ARTIFACT_DIR" -type f -name 'p19c-checkpoint-stage*.json' | sort)
@@ -767,7 +776,7 @@ if [ "$R7_MODE" = "f12p19c" ]; then
     tar --no-same-owner --no-same-permissions -C "$input_evidence_dir" -czf "$input_tar" .
     vm_scp "$input_tar" "opc@127.0.0.1:/tmp/r7-diag/f12p19c-input-stage${prev}.tar.gz"
   elif [ -n "$F12P19C_INPUT_CHECKPOINT_SHA256" ]; then
-    fail "F12P19C stage 1 must not receive an input checkpoint digest"
+    fail "F12P19C stage 1a must not receive an input checkpoint digest"
   fi
 fi
 if [ "$R7_MODE" = "refopt" ]; then
@@ -994,8 +1003,9 @@ export R7_F12P19C_OUTER_TIMEOUT_SECONDS="$R7_ATTEMPT_TIMEOUT_SECONDS"
 export R7_F12P19C_RESTORATION_RESERVE_SECONDS="$R7_F12P19C_RESTORATION_RESERVE_SECONDS"
 export R7_F12P19C_STAGE_SAFETY_SECONDS="$R7_F12P19C_STAGE_SAFETY_SECONDS"
 export R7_SOURCE_COMMIT='$R7_SOURCE_COMMIT'
-if [ "$F12P19C_STAGE" != "1" ]; then
-  export R7_F12P19C_INPUT_EVIDENCE_TAR="/tmp/r7-diag/f12p19c-input-stage$((F12P19C_STAGE - 1)).tar.gz"
+if [ "$F12P19C_STAGE" != "1a" ]; then
+  p19c_prev_stage="$(f12p19c_stage_prev "$F12P19C_STAGE")"
+  export R7_F12P19C_INPUT_EVIDENCE_TAR="/tmp/r7-diag/f12p19c-input-stage${p19c_prev_stage}.tar.gz"
 fi
 # the F12P14A reference-environment contract: the guest's identity gate
 # reads the checked-in manifest (transferred to the guest above) and,

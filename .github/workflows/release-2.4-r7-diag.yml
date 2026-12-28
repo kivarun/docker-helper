@@ -131,29 +131,32 @@ on:
         description: 'F12P19C only: run id of the historical P19a candidate used for the C-11 negative control'
         required: false
         type: string
+        default: '52279577256'
       f12p19c_baseline_artifact_name:
         description: 'F12P19C only: the historical P19a candidate artifact name'
         required: false
         type: string
+        default: 'docker-helper-historical-candidate-52279577256-1'
       f12p19c_baseline_rpm_sha256:
         description: 'F12P19C only: the historical P19a candidate RPM sha256'
         required: false
         type: string
+        default: '0df06f49225e2ba25402b7adbdd6926fe404e66ea8ff511a2a2ad26b8516ebc9'
       f12p19c_stage:
-        description: 'F12P19C staged execution: 1 = P0/A/B/C, 2 = W, 3 = V/Z'
+        description: 'F12P19C staged execution: 1a = P0/A, 1b = B/C, 2a = W full + first 10 arms, 2b = remaining 11 + retained, 3 = V/Z'
         required: false
         type: string
-        default: '1'
+        default: '1a'
       f12p19c_input_run_id:
-        description: 'F12P19C stage 2/3 only: workflow run id holding the previous stage artifact'
+        description: 'F12P19C stage after 1a only: workflow run id holding the previous stage artifact'
         required: false
         type: string
       f12p19c_input_artifact_name:
-        description: 'F12P19C stage 2/3 only: previous stage workflow artifact name'
+        description: 'F12P19C stage after 1a only: previous stage workflow artifact name'
         required: false
         type: string
       f12p19c_input_checkpoint_sha256:
-        description: 'F12P19C stage 2/3 only: expected sha256 of the input stage checkpoint JSON'
+        description: 'F12P19C stage after 1a only: expected sha256 of the input stage checkpoint JSON'
         required: false
         type: string
       historical_source_sha:
@@ -353,16 +356,16 @@ jobs:
       - name: Validate F12P19C staged dispatch inputs
         if: inputs.mode == 'f12p19c'
         run: |
-          stage="${{ inputs.f12p19c_stage || '1' }}"
-          case "$stage" in 1|2|3) ;; *) echo "error: f12p19c_stage must be 1, 2, or 3" >&2; exit 1 ;; esac
-          if [ "$stage" != "1" ]; then
+          stage="${{ inputs.f12p19c_stage || '1a' }}"
+          case "$stage" in 1a|1b|2a|2b|3) ;; *) echo "error: f12p19c_stage must be 1a, 1b, 2a, 2b, or 3" >&2; exit 1 ;; esac
+          if [ "$stage" != "1a" ]; then
             [ -n "${{ inputs.f12p19c_input_run_id }}" ] || { echo "error: stage $stage requires f12p19c_input_run_id" >&2; exit 1; }
             [ -n "${{ inputs.f12p19c_input_artifact_name }}" ] || { echo "error: stage $stage requires f12p19c_input_artifact_name" >&2; exit 1; }
             [[ "${{ inputs.f12p19c_input_checkpoint_sha256 }}" =~ ^[0-9a-f]{64}$ ]] || { echo "error: stage $stage requires a 64-hex f12p19c_input_checkpoint_sha256" >&2; exit 1; }
           fi
 
       - name: Download F12P19C input checkpoint artifact (staged resume)
-        if: inputs.mode == 'f12p19c' && inputs.f12p19c_stage != '1'
+        if: inputs.mode == 'f12p19c' && inputs.f12p19c_stage != '1a'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ${{ inputs.f12p19c_input_artifact_name }}
@@ -397,6 +400,21 @@ jobs:
           echo "F12P19C_EXPECTED_PP_SHA256=$REF" >> "$GITHUB_ENV"
           [ -n "$REF" ] || { echo "error: the promoted .pp digest could not be resolved" >&2; exit 1; }
 
+      - name: Verify F12P19C staged candidate identities
+        if: inputs.mode == 'f12p19c'
+        run: |
+          manifest='scripts/release-2.4-reference-env-20261219.manifest'
+          baseline_want="$(awk -F= '$1=="reference.candidate.rpm.sha256"{print $2}' "$manifest")"
+          pp_want="$(awk -F= '$1=="reference.pp.sha256"{print $2}' "$manifest")"
+          [ "$F12P19C_BASELINE_RPM_SHA256" = "$baseline_want" ] || {
+            echo "error: baseline RPM identity mismatch: resolved=$F12P19C_BASELINE_RPM_SHA256 manifest=$baseline_want" >&2; exit 1; }
+          [ "$UAT_RPM_SHA256" = "47fed41ae323e35f89c5bfc42a484efda1cbe147e390c3b02d2554006fa56b1f" ] || {
+            echo "error: corrected candidate RPM identity mismatch: resolved=$UAT_RPM_SHA256" >&2; exit 1; }
+          [ "$F12P19C_EXPECTED_PP_SHA256" = "$pp_want" ] || {
+            echo "error: candidate .pp identity mismatch: resolved=$F12P19C_EXPECTED_PP_SHA256 manifest=$pp_want" >&2; exit 1; }
+          [ -n "${{ inputs.f12p19c_baseline_run_id }}" ] && [ -n "${{ inputs.f12p19c_baseline_artifact_name }}" ] || {
+            echo "error: baseline candidate run/artifact identity is required" >&2; exit 1; }
+
       - name: Run the SELinux Tumbleweed VM diagnosis (R7-A/R7-C/R7-D) / MCS audit
         run: |
           UAT_REPO_DIR="${{ github.workspace }}" \
@@ -425,7 +443,7 @@ jobs:
           F12P19C_EXPECTED_PP_SHA256="${F12P19C_EXPECTED_PP_SHA256}" \
           F12P19C_BASELINE_RPM="$F12P19C_BASELINE_RPM" \
           F12P19C_BASELINE_RPM_SHA256="$F12P19C_BASELINE_RPM_SHA256" \
-          R7_F12P19C_STAGE="${{ inputs.f12p19c_stage || '1' }}" \
+          R7_F12P19C_STAGE="${{ inputs.f12p19c_stage || '1a' }}" \
           R7_F12P19C_INPUT_ARTIFACT_DIR="/tmp/f12p19c-input" \
           R7_F12P19C_INPUT_CHECKPOINT_SHA256="${{ inputs.f12p19c_input_checkpoint_sha256 }}" \
           R7_SOURCE_COMMIT="${{ github.sha }}" \
