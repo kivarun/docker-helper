@@ -595,6 +595,10 @@ f12p19c_stage_prev() {
     *) return 1 ;;
   esac
 }
+F12P19C_PREV_STAGE=''
+if [ "$F12P19C_STAGE" != "1a" ]; then
+  F12P19C_PREV_STAGE="$(f12p19c_stage_prev "$F12P19C_STAGE")"
+fi
 F12P19C_INPUT_ARTIFACT_DIR="${R7_F12P19C_INPUT_ARTIFACT_DIR:-}"
 F12P19C_INPUT_CHECKPOINT_SHA256="${R7_F12P19C_INPUT_CHECKPOINT_SHA256:-}"
 R7_SOURCE_COMMIT="${R7_SOURCE_COMMIT:-$(git -C "${UAT_REPO_DIR:-$PWD}" rev-parse HEAD 2>/dev/null || true)}"
@@ -1004,8 +1008,7 @@ export R7_F12P19C_RESTORATION_RESERVE_SECONDS="$R7_F12P19C_RESTORATION_RESERVE_S
 export R7_F12P19C_STAGE_SAFETY_SECONDS="$R7_F12P19C_STAGE_SAFETY_SECONDS"
 export R7_SOURCE_COMMIT='$R7_SOURCE_COMMIT'
 if [ "$F12P19C_STAGE" != "1a" ]; then
-  p19c_prev_stage="$(f12p19c_stage_prev "$F12P19C_STAGE")"
-  export R7_F12P19C_INPUT_EVIDENCE_TAR="/tmp/r7-diag/f12p19c-input-stage${p19c_prev_stage}.tar.gz"
+  export R7_F12P19C_INPUT_EVIDENCE_TAR="/tmp/r7-diag/f12p19c-input-stage$F12P19C_PREV_STAGE.tar.gz"
 fi
 # the F12P14A reference-environment contract: the guest's identity gate
 # reads the checked-in manifest (transferred to the guest above) and,
