@@ -404,6 +404,7 @@ func TestP19cStagedWiring(t *testing.T) {
 	guest := mustRead(t, "scripts/release-2.4-f12p19c-guest.sh")
 	for _, want := range []string{
 		"P19C_CONTRACT_ID='r7-f12p19c-staged-v1'",
+		"R7_F12P19C_RESTORATION_RESERVE_SECONDS:-120",
 		"p19c_stage_verify_input_precheck()",
 		"p19c_stage_apply_checkpoint_state()",
 		"p19c_stage_verify_starting_composition()",
@@ -428,6 +429,7 @@ func TestP19cStagedWiring(t *testing.T) {
 	orch := mustRead(t, "scripts/release-2.4-r7-diag-tw-selinux-vm.sh")
 	for _, want := range []string{
 		"R7_F12P19C_STAGE",
+		"R7_F12P19C_RESTORATION_RESERVE_SECONDS:-120",
 		"F12P19C_INPUT_CHECKPOINT_SHA256",
 		"f12p19c-input-stage${prev}.tar.gz",
 		"R7-F12P19C-STAGE${F12P19C_STAGE}-VERDICT=",
