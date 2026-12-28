@@ -4928,7 +4928,7 @@ p19c_write_lists() {
 
 
 p19c_install_candidate() { # label rpm sha
-  local label="$1" rpm="$2" want="$3" got bin_sha
+  local label="$1" rpm="$2" want="$3" got bin_sha init_out
   [ -f "$rpm" ] || conflict "$label candidate RPM missing: $rpm"
   got="$(sha256sum "$rpm" | awk '{print $1}')"
   [ "$got" = "$want" ] || conflict "$label candidate RPM sha mismatch: got=$got want=$want"
@@ -4939,6 +4939,14 @@ p19c_install_candidate() { # label rpm sha
   else
     zypper --non-interactive install -y --allow-unsigned-rpm "$rpm" > "$EVIDENCE_DIR/p19c-install-$label.log" 2>&1 \
       || { tail -20 "$EVIDENCE_DIR/p19c-install-$label.log"; fail "$label candidate provisioning install failed"; }
+  fi
+  if [ ! -d /var/lib/docker-helper ]; then
+    init_out="$STATE_DIR/init-$label.out"
+    /usr/bin/docker-helper init --allowed-root "$PRINCIPAL_HOME" > "$init_out" 2>&1 \
+      || { sed -e 's/dht_[A-Za-z0-9]*/[REDACTED]/g' "$init_out" | tail -8; rm -f "$init_out"; \
+           fail "$label first-install host initialization failed"; }
+    rm -f "$init_out"
+    printf 'init=success (admin token withheld from the evidence set)\n' > "$EVIDENCE_DIR/p19c-init-$label.txt"
   fi
   systemctl daemon-reload 2>/dev/null || true
   p19c_record_state_root "$label-before-activation"

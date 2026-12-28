@@ -461,6 +461,17 @@ func TestP19cStagedWiring(t *testing.T) {
 	if strings.Contains(guest, "R7-F12P19C-VERDICT=PASS (history configuration") {
 		t.Fatal("guest still emits the legacy overall verdict for a single stage")
 	}
+	installStart := strings.Index(guest, "p19c_install_candidate() {")
+	installEnd := strings.Index(guest[installStart:], "\np19c_record_state_root() {")
+	if installStart < 0 || installEnd < 0 {
+		t.Fatal("guest install function boundaries not found")
+	}
+	installBody := guest[installStart : installStart+installEnd]
+	initAt := strings.Index(installBody, "/usr/bin/docker-helper init --allowed-root")
+	startAt := strings.Index(installBody, `systemctl start "$MAIN_UNIT"`)
+	if initAt < 0 || startAt < 0 || initAt > startAt {
+		t.Fatal("first-install candidate install must initialize /var/lib/docker-helper before service start")
+	}
 	orch := mustRead(t, "scripts/release-2.4-r7-diag-tw-selinux-vm.sh")
 	for _, want := range []string{
 		"R7_F12P19C_STAGE:-1a",
